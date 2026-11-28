@@ -19,6 +19,11 @@ except Exception:
     from candidate_lab import CandidateLab
 
 
+try:
+    from experiments.active_immunity.project_audit import scan_project
+except Exception:
+    from project_audit import scan_project
+
 class ImmuneCycle:
     VERSION = "SSS-ACTIVE-IMMUNITY/0.2"
 
@@ -94,6 +99,127 @@ class ImmuneCycle:
             "source_sha256": self._sha256(raw),
             "findings": findings,
             "finding_count": len(findings),
+        }
+
+    def discover_project_risks(self) -> dict[str, Any]:
+        """Run read-only project-wide AST risk discovery."""
+        return scan_project(self.root)
+
+    def diagnose_integrity_components(
+        self,
+        memory_integrity: Any = None,
+        immune_memory: Any = None,
+        sis_integrity: Any = None,
+    ) -> dict[str, Any]:
+        """Read-only diagnostics for existing integrity components.
+
+        Missing baselines are UNKNOWN, never silently initialized here.
+        This method does not repair, create, or modify component state.
+        """
+        checks = []
+
+        def add(name: str, status: str, details: dict[str, Any] | None = None):
+            checks.append({
+                "component": name,
+                "status": status,
+                "details": details or {},
+            })
+
+        # MemoryVault: verify only against an already-existing manifest.
+        if memory_integrity is None:
+            add("memory_integrity", "UNKNOWN", {
+                "reason": "component_unavailable",
+            })
+        else:
+            try:
+                manifest_path = getattr(memory_integrity, "manifest_path", None)
+                if manifest_path is not None and not Path(manifest_path).is_file():
+                    add("memory_integrity", "UNKNOWN", {
+                        "reason": "baseline_manifest_missing",
+                        "baseline_created": False,
+                    })
+                else:
+                    result = memory_integrity.verify()
+                    if result.get("valid") is True:
+                        status = "PASS"
+                    elif result.get("valid") is False:
+                        status = "FAIL"
+                    else:
+                        status = "UNKNOWN"
+                    add("memory_integrity", status, result)
+            except Exception as exc:
+                add("memory_integrity", "ERROR", {
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
+
+        # SSS ImmuneMemory: verify the existing append-only hash chain.
+        if immune_memory is None:
+            add("immune_memory", "UNKNOWN", {
+                "reason": "component_unavailable",
+            })
+        else:
+            try:
+                result = immune_memory.verify()
+                if (
+                    isinstance(result, tuple)
+                    and len(result) == 2
+                    and isinstance(result[0], bool)
+                ):
+                    valid, count = result
+                    add("immune_memory", "PASS" if valid else "FAIL", {
+                        "verified": valid,
+                        "evidence_count": count,
+                    })
+                else:
+                    add("immune_memory", "ERROR", {
+                        "reason": "unexpected_verify_result",
+                        "result_type": type(result).__name__,
+                    })
+            except Exception as exc:
+                add("immune_memory", "ERROR", {
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
+
+        # SIS: verify Anchor Ledger and optional Witness through its API.
+        if sis_integrity is None:
+            add("sis_integrity", "UNKNOWN", {
+                "reason": "component_unavailable",
+            })
+        else:
+            try:
+                result = sis_integrity.status()
+                if not isinstance(result, dict):
+                    add("sis_integrity", "ERROR", {
+                        "reason": "unexpected_status_result",
+                        "result_type": type(result).__name__,
+                    })
+                elif result.get("enabled") is False:
+                    add("sis_integrity", "UNKNOWN", result)
+                elif result.get("valid") is True:
+                    add("sis_integrity", "PASS", result)
+                elif result.get("valid") is False:
+                    add("sis_integrity", "FAIL", result)
+                else:
+                    add("sis_integrity", "UNKNOWN", result)
+            except Exception as exc:
+                add("sis_integrity", "ERROR", {
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
+
+        summary = {
+            "pass": sum(item["status"] == "PASS" for item in checks),
+            "fail": sum(item["status"] == "FAIL" for item in checks),
+            "unknown": sum(item["status"] == "UNKNOWN" for item in checks),
+            "error": sum(item["status"] == "ERROR" for item in checks),
+            "total": len(checks),
+        }
+        return {
+            "read_only": True,
+            "checks": checks,
+            "summary": summary,
         }
 
     def run_pytest(

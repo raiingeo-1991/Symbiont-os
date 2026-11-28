@@ -211,6 +211,76 @@ def test_candidate_evaluation_is_recorded_as_idempotent_fact(tmp_path):
         memory.close()
 
 
+def test_integrity_diagnostics_reports_missing_memory_baseline_as_unknown(tmp_path):
+    class FakeMemoryIntegrity:
+        manifest_path = tmp_path / "missing-manifest.json"
+
+        def verify(self):
+            raise AssertionError("verify must not run without a baseline")
+
+    class FakeImmuneMemory:
+        def verify(self):
+            return True, 3
+
+    class FakeSIS:
+        def status(self):
+            return {
+                "enabled": True,
+                "valid": True,
+                "anchored_records": 3,
+                "witness_enabled": False,
+            }
+
+    result = ImmuneCycle(tmp_path, tmp_path / "reports").diagnose_integrity_components(
+        memory_integrity=FakeMemoryIntegrity(),
+        immune_memory=FakeImmuneMemory(),
+        sis_integrity=FakeSIS(),
+    )
+
+    by_name = {item["component"]: item for item in result["checks"]}
+    assert result["read_only"] is True
+    assert by_name["memory_integrity"]["status"] == "UNKNOWN"
+    assert by_name["memory_integrity"]["details"]["reason"] == "baseline_manifest_missing"
+    assert by_name["immune_memory"]["status"] == "PASS"
+    assert by_name["sis_integrity"]["status"] == "PASS"
+    assert result["summary"] == {
+        "pass": 2, "fail": 0, "unknown": 1, "error": 0, "total": 3,
+    }
+
+
+def test_integrity_diagnostics_reports_tampering_and_component_errors(tmp_path):
+    class FakeMemoryIntegrity:
+        manifest_path = tmp_path / "manifest.json"
+
+        def __init__(self):
+            self.manifest_path.write_text("{}", encoding="utf-8")
+
+        def verify(self):
+            return {"valid": False, "changed": ["record-1"]}
+
+    class FakeImmuneMemory:
+        def verify(self):
+            return False, 2
+
+    class FakeSIS:
+        def status(self):
+            raise OSError("simulated SIS read failure")
+
+    result = ImmuneCycle(tmp_path, tmp_path / "reports").diagnose_integrity_components(
+        memory_integrity=FakeMemoryIntegrity(),
+        immune_memory=FakeImmuneMemory(),
+        sis_integrity=FakeSIS(),
+    )
+
+    by_name = {item["component"]: item for item in result["checks"]}
+    assert by_name["memory_integrity"]["status"] == "FAIL"
+    assert by_name["immune_memory"]["status"] == "FAIL"
+    assert by_name["sis_integrity"]["status"] == "ERROR"
+    assert result["summary"] == {
+        "pass": 0, "fail": 2, "unknown": 0, "error": 1, "total": 3,
+    }
+
+
 def test_live_project_pytest_runner_is_disabled(tmp_path):
     cycle = ImmuneCycle(tmp_path, tmp_path / "reports")
     with pytest.raises(RuntimeError, match="Live-project pytest execution is disabled"):

@@ -602,26 +602,132 @@ class AgentProfile:
 # IDENTITY
 # ============================================================
 
+class IdentityError(RuntimeError):
+    """Identity is damaged or cannot be safely loaded."""
+
+
 class Identity:
     def __init__(self, path: Path):
-        self.path = path; self.lock = threading.RLock()
-        self.data = None; self.recovery_phrase = None
+        self.path = Path(path)
+        self.lock = threading.RLock()
+        self.data = None
+        self.recovery_phrase = None
         self._load_or_create()
+
+    @staticmethod
+    def _validate_data(data):
+        if not isinstance(data, dict) or data.get("version") != 1:
+            raise IdentityError("Unsupported or invalid identity format")
+        for key in ("symbiont_id", "public_key", "created_at"):
+            value = data.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise IdentityError(f"Missing or invalid identity field: {key}")
+        if not data["symbiont_id"].startswith("sym-"):
+            raise IdentityError("Invalid symbiont_id")
+        public_key = data["public_key"]
+        if (len(public_key) != 64 or
+                any(c not in "0123456789abcdefABCDEF" for c in public_key)):
+            raise IdentityError("Invalid identity public_key")
 
     def _load_or_create(self):
         with self.lock:
+            marker = self.path.with_name(self.path.name + ".restore.pending")
+            if marker.exists():
+                raise IdentityError(
+                    "Interrupted Identity recovery detected; "
+                    "run explicit recovery with --restore"
+                )
+
+            secret_path = self.path.with_name("secret.key")
             if self.path.exists():
                 try:
-                    self.data = json.loads(self.path.read_text(encoding="utf-8")); return
-                except Exception: pass
+                    data = json.loads(self.path.read_text(encoding="utf-8"))
+                    self._validate_data(data)
+                    secret = secret_path.read_text(encoding="utf-8").strip()
+                    if (len(secret) != 64 or
+                            any(c not in "0123456789abcdefABCDEF" for c in secret)):
+                        raise ValueError("Invalid secret.key format")
+                except Exception as exc:
+                    raise IdentityError(
+                        "Existing Identity is damaged or incomplete; "
+                        f"refusing to create a replacement: {exc}"
+                    ) from exc
+                self.data = data
+                return
+
+            if secret_path.exists():
+                raise IdentityError(
+                    "secret.key exists without identity.json; "
+                    "refusing to overwrite possible identity data"
+                )
             self._create()
+
+    @staticmethod
+    def _commit_recovery(path, data, secret_key):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        secret_path = path.with_name("secret.key")
+        marker = path.with_name(path.name + ".restore.pending")
+        identity_tmp = path.with_name(path.name + ".restore.tmp")
+        secret_tmp = secret_path.with_name("secret.key.restore.tmp")
+
+        def stage(target, content):
+            with target.open("w", encoding="utf-8") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+
+        stage(identity_tmp, json.dumps(data, ensure_ascii=False, indent=2))
+        stage(secret_tmp, secret_key)
+        atomic_write(marker, json.dumps({
+            "operation": "identity_recovery",
+            "status": "in_progress",
+        }))
+
+        # If either replacement fails, the marker keeps normal startup closed.
+        os.replace(secret_tmp, secret_path)
+        os.replace(identity_tmp, path)
+        marker.unlink()
+
+        try:
+            directory_fd = os.open(
+                str(path.parent),
+                os.O_RDONLY | getattr(os, "O_DIRECTORY", 0),
+            )
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass
+
+    @classmethod
+    def restore_at_path(cls, path, phrase):
+        if not validate_recovery_phrase(phrase):
+            return False
+        ids = derive_identity(derive_master_seed(phrase))
+        data = {
+            "version": 1,
+            "symbiont_id": ids["symbiont_id"],
+            "public_key": ids["public_key"],
+            "created_at": now_iso(),
+            "restored_at": now_iso(),
+        }
+        cls._validate_data(data)
+        cls._commit_recovery(Path(path), data, ids["secret_key"])
+        return True
 
     def _create(self):
         phrase = generate_recovery_phrase(12)
-        seed = derive_master_seed(phrase); ids = derive_identity(seed)
-        self.data = {"version": 1, "symbiont_id": ids["symbiont_id"],
-                     "public_key": ids["public_key"], "created_at": now_iso()}
-        self.recovery_phrase = phrase; self._save()
+        ids = derive_identity(derive_master_seed(phrase))
+        self.data = {
+            "version": 1,
+            "symbiont_id": ids["symbiont_id"],
+            "public_key": ids["public_key"],
+            "created_at": now_iso(),
+        }
+        self.recovery_phrase = phrase
+        self._save()
         atomic_write(self.path.with_name("secret.key"), ids["secret_key"])
 
     def _save(self):
@@ -629,12 +735,10 @@ class Identity:
 
     def restore_from_phrase(self, phrase):
         with self.lock:
-            if not validate_recovery_phrase(phrase): return False
-            seed = derive_master_seed(phrase); ids = derive_identity(seed)
-            self.data = {"version": 1, "symbiont_id": ids["symbiont_id"],
-                         "public_key": ids["public_key"], "created_at": now_iso(),
-                         "restored_at": now_iso()}
-            self._save(); atomic_write(self.path.with_name("secret.key"), ids["secret_key"])
+            if not self.restore_at_path(self.path, phrase):
+                return False
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.recovery_phrase = None
             return True
 
     def secret_key(self):
@@ -3506,32 +3610,83 @@ class QuestBoard:
         return q
 
     def delegate(self, title, description, reward, peer_id, required_rank=""):
-        reward = float(reward)
+        if isinstance(reward, bool):
+            return None, "Некорректная награда"
+        try:
+            reward = float(reward)
+        except (TypeError, ValueError, OverflowError):
+            return None, "Некорректная награда"
+        if not math.isfinite(reward) or reward <= 0:
+            return None, "Некорректная награда"
+
+        # Do not create/persist a quest until settlement is available and the
+        # reward has actually been reserved. Otherwise a failed delegation
+        # leaves an orphan quest in memory and in the journal.
+        settlement = self.node.settlement
+        if settlement is None:
+            return None, "SecureSettlement недоступен"
 
         if self.node.economy.snapshot()["balance"] < reward:
             return None, "Недостаточно средств"
 
-        q = self.create(
-            title,
-            description,
+        q = Quest(
+            "quest-" + uuid.uuid4().hex[:10],
+            title.strip(),
+            description.strip(),
             reward,
             self.node.identity.id(),
-            required_rank,
+            required_rank=required_rank,
         )
 
-        # Reserve the reward before sending the quest.
-        # SecureSettlement keeps SMSA authorization and Economy escrow
-        # as separate responsibilities.
-        if self.node.settlement is None:
-            return q, "SecureSettlement недоступен"
+        try:
+            reserved = settlement.reserve(
+                q.quest_id,
+                q.reward,
+                creator_node=q.creator,
+                worker_node=peer_id,
+            )
+        except Exception as exc:
+            # A settlement implementation may fail after the economy has
+            # reserved funds (for example, while writing its audit record).
+            # Attempt compensation; never create the quest on this path.
+            try:
+                refunded = settlement.refund(q.quest_id)
+            except Exception as refund_exc:
+                return None, (
+                    "Ошибка резервирования; возврат резерва требует восстановления: "
+                    f"{type(refund_exc).__name__}: {refund_exc}"
+                )
+            if refunded is False:
+                return None, (
+                    "Ошибка резервирования; резерв не удалось подтвердённо вернуть, "
+                    "требуется восстановление"
+                )
+            return None, f"Ошибка резервирования: {type(exc).__name__}: {exc}"
 
-        if not self.node.settlement.reserve(
-            q.quest_id,
-            q.reward,
-            creator_node=q.creator,
-            worker_node=peer_id,
-        ):
-            return q, "Не удалось зарезервировать награду"
+        if not reserved:
+            return None, "Не удалось зарезервировать награду"
+
+        try:
+            # Journal first, then publish in-memory. If journal persistence
+            # fails, compensate the already-created escrow below.
+            self.node.journal.append("quest.created", asdict(q))
+        except Exception as exc:
+            try:
+                refunded = settlement.refund(q.quest_id)
+            except Exception as refund_exc:
+                return None, (
+                    "Не удалось записать задание; возврат резерва требует восстановления: "
+                    f"{type(refund_exc).__name__}: {refund_exc}"
+                )
+            if refunded is False:
+                return None, (
+                    "Не удалось записать задание; резерв не удалось вернуть, "
+                    "требуется восстановление"
+                )
+            return None, f"Не удалось сохранить задание: {type(exc).__name__}: {exc}"
+
+        with self.lock:
+            self.quests[q.quest_id] = q
 
         packet = {
             "action": "QUEST_OFFER",
@@ -4469,7 +4624,8 @@ class Symbiont:
         if NodeIdentity is not None:
             try:
                 self.scp_identity = NodeIdentity(
-                    self.root / "node_identity.json"
+                    self.root / "node_identity.json",
+                    recovery_secret=self.identity.secret_key(),
                 )
             except Exception as exc:
                 self.journal.append(
@@ -4535,6 +4691,7 @@ class Symbiont:
                 self.memory,
                 self.root / "memory.integrity.json",
             )
+        self.memory_integrity_status = self._memory_integrity_status()
 
         # Memory V2: shadow-контур ассоциаций/рефлексии.
         # MemoryVault остаётся источником истины.
@@ -4814,6 +4971,34 @@ class Symbiont:
             # EventJournal isolates observer failures; expose them on Core.
             self.immune_memory_error = f"{type(exc).__name__}: {exc}"
 
+    def _memory_integrity_status(self):
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            return {"status": "UNAVAILABLE", "valid": None}
+        try:
+            return integrity.baseline_status()
+        except Exception as exc:
+            return {
+                "status": "ERROR",
+                "valid": False,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            }
+
+    def create_memory_integrity_baseline(self):
+        """Owner-triggered, write-once enrollment of current MemoryVault state."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        result = integrity.create_baseline()
+        self.memory_integrity_status = integrity.baseline_status()
+        self.journal.append("security.memory_integrity.baseline_created", {
+            "memory_count": result.get("memory_count", 0),
+            "version": result.get("version"),
+            "actor": "owner_shell",
+        })
+        return self.memory_integrity_status
+
     def run_immunity_scan(
         self,
         *,
@@ -4860,8 +5045,26 @@ class Symbiont:
         project_root = Path(__file__).resolve().parent
         cycle = ImmuneCycle(project_root, self.root / "immune_reports")
         try:
+            report["integrity_diagnostics"] = cycle.diagnose_integrity_components(
+                memory_integrity=getattr(self, "memory_integrity", None),
+                immune_memory=getattr(self, "immune_memory", None),
+                sis_integrity=getattr(self, "sis_integrity", None),
+            )
             discovery = cycle.discover_economy_write_order()
             report["discovery"] = discovery
+            try:
+                project_scan = cycle.discover_project_risks()
+                report["project_scan"] = project_scan
+                report["scan_complete"] = project_scan.get("scan_complete") is True
+                report["scan_finding_count"] = int(project_scan.get("finding_count", 0))
+                if not report["scan_complete"]:
+                    report["errors"].append("Project risk scan incomplete")
+            except Exception as scan_exc:
+                report["project_scan"] = {"scan_complete": False, "error": str(scan_exc)}
+                report["scan_complete"] = False
+                report["errors"].append(
+                    f"Project risk scan failed: {type(scan_exc).__name__}: {scan_exc}"
+                )
             report["reproduction"] = None
             report["evidence_id"] = None
 
@@ -4994,6 +5197,7 @@ class Symbiont:
                 report.get("result") == "reproduction_confirmed"
                 and report["memory_recorded"]
                 and report["sis_anchored"]
+                and report.get("scan_complete") is True
                 and (not candidate_requested or (
                     report["candidate_evaluated"]
                     and report["candidate_memory_recorded"]
@@ -5018,6 +5222,7 @@ class Symbiont:
         return report
 
     def status(self):
+        self.memory_integrity_status = self._memory_integrity_status()
         valid, events = self.journal.verify()
         journal_status = {
             "valid": valid,
@@ -5127,6 +5332,7 @@ class Symbiont:
             "motivations": self.mind.motivations,
             "proactive": self.mind.proactive,
             "memory_count": self.memory.count(),
+            "memory_integrity": dict(self.memory_integrity_status),
             "archived_count": self.memory.archived_count(),
             "peers": len(self.peers.alive()),
             "permissions": self.permissions.snapshot(),
@@ -5326,6 +5532,25 @@ class Shell:
                 pass
 
             print(f"{capability}: {'разрешено' if action == 'allow' else 'запрещено'}")
+            return True
+
+        if cmd == "memory-integrity":
+            action = arg.strip().lower()
+            if action in {"", "status"}:
+                print(json.dumps(
+                    self.sym._memory_integrity_status(),
+                    ensure_ascii=False,
+                    indent=2,
+                ))
+                return True
+            if action == "baseline confirm":
+                try:
+                    result = self.sym.create_memory_integrity_baseline()
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                except Exception as exc:
+                    print(f"Memory Integrity baseline error: {type(exc).__name__}: {exc}")
+                return True
+            print("Usage: memory-integrity status | memory-integrity baseline confirm")
             return True
 
         if cmd == "immunity":
@@ -5668,6 +5893,8 @@ class Shell:
   sync — snapshot памяти
   restore <12 слов>
   llm status|on|off|models
+  memory-integrity status
+  memory-integrity baseline confirm — создать исходный манифест (однократно)
   immunity scan       — сканирование активной защиты
   food / balance / status / verify / exit
 """)
@@ -5778,10 +6005,19 @@ def main():
         if self_test(): print("SYMBIONT SELF-TEST: PASSED")
         return
 
-    sym = Symbiont(Path(args.root))
     if args.restore:
-        if sym.identity.restore_from_phrase(args.restore):
-            print("Восстановлено. Перезапусти без --restore."); return
+        identity_path = Path(args.root) / "identity.json"
+        try:
+            if Identity.restore_at_path(identity_path, args.restore):
+                print("Identity восстановлена. Запусти Symbiont без --restore.")
+                return
+        except Exception as exc:
+            print(f"Ошибка восстановления Identity: {exc}")
+            return
+        print("Неверная recovery phrase.")
+        return
+
+    sym = Symbiont(Path(args.root))
     Shell(sym).run()
 
 

@@ -57,6 +57,24 @@ class MemoryIntegritySymbiontTests(unittest.TestCase):
             finally:
                 sym2.memory.close()
 
+    def test_symbiont_reports_missing_baseline_and_owner_can_enroll_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sym = Symbiont(root=root)
+            try:
+                self.assertEqual(
+                    sym._memory_integrity_status()["status"],
+                    "BASELINE_MISSING",
+                )
+                sym.remember("Owner-approved baseline record", kind="principle")
+                enrolled = sym.create_memory_integrity_baseline()
+                self.assertEqual(enrolled["status"], "VALID")
+                self.assertTrue(enrolled["valid"])
+                with self.assertRaises(Exception):
+                    sym.create_memory_integrity_baseline()
+            finally:
+                sym.close()
+
 
 if __name__ == "__main__":
     unittest.main()

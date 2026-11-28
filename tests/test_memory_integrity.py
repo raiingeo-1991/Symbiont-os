@@ -171,6 +171,59 @@ class MemoryIntegrityTests(unittest.TestCase):
         with self.assertRaises(MemoryIntegrityError):
             self.integrity.assert_valid()
 
+    def test_snapshot_covers_more_than_default_500_record_limit(self):
+        memory_ids = []
+        for index in range(501):
+            memory_ids.append(
+                self.vault.remember(
+                    f"Integrity coverage record {index}",
+                    kind="general",
+                    importance=5,
+                )
+            )
+
+        manifest = self.integrity.save_snapshot()
+        self.assertEqual(manifest["memory_count"], 501)
+        self.assertIn(memory_ids[0], manifest["records"])
+
+        # The oldest record is outside the default 500-row window.
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "UPDATE memories SET text = ? WHERE memory_id = ?",
+                ("TAMPERED OUTSIDE DEFAULT WINDOW", memory_ids[0]),
+            )
+            db.commit()
+
+        result = self.integrity.verify()
+        self.assertFalse(result["valid"])
+        self.assertIn(memory_ids[0], result["changed"])
+        self.assertEqual(result["expected_count"], 501)
+        self.assertEqual(result["current_count"], 501)
+
+    def test_create_baseline_is_write_once(self):
+        self.vault.remember("Trusted baseline record")
+        first = self.integrity.create_baseline()
+        original = self.integrity.manifest_path.read_text(encoding="utf-8")
+        self.vault.remember("Later record must not silently join baseline")
+        with self.assertRaises(MemoryIntegrityError):
+            self.integrity.create_baseline()
+        self.assertEqual(
+            self.integrity.manifest_path.read_text(encoding="utf-8"),
+            original,
+        )
+        self.assertEqual(first["memory_count"], 1)
+
+    def test_baseline_status_reports_missing_without_mutation(self):
+        result = self.integrity.baseline_status()
+        self.assertEqual(result["status"], "BASELINE_MISSING")
+        self.assertFalse(self.integrity.manifest_path.exists())
+
+    def test_malformed_baseline_is_reported_invalid(self):
+        self.integrity.manifest_path.write_text('{"records": []}', encoding="utf-8")
+        result = self.integrity.baseline_status()
+        self.assertEqual(result["status"], "INVALID")
+        self.assertFalse(result["valid"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from symbiont_core import EventJournal, Identity, Symbiont, canonical_json
+from symbiont_core import EventJournal, Identity, IdentityError, Symbiont, canonical_json
 
 
 class IdentityTests(unittest.TestCase):
@@ -204,3 +204,62 @@ def test_event_journal_verify_uses_verified_stat_cache(tmp_path, monkeypatch):
     assert journal.verify() == (True, 1)
     assert journal.verify() == (True, 1)
     assert calls == []
+
+
+def test_identity_corruption_fails_closed(tmp_path):
+    path = tmp_path / "identity.json"
+    identity = Identity(path)
+    original_secret = path.with_name("secret.key").read_bytes()
+
+    path.write_text("{broken json", encoding="utf-8")
+    damaged = path.read_bytes()
+
+    with unittest.TestCase().assertRaises(IdentityError):
+        Identity(path)
+
+    assert path.read_bytes() == damaged
+    assert path.with_name("secret.key").read_bytes() == original_secret
+
+
+def test_identity_missing_secret_fails_closed(tmp_path):
+    path = tmp_path / "identity.json"
+    identity = Identity(path)
+    original_data = path.read_bytes()
+    path.with_name("secret.key").unlink()
+
+    with unittest.TestCase().assertRaises(IdentityError):
+        Identity(path)
+
+    assert path.read_bytes() == original_data
+    assert not path.with_name("secret.key").exists()
+
+
+def test_identity_recovery_works_without_constructing_symbiont(tmp_path):
+    source_path = tmp_path / "source" / "identity.json"
+    source = Identity(source_path)
+    phrase = source.recovery_phrase
+
+    target_path = tmp_path / "target" / "identity.json"
+    target_path.parent.mkdir()
+    target_path.write_text("damaged", encoding="utf-8")
+
+    assert Identity.restore_at_path(target_path, phrase) is True
+
+    restored = Identity(target_path)
+    assert restored.id() == source.id()
+    assert restored.public_key() == source.public_key()
+    assert restored.secret_key() == source.secret_key()
+    assert not target_path.with_name("identity.json.restore.pending").exists()
+
+
+def test_invalid_recovery_phrase_does_not_change_files(tmp_path):
+    path = tmp_path / "identity.json"
+    Identity(path)
+
+    identity_before = path.read_bytes()
+    secret_path = path.with_name("secret.key")
+    secret_before = secret_path.read_bytes()
+
+    assert Identity.restore_at_path(path, "not a valid recovery phrase") is False
+    assert path.read_bytes() == identity_before
+    assert secret_path.read_bytes() == secret_before

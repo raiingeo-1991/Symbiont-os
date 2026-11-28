@@ -71,7 +71,7 @@ class MemoryIntegrity:
 
         Does not modify MemoryVault.
         """
-        records = self.vault.all_memories()
+        records = self.vault.all_memories(limit=None)
 
         entries = {}
         for record in records:
@@ -81,6 +81,59 @@ class MemoryIntegrity:
             "version": self.VERSION,
             "memory_count": len(entries),
             "records": dict(sorted(entries.items())),
+        }
+
+    def create_baseline(self) -> Dict[str, Any]:
+        """Create the first trusted baseline without ever replacing one."""
+        manifest = self.snapshot()
+        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self._canonical(manifest).encode("utf-8")
+        try:
+            fd = self.manifest_path.open("x", encoding="utf-8")
+        except FileExistsError as exc:
+            raise MemoryIntegrityError(
+                "Memory Integrity baseline already exists; refusing to overwrite it"
+            ) from exc
+        try:
+            fd.write(payload.decode("utf-8"))
+            fd.flush()
+            import os
+            os.fsync(fd.fileno())
+            try:
+                os.chmod(self.manifest_path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            fd.close()
+            try:
+                self.manifest_path.unlink()
+            except OSError:
+                pass
+            raise
+        else:
+            fd.close()
+        return manifest
+
+    def baseline_status(self) -> Dict[str, Any]:
+        """Return a non-mutating baseline/integrity status."""
+        if not self.manifest_path.is_file():
+            return {
+                "status": "BASELINE_MISSING",
+                "valid": None,
+                "baseline_created": False,
+            }
+        try:
+            result = self.verify()
+        except Exception as exc:
+            return {
+                "status": "INVALID",
+                "valid": False,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            }
+        return {
+            "status": "VALID" if result.get("valid") else "INVALID",
+            **result,
         }
 
     def save_snapshot(self) -> Dict[str, Any]:
@@ -114,16 +167,32 @@ class MemoryIntegrity:
                 f"Не удалось прочитать manifest: {exc}"
             ) from exc
 
+        if not isinstance(data, dict):
+            raise MemoryIntegrityError("Memory Integrity manifest must be an object")
         if data.get("version") != self.VERSION:
             raise MemoryIntegrityError(
                 "Неподдерживаемая версия Memory Integrity manifest"
             )
-
-        if not isinstance(data.get("records"), dict):
+        records = data.get("records")
+        if not isinstance(records, dict):
             raise MemoryIntegrityError(
                 "Повреждён формат Memory Integrity manifest"
             )
-
+        if data.get("memory_count") != len(records):
+            raise MemoryIntegrityError(
+                "Memory Integrity manifest count does not match its records"
+            )
+        for memory_id, digest in records.items():
+            if not isinstance(memory_id, str) or not memory_id:
+                raise MemoryIntegrityError("Invalid memory ID in manifest")
+            if (
+                not isinstance(digest, str)
+                or len(digest) != 64
+                or any(char not in "0123456789abcdef" for char in digest.lower())
+            ):
+                raise MemoryIntegrityError(
+                    f"Invalid SHA-256 fingerprint for memory record {memory_id}"
+                )
         return data
 
     def verify(self) -> Dict[str, Any]:
