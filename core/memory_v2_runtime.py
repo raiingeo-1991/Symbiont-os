@@ -151,6 +151,48 @@ class MemoryV2Runtime:
             limit=limit,
         )
 
+    def search_records(
+        self,
+        query: str,
+        limit: int = 10,
+        exclude_ids=None,
+        mark_recall: bool = False,
+    ):
+        """Resolve associative hits to canonical MemoryVault records.
+
+        The associative layer is an index only. Missing/stale IDs are skipped;
+        optional recall accounting is applied only to returned, non-excluded
+        records and never by the underlying ID lookup itself.
+        """
+        if not self.enabled or limit <= 0:
+            return []
+
+        excluded = {str(value) for value in (exclude_ids or ())}
+        results = []
+        seen = set(excluded)
+        for item in self.search(query, limit=max(int(limit), 1)):
+            metadata = getattr(item, "metadata", {}) or {}
+            memory_id = str(
+                getattr(item, "item_id", "")
+                or metadata.get("memory_id", "")
+            )
+            if not memory_id or memory_id in seen:
+                continue
+            seen.add(memory_id)
+            record = (
+                self.vault.get_by_id(memory_id)
+                if hasattr(self.vault, "get_by_id")
+                else None
+            )
+            if record is not None:
+                if mark_recall and hasattr(self.vault, "mark_recall"):
+                    self.vault.mark_recall(memory_id)
+                    record = self.vault.get_by_id(memory_id) or record
+                results.append(record)
+                if len(results) >= int(limit):
+                    break
+        return results
+
     def build_experience_graph(
         self,
         limit: int = 100,

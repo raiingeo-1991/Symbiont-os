@@ -110,3 +110,56 @@ def test_legacy_api_without_recovery_secret_remains_compatible(tmp_path):
 
     assert second.node_id == first.node_id
     assert second.verify(b"payload", second.sign(b"payload"))
+
+
+def test_existing_legacy_identity_permissions_are_restricted_on_load(tmp_path):
+    path = tmp_path / "node_identity.json"
+    first = NodeIdentity(path)
+    path.chmod(0o644)
+
+    loaded = NodeIdentity(path)
+
+    assert loaded.node_id == first.node_id
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_encrypted_at_rest_keeps_private_key_out_of_live_identity_file(tmp_path):
+    path = tmp_path / "node_identity.json"
+    identity = NodeIdentity(path, recovery_secret=SECRET, encrypt_at_rest=True)
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "private_key" not in data
+    assert identity.recovery_path.exists()
+    assert identity.verify(b"scp1-compatible", identity.sign(b"scp1-compatible"))
+
+    loaded = NodeIdentity(path, recovery_secret=SECRET, encrypt_at_rest=True)
+    assert loaded.node_id == identity.node_id
+    assert loaded.verify(b"same-key", identity.sign(b"same-key"))
+
+
+def test_encrypted_at_rest_migrates_legacy_identity_without_rekeying(tmp_path):
+    path = tmp_path / "node_identity.json"
+    legacy = NodeIdentity(path)
+    old_signature = legacy.sign(b"legacy-scp1-payload")
+    old_node_id = legacy.node_id
+
+    migrated = NodeIdentity(path, recovery_secret=SECRET, encrypt_at_rest=True)
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert "private_key" not in data
+    assert migrated.node_id == old_node_id
+    assert migrated.verify(b"legacy-scp1-payload", old_signature)
+
+
+def test_encrypted_at_rest_fails_closed_without_recovery_capsule(tmp_path):
+    path = tmp_path / "node_identity.json"
+    identity = NodeIdentity(path, recovery_secret=SECRET, encrypt_at_rest=True)
+    identity.recovery_path.unlink()
+
+    with pytest.raises(RuntimeError, match="private key is absent"):
+        NodeIdentity(path, recovery_secret=SECRET, encrypt_at_rest=True)
+
+
+def test_encrypted_at_rest_requires_recovery_secret(tmp_path):
+    with pytest.raises(ValueError, match="requires a Core recovery secret"):
+        NodeIdentity(tmp_path / "node_identity.json", encrypt_at_rest=True)

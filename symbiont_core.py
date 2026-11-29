@@ -40,9 +40,11 @@ except Exception:
 
 try:
     from core.continuity.shadow import ContinuityShadow
+    from core.continuity.body import BodyIdentity
     from core.sss.sis_witness import PersistentWitness
 except Exception:
     ContinuityShadow = None
+    BodyIdentity = None
     PersistentWitness = None
 
 try:
@@ -75,6 +77,11 @@ try:
     from core.memory_integrity import MemoryIntegrity
 except Exception:
     MemoryIntegrity = None
+
+try:
+    from core.lifecycle import BackgroundLifecycle
+except Exception:
+    BackgroundLifecycle = None
 
 try:
     from core.node_identity import NodeIdentity, get_node_identity
@@ -1022,6 +1029,17 @@ class MemoryVault:
         self._flush_journal_outbox()
         return mem_id
 
+    def get_by_id(self, memory_id):
+        """Return one canonical memory without changing recall statistics."""
+        if not memory_id:
+            return None
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM memories WHERE memory_id = ?",
+                (str(memory_id),),
+            ).fetchone()
+        return self._to_record(row) if row is not None else None
+
     def mark_recall(self, memory_id):
         with self.lock:
             try:
@@ -1326,10 +1344,39 @@ class Bodies:
         self.lock = threading.RLock()
         self.data = self._load(default_body)
         self._permission_check = None
+        self._lifecycle_authorizer = None
+        self._continuity_register = None
+        self._continuity_activate = None
+        self._continuity_detach = None
+        self._continuity_revoke = None
+
+    def set_continuity_bridge(
+        self,
+        register_callback=None,
+        activate_callback=None,
+        detach_callback=None,
+        revoke_callback=None,
+    ):
+        """Attach optional SCA-1 lifecycle callbacks; Core remains authoritative."""
+        self._continuity_register = register_callback
+        self._continuity_activate = activate_callback
+        self._continuity_detach = detach_callback
+        self._continuity_revoke = revoke_callback
 
     def set_permission_checker(self, checker):
         """Attach the Core permission check after PermissionGate initialization."""
         self._permission_check = checker
+
+    def set_lifecycle_authorizer(self, authorizer):
+        """Attach the single Core PermissionGate for lifecycle mutations."""
+        self._lifecycle_authorizer = authorizer
+
+    def _authorize_lifecycle(self, operation, body_id):
+        authorizer = self._lifecycle_authorizer
+        if authorizer is not None and not authorizer(operation, str(body_id)):
+            raise PermissionError(
+                f"body lifecycle operation '{operation}' is not permitted"
+            )
 
     def _load(self, default_body):
         if self.path.exists():
@@ -1346,18 +1393,69 @@ class Bodies:
         with self.lock: atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=2))
 
     def register(self, body_id, body_type="device"):
+        self._authorize_lifecycle("register", body_id)
         with self.lock:
             if body_id not in self.data["bodies"]:
+                # Persist the SCA-1 identity first. A failed continuity commit
+                # must not be reported as a successful Core registration.
+                if self._continuity_register is not None:
+                    self._continuity_register(str(body_id), str(body_type))
                 self.data["bodies"][body_id] = {"type": body_type, "registered": now_iso(), "status": "MONITORED"}
-            self.save(); return dict(self.data["bodies"][body_id])
+                self.save()
+            return dict(self.data["bodies"][body_id])
 
     def set_active(self, body_id):
+        self._authorize_lifecycle("activate", body_id)
         with self.lock:
             if body_id not in self.data["bodies"]: return False
-            for b in self.data["bodies"].values(): b["status"] = "MONITORED"
+            if self.data["bodies"][body_id].get("status") == "REVOKED":
+                return False
+            if self._continuity_activate is not None:
+                # SCA-1 records the handoff before Core publishes the new
+                # active Body. Permission checks remain exclusively in Core.
+                self._continuity_activate(str(body_id))
+            for current_id, record in self.data["bodies"].items():
+                if current_id != body_id and record.get("status") == "ACTIVE":
+                    record["status"] = "MONITORED"
             self.data["bodies"][body_id]["status"] = "ACTIVE"
             self.data["active"] = body_id
             self.save(); return True
+
+    def detach(self, body_id):
+        """Detach a registered Body; detaching the active Body clears selection."""
+        body_id = str(body_id)
+        self._authorize_lifecycle("detach", body_id)
+        with self.lock:
+            record = self.data["bodies"].get(body_id)
+            if record is None:
+                return False
+            if record.get("status") == "REVOKED":
+                return False
+            if self._continuity_detach is not None:
+                self._continuity_detach(body_id)
+            record["status"] = "DETACHED"
+            if self.data.get("active") == body_id:
+                self.data["active"] = None
+            self.save()
+            return True
+
+    def revoke(self, body_id):
+        """Permanently revoke a non-active Body in Core and SCA-1."""
+        body_id = str(body_id)
+        self._authorize_lifecycle("revoke", body_id)
+        with self.lock:
+            record = self.data["bodies"].get(body_id)
+            if record is None:
+                return False
+            if record.get("status") == "REVOKED":
+                return True
+            if self.data.get("active") == body_id:
+                raise ValueError("active body must be detached or handed off before revocation")
+            if self._continuity_revoke is not None:
+                self._continuity_revoke(body_id)
+            record["status"] = "REVOKED"
+            self.save()
+            return True
 
     def active(self): return self.data.get("active", "phone")
     def list(self): return dict(self.data.get("bodies", {}))
@@ -1407,8 +1505,9 @@ class CognitiveEngine:
     DEFAULT_MOTIVATIONS = ["PROTECT_OWNER", "MAINTAIN_SURVIVAL", "PRESERVE_CORE",
                            "OWNER_GOALS", "LEARN", "SUPPORT_NETWORK"]
 
-    def __init__(self, memory, context, journal):
+    def __init__(self, memory, context, journal, memory_v2=None):
         self.memory = memory; self.context = context; self.journal = journal
+        self.memory_v2 = memory_v2
         self.llm = None; self.profile = None; self.state = None
         self.tools = None; self.proactive = False
         self.motivations = list(self.DEFAULT_MOTIVATIONS)
@@ -1634,8 +1733,13 @@ class CognitiveEngine:
     def connect_tools(self, registry): self.tools = registry
 
     def set_proactive(self, mode: bool):
-        self.proactive = bool(mode)
+        mode = bool(mode)
+        changed = mode != self.proactive
+        self.proactive = mode
         self.journal.append("cognition.proactive", {"mode": self.proactive})
+        controller = getattr(self, "_proactive_controller", None)
+        if changed and controller is not None:
+            controller(self.proactive)
         return self.proactive
 
     def _words(self, text):
@@ -1890,12 +1994,51 @@ class CognitiveEngine:
         user = "\n\n".join(parts)
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
+    def _retrieve_memories(self, request):
+        """Combine canonical Vault retrieval with optional V2 associations."""
+        memories = self.memory.search(request, limit=MAX_MEMORY_RESULTS)
+        if not memories:
+            memories = self.memory.important(5)
+
+        runtime = self.memory_v2
+        if runtime is None or not getattr(runtime, "enabled", False):
+            return memories
+
+        seen = {str(item.memory_id) for item in memories}
+        remaining = max(0, MAX_MEMORY_RESULTS - len(memories))
+        if remaining == 0:
+            return memories
+
+        try:
+            associated = runtime.search_records(
+                request,
+                limit=remaining * 3,
+                exclude_ids=seen,
+                mark_recall=True,
+            )
+            for item in associated:
+                memory_id = str(getattr(item, "memory_id", ""))
+                if not memory_id or memory_id in seen:
+                    continue
+                memories.append(item)
+                seen.add(memory_id)
+                if len(memories) >= MAX_MEMORY_RESULTS:
+                    break
+        except Exception as exc:
+            try:
+                self.journal.append(
+                    "memory.v2.cognition_search_failed",
+                    {"error_type": type(exc).__name__},
+                )
+            except Exception:
+                pass
+        return memories
+
     def think(self, request):
         rid = "req-" + uuid.uuid4().hex
         self.memory.record_message("human", request)
         if self.state: self.state.adapt_from_text(request)
-        memories = self.memory.search(request, limit=MAX_MEMORY_RESULTS)
-        if not memories: memories = self.memory.important(5)
+        memories = self._retrieve_memories(request)
 
         # Rebuild runtime semantic context from persistent memory.
         self._build_semantic_context(
@@ -4410,6 +4553,7 @@ class PermissionGate:
         "microphone": False,
         "camera": False,
         "sensor_read": False,
+        "body_manage": False,
         "location_read": False,
         "device_speak": False,
         "device_notify": False,
@@ -4456,6 +4600,10 @@ class PermissionGate:
 
     def check(self, cap):
         with self.lock: return bool(self.values.get(cap, False))
+
+    def authorize_body_operation(self, operation, body_id=None):
+        """Authorize Body registry mutations through the Core capability gate."""
+        return self.check("body_manage")
 
     def snapshot(self):
         with self.lock: return dict(self.values)
@@ -4560,6 +4708,89 @@ class ContextBus:
             }
 
 
+class ProactiveWorker:
+    """Opt-in periodic reflection loop; never performs outbound actions."""
+
+    def __init__(self, mind, journal, interval_seconds=1800.0):
+        self.mind = mind
+        self.journal = journal
+        self.interval_seconds = max(0.01, float(interval_seconds))
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread = None
+        self._last_run = None
+        self._last_error = None
+
+    def start(self):
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return True
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                name="SymbiontProactiveWorker",
+                daemon=True,
+            )
+            self._thread.start()
+            self.journal.append(
+                "cognition.proactive_worker.started",
+                {"interval_seconds": self.interval_seconds},
+            )
+            return True
+
+    def _run(self):
+        while not self._stop_event.wait(self.interval_seconds):
+            if not self.mind.proactive:
+                continue
+            try:
+                self.journal.append("cognition.proactive_cycle.started", {})
+                result = self.mind.think_proactive()
+                self._last_run = now_iso()
+                self._last_error = None
+                self.journal.append(
+                    "cognition.proactive_cycle.completed",
+                    {"produced_message": bool(result)},
+                )
+            except Exception as exc:
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                try:
+                    self.journal.append(
+                        "cognition.proactive_cycle.failed",
+                        {"error_type": type(exc).__name__},
+                    )
+                except Exception:
+                    pass
+
+    def stop(self, timeout=5.0):
+        with self._lock:
+            thread = self._thread
+            if thread is None:
+                return True
+            self._stop_event.set()
+        if thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, float(timeout)))
+        stopped = not thread.is_alive()
+        if stopped:
+            with self._lock:
+                if self._thread is thread:
+                    self._thread = None
+            try:
+                self.journal.append("cognition.proactive_worker.stopped", {})
+            except Exception:
+                pass
+        return stopped
+
+    def status(self):
+        with self._lock:
+            running = self._thread is not None and self._thread.is_alive()
+        return {
+            "running": running,
+            "interval_seconds": self.interval_seconds,
+            "last_run": self._last_run,
+            "last_error": self._last_error,
+        }
+
+
 # ============================================================
 # SYMBIONT
 # ============================================================
@@ -4626,6 +4857,7 @@ class Symbiont:
                 self.scp_identity = NodeIdentity(
                     self.root / "node_identity.json",
                     recovery_secret=self.identity.secret_key(),
+                    encrypt_at_rest=True,
                 )
             except Exception as exc:
                 self.journal.append(
@@ -4680,7 +4912,87 @@ class Symbiont:
         self.profile = AgentProfile(self.root / "agent.json")
         self.devices = DeviceRegistry(self.root / "devices.json", self.identity.id())
         self.state = CognitiveState(self.root / "cognitive_state.json")
+        # One authoritative gate is created before Body/SCA-1 lifecycle wiring.
+        self.permissions = PermissionGate()
         self.bodies = Bodies(self.root / "bodies.json")
+        self.bodies.set_lifecycle_authorizer(
+            self.permissions.authorize_body_operation
+        )
+        self.bodies.set_permission_checker(self.permissions.check)
+        if self.continuity_shadow is not None and BodyIdentity is not None:
+            def _sca1_register_body(body_id, body_type):
+                manager = self.continuity_shadow.body_manager
+                if body_id not in manager.bodies:
+                    manager.register(BodyIdentity.create(
+                        body_type=body_type,
+                        bridge_version="core-bodies/1",
+                        capabilities={"lifecycle_source": "core"},
+                        body_id=body_id,
+                    ))
+
+            def _sca1_activate_body(body_id):
+                manager = self.continuity_shadow.body_manager
+                if body_id not in manager.bodies:
+                    record = self.bodies.list().get(body_id, {})
+                    _sca1_register_body(body_id, record.get("type", "device"))
+                current = manager.state.active_body
+                if current == body_id:
+                    return
+                if current and current in manager.bodies:
+                    manager.handoff(current, body_id)
+                else:
+                    manager.attach(body_id, activate=True)
+
+            def _sca1_detach_body(body_id):
+                manager = self.continuity_shadow.body_manager
+                manager.detach(str(body_id))
+
+            def _sca1_revoke_body(body_id):
+                manager = self.continuity_shadow.body_manager
+                manager.revoke(str(body_id))
+
+            self.bodies.set_continuity_bridge(
+                register_callback=_sca1_register_body,
+                activate_callback=_sca1_activate_body,
+                detach_callback=_sca1_detach_body,
+                revoke_callback=_sca1_revoke_body,
+            )
+            # Migrate the persisted Core registry into SCA-1 idempotently.
+            # Core's persisted active Body is mirrored only when SCA-1 has no
+            # active Body yet; conflicting recovered state is never overwritten.
+            try:
+                manager = self.continuity_shadow.body_manager
+                core_bodies = self.bodies.list()
+                for body_id, record in core_bodies.items():
+                    _sca1_register_body(
+                        body_id, record.get("type", "device")
+                    )
+                core_active = self.bodies.active()
+                sca_active = manager.state.active_body
+                if sca_active is None and core_active in manager.bodies:
+                    _sca1_activate_body(core_active)
+                elif sca_active != core_active:
+                    raise RuntimeError(
+                        "Core/SCA-1 active Body mismatch; automatic migration refused "
+                        f"(Core={core_active!r}, SCA-1={sca_active!r})"
+                    )
+            except Exception as exc:
+                self.continuity_shadow_error = (
+                    f"Body registry migration failed: {type(exc).__name__}: {exc}"
+                )
+                # Do not leave a partially trusted bridge active. The Core
+                # registry remains usable; explicit reconciliation is required.
+                self.bodies.set_continuity_bridge()
+            # After startup migration, direct SCA-1 BodyManager mutations are
+            # subject to the same Core PermissionGate as Core Bodies calls.
+            try:
+                self.continuity_shadow.body_manager.set_authorizer(
+                    self.permissions.authorize_body_operation
+                )
+            except Exception as exc:
+                self.continuity_shadow_error = (
+                    f"Body manager authorization setup failed: {type(exc).__name__}: {exc}"
+                )
         self.memory = MemoryVault(self.root / "memory.sqlite3", self.journal)
 
         # Memory Integrity: read-only контроль целостности MemoryVault.
@@ -4696,17 +5008,63 @@ class Symbiont:
         # Memory V2: shadow-контур ассоциаций/рефлексии.
         # MemoryVault остаётся источником истины.
         self.memory_v2 = None
+        self.memory_v2_error = None
         if MemoryV2Runtime is not None:
             self.memory_v2 = MemoryV2Runtime(
                 self.memory,
                 enabled=None,
                 shadow=True,
             )
+            # Build the associative shadow index from the authoritative vault
+            # when the owner explicitly enables Memory V2. This is read-only:
+            # MemoryVault remains the source of truth and Core startup must
+            # remain available if an optional shadow component fails.
+            if self.memory_v2.enabled:
+                try:
+                    refresh_result = self.memory_v2.refresh()
+                    graph_nodes = self.memory_v2.build_experience_graph()
+                    self.journal.append(
+                        "memory.v2.shadow_index_ready",
+                        {
+                            "indexed": refresh_result.get("indexed", 0),
+                            "links": refresh_result.get("links", 0),
+                            "graph_nodes": graph_nodes,
+                            "mode": "read_only_shadow",
+                        },
+                    )
+                except Exception as exc:
+                    self.memory_v2_error = (
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    self.journal.append(
+                        "memory.v2.shadow_index_failed",
+                        {
+                            "error_type": type(exc).__name__,
+                            "mode": "core_continues_without_shadow_index",
+                        },
+                    )
 
         self.context = ContextBus()
-        self.mind = CognitiveEngine(self.memory, self.context, self.journal)
+        self.mind = CognitiveEngine(
+            self.memory,
+            self.context,
+            self.journal,
+            memory_v2=self.memory_v2,
+        )
         self.mind.profile = self.profile
         self.mind.state = self.state
+        self.proactive_worker = ProactiveWorker(self.mind, self.journal)
+        self.background_lifecycle = (
+            BackgroundLifecycle() if BackgroundLifecycle is not None else None
+        )
+        if self.background_lifecycle is not None:
+            self.background_lifecycle.register(
+                "proactive_worker", self.proactive_worker.stop
+            )
+        self.mind._proactive_controller = (
+            lambda enabled: self.proactive_worker.start()
+            if enabled else self.proactive_worker.stop()
+        )
 
         # Restore derived semantic context from persistent Core sources.
         # ContextBus remains a runtime view; MemoryVault remains authoritative.
@@ -4714,14 +5072,14 @@ class Symbiont:
 
         self.night_worker = NightWorker(self.memory, self.mind, self.journal, self.memory_v2)
         self.listener = AmbientListener(self.mind, self.memory, self.journal)
+        if self.background_lifecycle is not None:
+            self.background_lifecycle.register("ambient_listener", self.listener.stop)
         self.economy = Economy(self.root / "state.json", self.journal)
 
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
         # SMSA receives only a runtime mirror of mapped capabilities.
         # SMSA persistent OwnerPolicy is NOT modified by this bridge.
-        self.permissions = PermissionGate()
-        self.bodies.set_permission_checker(self.permissions.check)
         self.smsa = None
 
         if (
@@ -4803,6 +5161,8 @@ class Symbiont:
             self,
             scp_identity=self.scp_identity,
         )
+        if self.background_lifecycle is not None:
+            self.background_lifecycle.register("p2p_network", self.p2p.stop)
         self.tools = ToolRegistry(self)
         self.mind.connect_tools(self.tools)
         self.sync_engine = MemorySyncEngine(self)
@@ -5221,6 +5581,93 @@ class Symbiont:
             report["ok"] = False
         return report
 
+    def reconcile_body_registry(self, authority, *, confirm=False):
+        """Explicitly reconcile Core and SCA-1 Body state after operator approval.
+
+        authority is either "core" or "sca1". No implicit winner is selected.
+        """
+        if confirm is not True:
+            raise ValueError("explicit confirmation required")
+        if not self.permissions.authorize_body_operation("reconcile", authority):
+            raise PermissionError("body registry reconciliation is not permitted")
+        if authority not in {"core", "sca1"}:
+            raise ValueError("authority must be 'core' or 'sca1'")
+        if self.continuity_shadow is None or BodyIdentity is None:
+            raise RuntimeError("SCA-1 Continuity is unavailable")
+
+        manager = self.continuity_shadow.body_manager
+        core_active = self.bodies.active()
+        sca_active = manager.state.active_body
+        chosen = core_active if authority == "core" else sca_active
+        if chosen is not None and chosen not in self.bodies.list():
+            raise RuntimeError(f"chosen Body {chosen!r} is absent from Core registry")
+        if chosen is not None and chosen not in manager.bodies:
+            raise RuntimeError(f"chosen Body {chosen!r} is absent from SCA-1 registry")
+
+        # Keep the bridge closed until both durable stores agree. If either
+        # write fails, the caller must resolve the remaining mismatch explicitly.
+        self.bodies.set_continuity_bridge()
+
+        # First commit the explicit decision to the signed SCA-1 Ledger.
+        manager.reconcile_active_body(chosen, confirmed=True)
+
+        # Then update Core's derived registry without invoking the ordinary
+        # bridge callback (which would otherwise create a second handoff).
+        with self.bodies.lock:
+            for body_id, record in self.bodies.data["bodies"].items():
+                record["status"] = "ACTIVE" if body_id == chosen else "MONITORED"
+            self.bodies.data["active"] = chosen
+            self.bodies.save()
+
+        def _register(body_id, body_type):
+            current = self.continuity_shadow.body_manager
+            if body_id not in current.bodies:
+                current.register(BodyIdentity.create(
+                    body_type=body_type,
+                    bridge_version="core-bodies/1",
+                    capabilities={"lifecycle_source": "core"},
+                    body_id=body_id,
+                ))
+
+        def _activate(body_id):
+            current = self.continuity_shadow.body_manager
+            if body_id not in current.bodies:
+                record = self.bodies.list().get(body_id, {})
+                _register(body_id, record.get("type", "device"))
+            active_id = current.state.active_body
+            if active_id == body_id:
+                return
+            if active_id and active_id in current.bodies:
+                current.handoff(active_id, body_id)
+            else:
+                current.attach(body_id, activate=True)
+
+        def _detach(body_id):
+            self.continuity_shadow.body_manager.detach(str(body_id))
+
+        def _revoke(body_id):
+            self.continuity_shadow.body_manager.revoke(str(body_id))
+
+        self.bodies.set_continuity_bridge(
+            register_callback=_register,
+            activate_callback=_activate,
+            detach_callback=_detach,
+            revoke_callback=_revoke,
+        )
+        self.continuity_shadow_error = None
+        self.journal.append("continuity.body_registry_reconciled", {
+            "authority": authority,
+            "active_body": chosen,
+            "core_previous_active": core_active,
+            "sca1_previous_active": sca_active,
+        })
+        return {
+            "ok": True,
+            "authority": authority,
+            "active_body": chosen,
+            "ledger_valid": bool(self.continuity_shadow.ledger.verify()),
+        }
+
     def status(self):
         self.memory_integrity_status = self._memory_integrity_status()
         valid, events = self.journal.verify()
@@ -5331,8 +5778,17 @@ class Symbiont:
             "cognitive_state": dict(self.state.data),
             "motivations": self.mind.motivations,
             "proactive": self.mind.proactive,
+            "proactive_worker": self.proactive_worker.status(),
             "memory_count": self.memory.count(),
             "memory_integrity": dict(self.memory_integrity_status),
+            "memory_v2": (
+                {
+                    **self.memory_v2.status(),
+                    "initialization_error": self.memory_v2_error,
+                }
+                if self.memory_v2 is not None
+                else {"enabled": False, "available": False}
+            ),
             "archived_count": self.memory.archived_count(),
             "peers": len(self.peers.alive()),
             "permissions": self.permissions.snapshot(),
@@ -5363,24 +5819,47 @@ class Symbiont:
             "started_at": self.started_at,
         }
 
+    def _stop_background_components(self):
+        lifecycle = getattr(self, "background_lifecycle", None)
+        if lifecycle is not None:
+            return lifecycle.stop_all()
+
+        # Compatibility for lightweight test doubles and older embeddings.
+        results = []
+        for component in (
+            getattr(self, "proactive_worker", None),
+            getattr(self, "listener", None),
+            getattr(self, "p2p", None),
+        ):
+            if component is None:
+                continue
+            try:
+                results.append(component.stop())
+            except Exception:
+                results.append(False)
+        return all(result is not False for result in results)
+
     def close(self):
         with self._shutdown_lock:
             if self._shutdown_complete:
                 return True
 
-            # Сначала останавливаем все фоновые потоки.
-            # Хранилища нельзя закрывать, пока потоки могут ими пользоваться.
-            try:
-                listener_stopped = self.listener.stop()
-            except Exception:
-                listener_stopped = False
+            # Stop all registered background workers before touching resources.
+            background_stopped = self._stop_background_components()
 
+            # The physical Body is a process-level adapter today. Stop its
+            # listeners before closing journals or other persistent resources.
+            # Keep this optional for headless/test environments.
             try:
-                p2p_stopped = self.p2p.stop()
+                body_close = getattr(BODY, "close", None)
+                body_stopped = body_close() if callable(body_close) else True
             except Exception:
-                p2p_stopped = False
+                body_stopped = False
 
-            if not listener_stopped or not p2p_stopped:
+            if (
+                not background_stopped
+                or not body_stopped
+            ):
                 return False
 
             # Записываем событие завершения ровно один раз.
@@ -5732,7 +6211,12 @@ class Shell:
                 return True
             parts = arg.split()
             if len(parts) >= 2 and parts[0] == "register":
-                self.sym.bodies.register(parts[1]); print(f"Зарегистрировано: {parts[1]}"); return True
+                try:
+                    self.sym.bodies.register(parts[1])
+                    print(f"Зарегистрировано: {parts[1]}")
+                except PermissionError as exc:
+                    print(f"[DENIED] {exc}")
+                return True
             if len(parts) >= 2 and parts[0] == "battery":
                 try:
                     lvl = float(parts[1]); self.sym.bodies.set_battery(lvl)
@@ -5740,8 +6224,11 @@ class Shell:
                     battery_text = f"{batt:.0f}%" if batt is not None else "доступ закрыт"
                     print(f"Батарея: {battery_text}"); return True
                 except Exception as e: print(f"[error] {e}"); return True
-            if self.sym.bodies.set_active(arg): print(f"Активное тело: {arg}")
-            else: print("Неизвестное тело.")
+            try:
+                if self.sym.bodies.set_active(arg): print(f"Активное тело: {arg}")
+                else: print("Неизвестное тело.")
+            except PermissionError as exc:
+                print(f"[DENIED] {exc}")
             return True
 
         if cmd in ("peers", "пиры"):

@@ -12,9 +12,10 @@ from pathlib import Path
 class NodeIdentity:
     """Ed25519 node identity with an authenticated recovery capsule.
 
-    The live private key remains in node_identity.json for compatibility with
-    existing SCP-1/TSK integrations. When ``recovery_secret`` is supplied,
-    an encrypted, authenticated copy is maintained beside it. The secret is
+    By default the live private key remains in node_identity.json for legacy
+    callers. Core can enable ``encrypt_at_rest`` to keep only the public key
+    in that file and load the private key from the authenticated recovery
+    capsule. The secret is
     expected to be the 32-byte hex Core Identity secret derived from the
     owner's recovery phrase.
 
@@ -26,7 +27,10 @@ class NodeIdentity:
     RECOVERY_ITERATIONS = 200_000
     KEYPAIR_CHALLENGE = b"SYMBIONT-NODE-IDENTITY-KEYPAIR-CHECK-v1"
 
-    def __init__(self, path="symbiont_data/node_identity.json", recovery_secret=None):
+    def __init__(
+        self, path="symbiont_data/node_identity.json", recovery_secret=None,
+        *, encrypt_at_rest=False,
+    ):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.recovery_path = self.path.with_name(
@@ -36,6 +40,9 @@ class NodeIdentity:
             self.path.stem + ".anchor.json"
         )
         self.recovery_secret = recovery_secret
+        self.encrypt_at_rest = bool(encrypt_at_rest)
+        if self.encrypt_at_rest and recovery_secret is None:
+            raise ValueError("encrypt_at_rest requires a Core recovery secret")
 
         self.private_key = None
         self.public_key = None
@@ -172,13 +179,15 @@ class NodeIdentity:
                 raise RuntimeError("NodeIdentity keypair challenge failed")
 
     def _identity_dict(self):
-        return {
+        data = {
             "version": "1",
             "node_id": self.node_id,
-            "private_key": base64.b64encode(self.private_key).decode("ascii"),
             "public_key": base64.b64encode(self.public_key).decode("ascii"),
             "algorithm": "Ed25519",
         }
+        if not self.encrypt_at_rest:
+            data["private_key"] = base64.b64encode(self.private_key).decode("ascii")
+        return data
 
     def _save(self):
         self._atomic_write(
@@ -318,18 +327,39 @@ class NodeIdentity:
         ledger = self.path.parent / "continuity" / "ledger.jsonl"
         return ledger.exists() and ledger.stat().st_size > 0
 
+    @staticmethod
+    def _restrict_private_file_permissions(path):
+        """Restrict an existing identity artifact to owner-only access where supported."""
+        try:
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Cannot restrict NodeIdentity file permissions: {path}"
+            ) from exc
+
     def _load_existing_identity(self):
         try:
+            self._restrict_private_file_permissions(self.path)
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if data.get("algorithm") != "Ed25519":
                 raise RuntimeError("Unsupported NodeIdentity algorithm")
-            self.private_key = base64.b64decode(data["private_key"], validate=True)
             self.public_key = base64.b64decode(data["public_key"], validate=True)
-            calculated = self._derive_node_id()
+            calculated = self._node_id_for_public(self.public_key)
             if data.get("node_id") != calculated:
                 raise RuntimeError("Node identity integrity check failed")
-            self._validate_keypair(self.private_key, self.public_key)
             self.node_id = calculated
+            if "private_key" in data:
+                self.private_key = base64.b64decode(data["private_key"], validate=True)
+            else:
+                if self.recovery_secret is None or not self.recovery_path.exists():
+                    raise RuntimeError(
+                        "NodeIdentity private key is absent and no recovery capsule is available"
+                    )
+                private, public, node_id = self._read_recovery_capsule()
+                if public != self.public_key or node_id != self.node_id:
+                    raise RuntimeError("NodeIdentity recovery capsule does not match public identity")
+                self.private_key = private
+            self._validate_keypair(self.private_key, self.public_key)
         except RuntimeError:
             raise
         except Exception as exc:
@@ -351,6 +381,11 @@ class NodeIdentity:
                     # One-time non-destructive migration of a legacy random key.
                     self._write_recovery_capsule()
                 self._validate_or_write_anchor(allow_write=True)
+                if self.encrypt_at_rest and "private_key" in json.loads(
+                    self.path.read_text(encoding="utf-8")
+                ):
+                    # Capsule and anchor are durable before removing the plaintext copy.
+                    self._save()
             else:
                 self._validate_or_write_anchor(allow_write=False)
             return

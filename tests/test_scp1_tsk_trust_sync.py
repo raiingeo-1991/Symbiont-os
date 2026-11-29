@@ -190,3 +190,25 @@ def test_tsk_failure_keeps_explicit_environment_trust(monkeypatch):
 
     assert network.scp1.is_trusted("SYM-env-fallback-001")
     assert not network.scp1.is_trusted("SYM-tsk-unavailable-001")
+
+
+def test_revoked_tsk_peer_cannot_send_next_scp1_packet(
+    tmp_path, monkeypatch
+):
+    network, tsk, identity = make_bound_network(tmp_path, monkeypatch)
+    network.scp1_enabled = True
+
+    assert network.scp1.is_trusted(identity.node_id)
+    assert tsk.revoke_trust(identity.node_id)
+
+    packet = core.SCP1.build_payload(
+        node_id=identity.node_id,
+        public_key=identity.public_key,
+        payload={"action": "PING"},
+        capability="network.send",
+        message_type="PING",
+    )
+    packet = core.SCP1.sign(identity.private_key, packet)
+
+    assert network._scp1_unwrap({"scp1": packet}) is None
+    assert not network.scp1.is_trusted(identity.node_id)

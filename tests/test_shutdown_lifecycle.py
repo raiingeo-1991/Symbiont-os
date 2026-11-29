@@ -125,3 +125,35 @@ def test_shell_run_closes_core_when_banner_raises():
         raise AssertionError("Expected startup exception")
 
     assert sym.closed == 1
+
+
+def test_close_stops_process_body_before_closing_storage():
+    from unittest.mock import patch
+
+    class FakeBody:
+        def __init__(self):
+            self.calls = 0
+
+        def close(self):
+            self.calls += 1
+            return True
+
+    obj = make_core()
+    fake_body = FakeBody()
+    with patch.object(core, "BODY", fake_body):
+        assert obj.close() is True
+    assert fake_body.calls == 1
+
+
+def test_storage_remains_open_when_body_does_not_stop():
+    from unittest.mock import patch
+
+    class StuckBody:
+        def close(self):
+            return False
+
+    obj = make_core()
+    with patch.object(core, "BODY", StuckBody()):
+        assert obj.close() is False
+    assert obj.memory.calls == 0
+    assert obj._shutdown_complete is False

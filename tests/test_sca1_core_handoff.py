@@ -57,6 +57,7 @@ class TestSCA1CoreHandoff(unittest.TestCase):
 
                 # Use the manager owned by Shadow so Core and Body operations
                 # share one in-memory Ledger instance and one persisted state.
+                sym.permissions.allow("body_manage")
                 shadow = sym.continuity_shadow
                 manager = shadow.body_manager
 

@@ -30,6 +30,9 @@ class Body:
     def start_udp_listener(self, port, callback): return False
     def start_tcp_server(self, port, callback): return False
     def stop_network(self): return False
+    def close(self):
+        """Release resources owned by this Body implementation."""
+        return True
 
 
 class NullBody(Body):
@@ -163,10 +166,12 @@ class AndroidBody(Body):
 
         self._running = True
 
+        sock = self._udp_sock
+
         def loop():
-            while self._running and self._udp_sock:
+            while self._running and sock is not None:
                 try:
-                    data, addr = self._udp_sock.recvfrom(8192)
+                    data, addr = sock.recvfrom(8192)
                     try:
                         callback(data, addr)
                     except Exception:
@@ -195,10 +200,12 @@ class AndroidBody(Body):
 
         self._running = True
 
+        sock = self._tcp_sock
+
         def loop():
-            while self._running and self._tcp_sock:
+            while self._running and sock is not None:
                 try:
-                    conn, addr = self._tcp_sock.accept()
+                    conn, addr = sock.accept()
                     threading.Thread(
                         target=self._handle_tcp,
                         args=(conn, addr, callback),
@@ -236,16 +243,33 @@ class AndroidBody(Body):
                 pass
 
     def stop_network(self):
+        """Stop Body network listeners and wait briefly for their threads."""
         self._running = False
-        for s in (self._udp_sock, self._tcp_sock):
-            if s:
+        sockets = (self._udp_sock, self._tcp_sock)
+        threads = (self._udp_thread, self._tcp_thread)
+        for sock in sockets:
+            if sock is not None:
                 try:
-                    s.close()
+                    sock.close()
                 except Exception:
                     pass
         self._udp_sock = None
         self._tcp_sock = None
-        return True
+        current = threading.current_thread()
+        for thread in threads:
+            if thread is not None and thread is not current:
+                thread.join(timeout=1.5)
+        self._udp_thread = None
+        self._tcp_thread = None
+        return not any(
+            thread is not None and thread.is_alive()
+            for thread in threads
+            if thread is not current
+        )
+
+    def close(self):
+        """Idempotently release all resources owned by the Android Body."""
+        return self.stop_network()
 
 
 def get_body(force=None):
