@@ -34,12 +34,13 @@ Bridge.
 
 Identifies the Symbiont rather than a physical device.
 
-`ContinuityIdentity` can accept an existing node identity when supplied.
+"ContinuityIdentity" can be initialized from an existing node identity.
 
-The current Core Shadow integration initializes it from the active Core
-identity (`id()` and `public_key()`). The standalone `NodeIdentity` Ed25519
-adapter remains supported by the continuity component, but is not currently
-passed directly by `ContinuityShadow`.
+In the current Core Shadow integration, "symbiont_core.py" passes "self.scp_identity" to "ContinuityShadow". This is the Core's "NodeIdentity", which uses Ed25519.
+
+"ContinuityShadow" adapts this identity through "ContinuityIdentity.from_node_identity()".
+
+The legacy Core Identity compatibility path remains available for isolated unit-test fixtures. It is not the identity path used by the current Core Shadow integration.
 
 ### ContinuityState
 
