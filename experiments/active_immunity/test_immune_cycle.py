@@ -285,3 +285,102 @@ def test_live_project_pytest_runner_is_disabled(tmp_path):
     cycle = ImmuneCycle(tmp_path, tmp_path / "reports")
     with pytest.raises(RuntimeError, match="Live-project pytest execution is disabled"):
         cycle.run_pytest(["test_something.py"])
+
+
+def test_scan_report_records_candidates_as_suspicion_and_anchors_them(tmp_path):
+    from core.sss.immune_memory import ImmuneMemory
+    from core.sss.sis_integrity import SISIntegrity
+
+    cycle = ImmuneCycle(tmp_path, tmp_path / "reports")
+    memory = ImmuneMemory(tmp_path / "immune.sqlite3")
+    sis = SISIntegrity(tmp_path / "sis")
+    scan = {
+        "scanner": "SSS-PROJECT-AUDIT/0.6",
+        "scan_complete": True,
+        "files_scanned": 2,
+        "coverage": {"source_files_scanned": 1, "test_files_scanned": 1},
+        "finding_count": 1,
+        "risk_index": 8,
+        "risk_assessment": {"score": 8, "is_probability": False},
+        "dependency_discovery": {
+            "status": "PARTIAL", "source_module_count": 1,
+            "import_sites": 2, "resolved_local_import_sites": 1,
+            "edge_count": 1, "unresolved_count": 0,
+            "dynamic_import_count": 1, "parse_error_count": 0,
+            "files_excluded_by_scope": 0,
+        },
+        "findings": [{
+            "rule_id": "TEST-RULE", "path": "app.py", "line": 4,
+            "severity": "high", "status": "candidate",
+            "confidence": "pattern_match", "evidence_type": "ast_static",
+            "reason": "test candidate", "source_sha256": "a" * 64,
+        }],
+        "security_invariant_diagnostics": {"checks": [{
+            "rule_id": "TEST-INVARIANT", "path": "core/security.py",
+            "line": 8, "severity": "review", "status": "REVIEW_REQUIRED",
+            "confidence": "pattern_match", "evidence_type": "ast_static",
+            "reason": "review this invariant", "source_sha256": "b" * 64,
+        }]},
+    }
+    try:
+        result = cycle.record_scan_report(memory, sis, scan)
+        assert result["candidate_count"] == 2
+        assert result["candidate_evidence_recorded"] == 2
+        assert result["candidate_evidence_anchored"] == 2
+        evidence = memory.list_evidence()
+        assert sum(item["evidence_kind"] == "suspicion" for item in evidence) == 2
+        assert sum(item["evidence_kind"] == "fact" for item in evidence) == 1
+        assert all(item["details"].get("status") == "candidate"
+                   for item in evidence if item["evidence_kind"] == "suspicion")
+        assert sis.status()["valid"] is True
+        assert sis.status()["anchored_records"] == 3
+    finally:
+        sis.close()
+        memory.close()
+
+
+def test_finding_status_requires_explicit_verification_evidence(tmp_path):
+    from core.sss.immune_memory import ImmuneMemory
+    from core.sss.sis_integrity import SISIntegrity
+
+    cycle = ImmuneCycle(tmp_path, tmp_path / "reports")
+    memory = ImmuneMemory(tmp_path / "immune.sqlite3")
+    sis = SISIntegrity(tmp_path / "sis")
+    finding = {
+        "rule_id": "TEST-RULE", "path": "app.py", "line": 4,
+        "source_sha256": "c" * 64,
+    }
+    try:
+        with pytest.raises(ValueError, match="confirmed reproduction"):
+            cycle.record_finding_status(
+                memory, sis, finding, "confirmed_violation",
+                {"reproduction_confirmed": True, "violation_confirmed": False},
+            )
+        confirmed = cycle.record_finding_status(
+            memory, sis, finding, "confirmed_violation",
+            {"reproduction_confirmed": True, "violation_confirmed": True,
+             "scenario": "isolated-security-test"},
+        )
+        row = memory.list_evidence(incident_id=confirmed["incident_id"])[0]
+        assert row["evidence_kind"] == "fact"
+        assert row["details"]["status"] == "confirmed_violation"
+
+        with pytest.raises(ValueError, match="Remediation verification"):
+            cycle.record_finding_status(
+                memory, sis, finding, "remediation_verified",
+                {"accepted": True, "patch_sha256": "d" * 64},
+            )
+        verified = cycle.record_finding_status(
+            memory, sis, finding, "remediation_verified",
+            {"accepted": True, "baseline_failures_resolved": True,
+             "no_new_failures": True, "live_files_unchanged": True,
+             "patch_sha256": "d" * 64},
+        )
+        row = next(item for item in memory.list_evidence(incident_id=verified["incident_id"])
+                   if item["evidence_id"] == verified["evidence_id"])
+        assert row["evidence_kind"] == "conclusion"
+        assert row["details"]["status"] == "remediation_verified"
+        assert sis.status()["valid"] is True
+    finally:
+        sis.close()
+        memory.close()

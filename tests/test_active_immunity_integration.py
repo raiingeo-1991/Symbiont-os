@@ -21,6 +21,9 @@ def test_active_immunity_scan_records_and_anchors_reproduction(
         assert report["patches_applied"] is False
         assert report["memory_recorded"] is True
         assert report["sis_anchored"] is True
+        assert report["scan_evidence_recorded"] is True
+        assert report["scan_evidence_anchored"] is True
+        assert report["scan_evidence"]["candidate_count"] >= 1
         assert report["errors"] == []
 
         reproduction = report["reproduction"]

@@ -100,6 +100,11 @@ except Exception:
     NodeHandshake = None
 
 try:
+    from core.security_bootstrap import SecurityBootstrap
+except Exception:
+    SecurityBootstrap = None
+
+try:
     from core.scp1_zerotrust import get_scp1_zerotrust
 except Exception:
     get_scp1_zerotrust = None
@@ -307,6 +312,16 @@ class EventJournal:
 
             if listener not in self._listeners:
                 self._listeners.append(listener)
+            return listener
+
+    def remove_listener(self, listener):
+        """Unregister an observer; return whether it was registered."""
+        with self.lock:
+            try:
+                self._listeners.remove(listener)
+            except ValueError:
+                return False
+            return True
 
     def _read_verified_events(self):
         events = []
@@ -2658,6 +2673,7 @@ class P2PNetwork:
         self._tcp_rate_limit = max(1, int(os.getenv("SYMBIONT_P2P_TCP_RATE", "12")))
         self._udp_rate_limit = max(1, int(os.getenv("SYMBIONT_P2P_UDP_RATE", "60")))
         self._rate_window_seconds = 60.0
+        self.security_startup_guard = None
 
     def _allow_source(self, address, channel="tcp"):
         """Bound unauthenticated work per source before protocol parsing."""
@@ -2726,7 +2742,40 @@ class P2PNetwork:
         self.scp1.set_trusted_nodes(trusted_nodes)
         return True
 
+    def _deny_start(self, reason):
+        """Record a denied P2P startup without weakening the fail-closed result."""
+        try:
+            self.node.journal.append(
+                "security.p2p_start_blocked", {"reason": str(reason)}
+            )
+        except Exception:
+            pass
+        return False
+
     def start(self):
+        guard = self.security_startup_guard
+        if not callable(guard):
+            return self._deny_start(
+                "Required security startup guard is unavailable"
+            )
+
+        try:
+            decision = guard(self)
+            if not isinstance(decision, tuple) or len(decision) != 2:
+                return self._deny_start(
+                    "Security startup guard returned an invalid decision"
+                )
+            allowed, reason = decision
+        except Exception as exc:
+            return self._deny_start(
+                f"Security startup guard failed: {type(exc).__name__}"
+            )
+
+        if allowed is not True:
+            return self._deny_start(
+                reason or "Security startup guard denied the request"
+            )
+
         with self._lifecycle_lock:
             if self.running:
                 return False
@@ -4561,7 +4610,7 @@ class PermissionGate:
         "network_send": False,
         "network_receive": False,
         "payment_execute": False,
-        "file_write": True,
+        "file_write": False,
         "external_ai": False,
         "task_execution": False,
         "ambient_listen": False,
@@ -4802,6 +4851,8 @@ class Symbiont:
         self._shutdown_complete = False
         self._shutdown_event_written = False
         self._shutdown_closed_components = set()
+        self._shutdown_listeners_removed = False
+        self._journal_subscriptions = []
         self.journal = EventJournal(self.root / "events.log")
 
         # SSS stores evidence; SIS anchors it. Neither authorizes actions.
@@ -4826,10 +4877,11 @@ class Symbiont:
                             f"{type(exc).__name__}: {exc}"
                         )
 
-                self.journal.add_listener(
+                listener = self.journal.add_listener(
                     self._record_immune_evidence,
                     replay_existing=True,
                 )
+                self._journal_subscriptions.append(listener)
             except Exception as exc:
                 self.immune_memory_error = (
                     f"{type(exc).__name__}: {exc}"
@@ -4894,10 +4946,11 @@ class Symbiont:
                         self.scp_identity,
                         witness=witness,
                     )
-                    self.journal.add_listener(
+                    listener = self.journal.add_listener(
                         candidate_shadow.on_core_event,
                         replay_existing=True,
                     )
+                    self._journal_subscriptions.append(listener)
                     self.continuity_shadow = candidate_shadow
                 except Exception as exc:
                     if witness is not None:
@@ -4914,6 +4967,9 @@ class Symbiont:
         self.state = CognitiveState(self.root / "cognitive_state.json")
         # One authoritative gate is created before Body/SCA-1 lifecycle wiring.
         self.permissions = PermissionGate()
+        # Keep the authoritative Core capability transitions auditable even
+        # when the optional SMSA compatibility facade is disabled.
+        self.permissions.add_listener(self._record_security_capability_change)
         self.bodies = Bodies(self.root / "bodies.json")
         self.bodies.set_lifecycle_authorizer(
             self.permissions.authorize_body_operation
@@ -5075,17 +5131,25 @@ class Symbiont:
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("ambient_listener", self.listener.stop)
         self.economy = Economy(self.root / "state.json", self.journal)
+        # Economy subscribes internally; retain its bound callback so shutdown
+        # can detach it together with the other Core observers.
+        self._journal_subscriptions.append(self.economy._index_journal_event)
 
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
         # SMSA receives only a runtime mirror of mapped capabilities.
         # SMSA persistent OwnerPolicy is NOT modified by this bridge.
         self.smsa = None
+        self.smsa_requested = (
+            os.getenv("SYMBIONT_SMSA", "0").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        self.smsa_bridge_error = None
+        self.smsa_permission_map = dict(SMSA_PERMISSION_MAP)
 
         if (
             SMSA is not None
-            and os.getenv("SYMBIONT_SMSA", "0").strip().lower()
-            in {"1", "true", "yes", "on"}
+            and self.smsa_requested
         ):
             try:
                 self.smsa = SMSA(
@@ -5101,9 +5165,10 @@ class Symbiont:
                 )
             except Exception as exc:
                 self.smsa = None
+                self.smsa_bridge_error = type(exc).__name__
                 self.journal.append(
                     "security.smsa_bridge.failed",
-                    {"error": str(exc)}
+                    {"error_type": type(exc).__name__}
                 )
 
         # SecureSettlement integration:
@@ -5161,6 +5226,13 @@ class Symbiont:
             self,
             scp_identity=self.scp_identity,
         )
+        self.security_bootstrap = (
+            SecurityBootstrap(self) if SecurityBootstrap is not None else None
+        )
+        if self.security_bootstrap is not None:
+            self.p2p.security_startup_guard = (
+                self.security_bootstrap.authorize_p2p_start
+            )
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("p2p_network", self.p2p.stop)
         self.tools = ToolRegistry(self)
@@ -5195,14 +5267,27 @@ class Symbiont:
             else:
                 self.smsa.policy.gate.revoke(smsa_cap)
         except Exception as exc:
+            self.smsa_bridge_error = type(exc).__name__
             self.journal.append(
                 "security.smsa_bridge.error",
                 {
                     "core_capability": core_cap,
                     "smsa_capability": smsa_cap,
-                    "error": str(exc),
+                    "error_type": type(exc).__name__,
                 },
             )
+
+    def _record_security_capability_change(self, capability, enabled):
+        """Record every authoritative Core permission transition."""
+        try:
+            self.journal.append(
+                "security.capability.changed",
+                {"capability": str(capability), "enabled": bool(enabled)},
+            )
+        except Exception:
+            # A journal failure is surfaced by SecurityBootstrap as critical;
+            # never grant or revoke a capability based on observer success.
+            pass
 
     def _sync_all_permissions_to_smsa(self):
         for core_cap, value in self.permissions.snapshot().items():
@@ -5388,6 +5473,9 @@ class Symbiont:
             "candidate_memory_recorded": False,
             "candidate_sis_anchored": False,
             "candidate_result": None,
+            "scan_evidence_recorded": False,
+            "scan_evidence_anchored": False,
+            "scan_evidence": None,
             "errors": [],
         }
         candidate_requested = candidate_patch is not None
@@ -5419,6 +5507,27 @@ class Symbiont:
                 report["scan_finding_count"] = int(project_scan.get("finding_count", 0))
                 if not report["scan_complete"]:
                     report["errors"].append("Project risk scan incomplete")
+                try:
+                    if self.immune_memory is None or self.sis_integrity is None:
+                        raise RuntimeError("ImmuneMemory and SISIntegrity are required for scan evidence")
+                    scan_evidence = cycle.record_scan_report(
+                        self.immune_memory, self.sis_integrity, project_scan
+                    )
+                    report["scan_evidence"] = scan_evidence
+                    report["scan_evidence_recorded"] = (
+                        scan_evidence.get("candidate_evidence_recorded", 0)
+                        == scan_evidence.get("candidate_count", 0)
+                    )
+                    report["scan_evidence_anchored"] = (
+                        scan_evidence.get("summary_anchored") is True
+                        and scan_evidence.get("all_candidates_anchored") is True
+                    )
+                    if not report["scan_evidence_recorded"] or not report["scan_evidence_anchored"]:
+                        report["errors"].append("Project scan evidence was not fully recorded and anchored")
+                except Exception as evidence_exc:
+                    report["errors"].append(
+                        f"Project scan evidence failed: {type(evidence_exc).__name__}: {evidence_exc}"
+                    )
             except Exception as scan_exc:
                 report["project_scan"] = {"scan_complete": False, "error": str(scan_exc)}
                 report["scan_complete"] = False
@@ -5558,6 +5667,8 @@ class Symbiont:
                 and report["memory_recorded"]
                 and report["sis_anchored"]
                 and report.get("scan_complete") is True
+                and report.get("scan_evidence_recorded") is True
+                and report.get("scan_evidence_anchored") is True
                 and (not candidate_requested or (
                     report["candidate_evaluated"]
                     and report["candidate_memory_recorded"]
@@ -5792,6 +5903,11 @@ class Symbiont:
             "archived_count": self.memory.archived_count(),
             "peers": len(self.peers.alive()),
             "permissions": self.permissions.snapshot(),
+            "security": (
+                self.security_bootstrap.evaluate()
+                if getattr(self, "security_bootstrap", None) is not None
+                else {"status": "UNAVAILABLE", "ready": False}
+            ),
             "smsa": {
                 "enabled": self.smsa is not None,
                 "mapped_capabilities": {
@@ -5873,6 +5989,19 @@ class Symbiont:
                 except Exception:
                     return False
 
+            # Shutdown event is delivered while observers and their stores are
+            # still live. Detach every Core-owned observer before closing stores.
+            if not getattr(self, "_shutdown_listeners_removed", False):
+                subscriptions = tuple(
+                    getattr(self, "_journal_subscriptions", ())
+                )
+                remove_listener = getattr(self.journal, "remove_listener", None)
+                if callable(remove_listener):
+                    for listener in subscriptions:
+                        remove_listener(listener)
+                self._shutdown_listeners_removed = True
+                self._journal_subscriptions = []
+
             # Закрываем ресурсы независимо: ошибка одного не пропускает остальные.
             components = (
                 ("continuity_shadow", getattr(self, "continuity_shadow", None)),
@@ -5946,7 +6075,12 @@ class Shell:
 
     def run(self):
         try:
-            self.banner(); self.sym.p2p.start()
+            self.banner()
+            if not self.sym.p2p.start():
+                print(
+                    "[security] P2P не запущен: обязательная проверка безопасности "
+                    "не пройдена либо сеть уже активна. Подробности см. в status."
+                )
             try:
                 last = self.sym.memory.last_night_report()
                 if not last and self.sym.memory.count() > 3:

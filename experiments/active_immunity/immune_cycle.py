@@ -35,6 +35,195 @@ class ImmuneCycle:
     def _sha256(data: bytes) -> str:
         return hashlib.sha256(data).hexdigest()
 
+    @staticmethod
+    def _canonical_hash(value: Any) -> str:
+        return hashlib.sha256(
+            json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+            .encode("utf-8")
+        ).hexdigest()
+
+    def _finding_identity(self, finding: dict[str, Any]) -> str:
+        source_hash = str(finding.get("source_sha256", "")).lower()
+        if len(source_hash) != 64 or any(ch not in "0123456789abcdef" for ch in source_hash):
+            raise ValueError("Finding must include a valid source SHA-256")
+        rule_id = str(finding.get("rule_id", "")).strip()
+        path = str(finding.get("path", "")).strip()
+        if not rule_id or not path:
+            raise ValueError("Finding must identify its rule and source path")
+        return self._canonical_hash({
+            "rule_id": rule_id, "path": path,
+            "line": finding.get("line"), "source_sha256": source_hash,
+        })
+
+    def record_scan_report(
+        self, memory: Any, sis_integrity: Any, scan_report: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Persist a scan summary and its unconfirmed candidates as anchored evidence.
+
+        Candidate detections are stored as `suspicion`; the fact that a scan ran
+        is stored separately as `fact`. Neither operation confirms a violation.
+        """
+        if not isinstance(scan_report, dict) or not scan_report.get("scanner"):
+            raise ValueError("A versioned project scan report is required")
+        if memory is None or sis_integrity is None:
+            raise RuntimeError("ImmuneMemory and SISIntegrity are required for scan evidence")
+
+        dependency = scan_report.get("dependency_discovery", {})
+        invariant = scan_report.get("security_invariant_diagnostics", {})
+        findings = list(scan_report.get("findings", []))
+        invariant_findings = list(invariant.get("checks", []))
+        candidate_rows = [
+            (item, "immune.scan.finding.candidate") for item in findings
+            if item.get("status") == "candidate"
+        ] + [
+            (item, "immune.scan.invariant.review_required")
+            for item in invariant_findings if item.get("status") == "REVIEW_REQUIRED"
+        ]
+        candidate_fingerprints = sorted(
+            self._finding_identity(item) for item, _event_type in candidate_rows
+        )
+        summary = {
+            "scanner": scan_report.get("scanner"),
+            "scan_complete": scan_report.get("scan_complete") is True,
+            "files_scanned": scan_report.get("files_scanned", 0),
+            "coverage": scan_report.get("coverage", {}),
+            "finding_count": len(findings),
+            "invariant_review_count": len(invariant_findings),
+            "candidate_fingerprints": candidate_fingerprints,
+            "risk_index": scan_report.get("risk_index"),
+            "risk_assessment": scan_report.get("risk_assessment", {}),
+            "dependency_discovery": {
+                key: dependency.get(key) for key in (
+                    "status", "source_module_count", "import_sites",
+                    "resolved_local_import_sites", "edge_count",
+                    "unresolved_count", "dynamic_import_count",
+                    "parse_error_count", "files_excluded_by_scope",
+                )
+            },
+        }
+        scan_digest = self._canonical_hash(summary)
+        scan_evidence_id = memory.record_evidence(
+            source_event_id="immune-scan-run-" + scan_digest,
+            source_event_type=(
+                "immune.scan.completed" if summary["scan_complete"]
+                else "immune.scan.incomplete"
+            ),
+            source_event_hash=scan_digest,
+            evidence_kind="fact",
+            summary=("Project scan completed" if summary["scan_complete"]
+                     else "Project scan completed with coverage errors"),
+            incident_id=scan_digest,
+            details=summary,
+        )
+        scan_evidence = next(
+            (item for item in memory.list_evidence(incident_id=scan_digest)
+             if item.get("evidence_id") == scan_evidence_id), None
+        )
+        if scan_evidence is None:
+            raise RuntimeError("Scan summary evidence could not be retrieved")
+        sis_integrity.anchor_evidence(scan_evidence)
+
+        recorded = 0
+        anchored = 0
+        for finding, event_type in candidate_rows:
+            identity = self._finding_identity(finding)
+            source_hash = str(finding["source_sha256"]).lower()
+            details = {
+                "status": "candidate",
+                "scanner": scan_report.get("scanner"),
+                "rule_id": finding.get("rule_id"),
+                "path": finding.get("path"),
+                "line": finding.get("line"),
+                "severity": finding.get("severity", "review"),
+                "confidence": finding.get("confidence", "pattern_match"),
+                "evidence_type": finding.get("evidence_type", "ast_static"),
+                "reason": finding.get("reason", ""),
+                "source_sha256": source_hash,
+                "scan_complete": summary["scan_complete"],
+            }
+            evidence_id = memory.record_evidence(
+                source_event_id="immune-scan-candidate-" + identity,
+                source_event_type=event_type,
+                source_event_hash=source_hash,
+                evidence_kind="suspicion",
+                summary=f"Unconfirmed scan candidate: {details['rule_id']} in {details['path']}",
+                incident_id=identity,
+                details=details,
+            )
+            recorded += 1
+            evidence = next(
+                (item for item in memory.list_evidence(incident_id=identity)
+                 if item.get("evidence_id") == evidence_id), None
+            )
+            if evidence is None:
+                raise RuntimeError("Scan candidate evidence could not be retrieved")
+            sis_integrity.anchor_evidence(evidence)
+            anchored += 1
+
+        return {
+            "scan_digest": scan_digest,
+            "summary_evidence_id": scan_evidence_id,
+            "summary_anchored": True,
+            "candidate_count": len(candidate_rows),
+            "candidate_evidence_recorded": recorded,
+            "candidate_evidence_anchored": anchored,
+            "all_candidates_anchored": recorded == anchored,
+            "candidate_status": "candidate_only",
+        }
+
+    def record_finding_status(
+        self, memory: Any, sis_integrity: Any, finding: dict[str, Any],
+        status: str, evidence: dict[str, Any],
+    ) -> dict[str, str]:
+        """Append a verified status transition; never infer it from AST alone."""
+        if status not in {"confirmed_violation", "remediation_verified"}:
+            raise ValueError("Unsupported finding status transition")
+        if status == "confirmed_violation":
+            if evidence.get("reproduction_confirmed") is not True or evidence.get("violation_confirmed") is not True:
+                raise ValueError("A confirmed violation requires an explicit confirmed reproduction")
+            evidence_kind = "fact"
+        else:
+            required = (
+                evidence.get("accepted") is True,
+                evidence.get("baseline_failures_resolved") is True,
+                evidence.get("no_new_failures") is True,
+                evidence.get("live_files_unchanged") is True,
+                len(str(evidence.get("patch_sha256", ""))) == 64
+                and all(ch in "0123456789abcdefABCDEF" for ch in str(evidence.get("patch_sha256", ""))),
+            )
+            if not all(required):
+                raise ValueError("Remediation verification requires accepted isolated tests and unchanged live files")
+            evidence_kind = "conclusion"
+
+        identity = self._finding_identity(finding)
+        evidence_digest = self._canonical_hash(evidence)
+        payload = {
+            "status": status,
+            "finding_identity": identity,
+            "rule_id": finding.get("rule_id"),
+            "path": finding.get("path"),
+            "line": finding.get("line"),
+            "source_sha256": finding.get("source_sha256"),
+            "verification": evidence,
+        }
+        evidence_id = memory.record_evidence(
+            source_event_id=f"immune-finding-{status}-{identity}-{evidence_digest}",
+            source_event_type=f"immune.finding.status.{status}",
+            source_event_hash=evidence_digest,
+            evidence_kind=evidence_kind,
+            summary=f"Finding status verified: {status} ({finding.get('rule_id')})",
+            incident_id=identity,
+            details=payload,
+        )
+        item = next(
+            (row for row in memory.list_evidence(incident_id=identity)
+             if row.get("evidence_id") == evidence_id), None
+        )
+        if item is None:
+            raise RuntimeError("Finding status evidence could not be retrieved")
+        sis_integrity.anchor_evidence(item)
+        return {"evidence_id": evidence_id, "incident_id": identity}
+
     def discover_economy_write_order(
         self, relative_path: str = "symbiont_core.py"
     ) -> dict[str, Any]:
@@ -282,6 +471,7 @@ class ImmuneCycle:
             "test_paths": evaluation.get("test_paths", []),
             "support_files": evaluation.get("support_files", []),
             "accepted": bool(evaluation.get("accepted")),
+            "finding_status": "remediation_verified" if evaluation.get("accepted") is True else "candidate_evaluation_only",
             "reason": evaluation.get("reason"),
             "baseline_tests": baseline,
             "tests": candidate,
@@ -294,9 +484,10 @@ class ImmuneCycle:
             source_event_id="immune-candidate-" + incident_digest,
             source_event_type="immune.candidate.evaluated",
             source_event_hash=patch_hash,
-            evidence_kind="fact",
-            summary=("Candidate patch evaluation: " +
-                     ("accepted" if payload["accepted"] else "not accepted")),
+            evidence_kind="conclusion" if payload["accepted"] else "fact",
+            summary=("Candidate patch remediation verified: " if payload["accepted"]
+                     else "Candidate patch evaluation observed: ") +
+                    ("accepted" if payload["accepted"] else "not accepted"),
             incident_id=incident_digest,
             details=payload,
         )

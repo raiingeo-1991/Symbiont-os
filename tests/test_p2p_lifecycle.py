@@ -19,9 +19,48 @@ class FakeNode:
 
 def make_network():
     network = core.P2PNetwork(FakeNode())
+    # Lifecycle tests exercise worker management, not production authorization.
+    network.security_startup_guard = lambda _network: (True, "test authorization")
     network.udp_port = 0
     network.tcp_port = 0
     return network
+
+
+def test_start_fails_closed_without_security_guard():
+    network = core.P2PNetwork(FakeNode())
+
+    assert network.start() is False
+    assert network.running is False
+    assert network._threads == set()
+    assert network.node.journal.events
+    event, payload = network.node.journal.events[-1]
+    assert event == "security.p2p_start_blocked"
+    assert "guard is unavailable" in payload["reason"]
+
+
+def test_start_fails_closed_when_security_guard_denies():
+    network = make_network()
+    network.security_startup_guard = lambda _network: (False, "policy denied")
+
+    assert network.start() is False
+    assert network._threads == set()
+    assert network.node.journal.events[-1] == (
+        "security.p2p_start_blocked", {"reason": "policy denied"}
+    )
+
+
+def test_start_fails_closed_when_security_guard_raises():
+    network = make_network()
+
+    def broken_guard(_network):
+        raise RuntimeError("internal detail")
+
+    network.security_startup_guard = broken_guard
+    assert network.start() is False
+    assert network._threads == set()
+    event, payload = network.node.journal.events[-1]
+    assert event == "security.p2p_start_blocked"
+    assert payload["reason"] == "Security startup guard failed: RuntimeError"
 
 
 def test_start_is_idempotent_and_stop_joins_workers(monkeypatch):
