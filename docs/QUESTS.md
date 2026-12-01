@@ -46,34 +46,74 @@
 
 ---
 
-# Текущая реализация
+Текущая реализация
 
-Quest уже является рабочим runtime-компонентом Symbiont.
+Quest уже имеет рабочий runtime-контур для создания, делегирования и обработки квестов между узлами Symbiont.
 
 Сейчас реализованы:
 
-- создание Quest;
-- уникальный `quest_id`;
-- title и description;
-- reward;
-- creator;
-- status;
-- assignee;
-- timestamps;
-- `required_rank` как поле модели;
-- делегирование другому узлу;
-- передача через P2P;
+- создание Quest и уникальный "quest_id";
+- title, description и reward;
+- creator, status, assignee и timestamps;
+- "required_rank" как поле модели и метаданные передачи;
+- делегирование другому узлу через P2P;
 - проверка минимального заряда;
-- выполнение через Mind/Cognitive слой;
-- запись результата в Memory;
-- EventJournal;
-- SecureSettlement;
-- Economy Escrow;
-- reserve;
-- release;
-- refund;
-- freeze;
+- обработка входящего Quest через Mind/Cognitive layer;
+- запись результата в Memory и EventJournal;
+- резервирование награды через SecureSettlement и Economy Escrow;
+- отдельный обмен "QUEST_PAYMENT" для передачи выплаты исполнителю;
+- подтверждение получения выплаты и завершение Escrow;
+- freeze при невозможности безопасно завершить settlement;
 - наблюдение событий через SCA-1 Shadow.
+
+Фактический поток делегированного Quest
+
+Текущий путь выплаты устроен следующим образом:
+
+Creator
+   |
+   | reserve reward
+   v
+Economy Escrow
+   |
+   | QUEST_OFFER
+   v
+Worker
+   |
+   | cognitive execution
+   | execution result
+   v
+Creator
+   |
+   | QUEST_PAYMENT
+   v
+Worker
+   |
+   | validate and receive payment
+   | receive_quest_payment()
+   v
+Creator
+   |
+   | finalize escrow
+   | finalize_quest_payment()
+   v
+Settlement completed
+
+Резервирование награды и выплата исполнителю — разные операции.
+
+"release_quest()" не является механизмом выплаты Worker: он возвращает сумму в кошелёк того Economy-экземпляра, на котором вызывается. Для получения выплаты на стороне исполнителя используется "receive_quest_payment()".
+
+После подтверждения получения платежа Creator завершает резервирование через "finalize_quest_payment()".
+
+Если Worker уже получил выплату, но Creator не смог завершить Escrow, резерв переводится в "FROZEN" и требует отдельного решения по восстановлению.
+
+Текущий входящий обработчик выполняет когнитивную обработку через Mind/Cognitive layer. Это не универсальное выполнение физических действий в реальном мире.
+
+Граница подтверждения результата
+
+Текущий "COMPLETED" означает успешное завершение существующего runtime-потока. Он сам по себе не является универсальным доказательством любого реального действия.
+
+Универсальный Proof-of-Completion, независимая Verification, Reputation, Rank/Qualification, Skills, Witnesses, Arbitration и распределённая проверка остаются направлениями дальнейшей разработки.
 
 
 # Модель Quest
