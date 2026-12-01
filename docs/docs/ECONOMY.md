@@ -45,30 +45,54 @@ project's conceptual model.
 
 A Quest may contain a reward.
 
-For delegated quests, the reward is reserved before the quest is sent to the
-remote Symbiont.
+For delegated Quests, the creator's reward is reserved before the Quest is sent to the remote Symbiont.
 
-The intended execution path is:
+The current delegated payment flow is:
 
-`Quest → SecureSettlement → Economy Escrow → P2P → Result → Settlement`
+Creator
+   |
+   | reserve_quest()
+   v
+Creator Economy Escrow
+   |
+   | QUEST_OFFER
+   v
+Worker
+   |
+   | execute cognitive operation
+   | return result
+   v
+Creator
+   |
+   | QUEST_PAYMENT
+   v
+Worker
+   |
+   | receive_quest_payment()
+   | validate and credit Worker wallet
+   v
+Creator
+   |
+   | finalize_quest_payment()
+   v
+Escrow finalized
 
-The Economy remains responsible for wallet state and escrow state.
+The payment exchange and the escrow lifecycle are related but separate operations.
 
----
+The Worker receives the reward through "receive_quest_payment()" on the Worker-side Economy instance. The Creator then finalizes the reserved escrow through "finalize_quest_payment()" after receiving the payment confirmation.
 
-## Escrow
+Escrow
 
 Quest escrow currently supports four explicit states:
 
-- `ESCROW`
-- `RELEASED`
-- `REFUNDED`
-- `FROZEN`
+- "ESCROW"
+- "RELEASED"
+- "REFUNDED"
+- "FROZEN"
 
-### Reserve
+Reserve
 
-`reserve_quest()` removes the reward from the available wallet balance and
-creates an escrow record.
+"reserve_quest()" removes the reward from the available wallet balance and creates an escrow record.
 
 The escrow record stores information including:
 
@@ -84,67 +108,65 @@ The escrow record stores information including:
 - optional proof;
 - escrow state.
 
-### Release
+Release
 
-`release_quest()` transfers a reserved reward back into the wallet as a
-received amount and marks the escrow as `RELEASED`.
+"release_quest()" marks an eligible escrow as "RELEASED" and credits the reserved amount to the wallet of the Economy instance on which the method is called.
 
-A frozen escrow cannot be released through this refund path. A confirmed
-worker payment must be closed with `finalize_quest_payment()`; unresolved
-freezes require an explicit recovery decision.
+It is not the remote Worker payment operation.
 
-### Refund
+In the normal delegated Quest payment flow, the Worker receives the payment through "receive_quest_payment()". The Creator then closes the escrow using "finalize_quest_payment()".
 
-`refund_quest()` returns the reserved reward to the wallet and marks the
-escrow as `REFUNDED`.
+A frozen escrow cannot be released through the ordinary release path. If the Worker has already received payment but the Creator cannot finalize the escrow, the escrow is frozen for explicit recovery.
 
-A frozen escrow cannot be refunded automatically. It requires an explicit
-recovery decision after the payment state has been reconciled.
+Refund
 
-### Freeze
+"refund_quest()" returns the reserved reward to the wallet of the Economy instance on which it is called and marks the escrow as "REFUNDED".
 
-`freeze_quest()` changes an active escrow from `ESCROW` to `FROZEN` and
-records the reason.
+A frozen escrow cannot be refunded automatically. It requires an explicit recovery decision after the payment state has been reconciled.
 
-Freezing prevents the reward from silently disappearing when settlement
-cannot safely complete.
+Freeze
 
----
+"freeze_quest()" changes an active escrow from "ESCROW" to "FROZEN" and records the reason.
 
-## Secure Settlement
+Freezing prevents an unresolved settlement from being silently treated as completed or refunded.
 
-Quest delegation does not directly manipulate Economy state when the
-security settlement layer is available.
+Worker Payment
 
-`SecureSettlement` provides the authorization boundary while Economy remains
-the owner of balances and escrow state.
+"receive_quest_payment()" handles the Worker-side receipt of a delegated Quest reward.
 
-Conceptually:
+Before crediting the Worker wallet, it validates the payment against the recorded execution information. The checks include the Quest identity, creator, reward amount, currency, worker node and replay protection.
 
-`Permission / Security → SecureSettlement → Economy`
+The payment receipt is recorded in the receiving Economy state and EventJournal.
 
-This separation keeps authorization and economic state as distinct
-responsibilities.
+The Creator-side "finalize_quest_payment()" closes the escrow after the Worker confirms receipt. It marks the escrow as released and records that payment has been finalized; it does not credit the Worker wallet itself.
 
----
+This separation is important:
 
-## Quest Completion
+- "receive_quest_payment()" credits the Worker.
+- "finalize_quest_payment()" finalizes the Creator's escrow.
+- "release_quest()" credits the wallet of the Economy instance on which it is called; it is not a substitute for the Worker payment exchange.
+
+Quest Completion
 
 The current delegated Quest flow is:
 
-1. Check that the creator has enough balance.
+1. Check that the Creator has enough available balance.
 2. Create the Quest.
-3. Reserve the reward in escrow.
-4. Send the Quest through P2P.
-5. Receive the remote result.
-6. Release the escrow when the Quest is reported as completed.
-7. Freeze the escrow if completion is reported but settlement release fails.
-8. Refund the escrow when the peer is unavailable or rejects the Quest.
+3. Reserve the reward in the Creator's escrow.
+4. Send "QUEST_OFFER" through P2P.
+5. The Worker processes the incoming Quest through the Mind/Cognitive layer.
+6. The Worker returns the execution result.
+7. If the result is "COMPLETED", the Creator sends a separate "QUEST_PAYMENT" message.
+8. The Worker validates and receives the payment through "receive_quest_payment()".
+9. After receiving the payment confirmation, the Creator finalizes the escrow through "finalize_quest_payment()".
 
-The current incoming Quest handler can execute the requested cognitive
-operation and return a `COMPLETED` result.
+If the Worker has received payment but the Creator cannot finalize the escrow, the Creator freezes the escrow so the inconsistent settlement state requires explicit recovery.
 
-This is not yet equivalent to a general-purpose proof-verification system.
+If the peer is unavailable or rejects the Quest before payment is completed, the applicable refund path may return the reserved amount to the Creator.
+
+The incoming Quest handler performs a cognitive operation. It does not provide general-purpose physical-world execution.
+
+A "COMPLETED" response represents the result of the current runtime flow. It is not a universal machine-verifiable proof that any real-world outcome has occurred.
 
 ---
 
