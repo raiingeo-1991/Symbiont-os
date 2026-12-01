@@ -65,11 +65,13 @@ Represents a significant state transition such as:
 
 An append-only event chain.
 
-Each event contains the hash of the previous event. The ledger supports an
-optional signer and signature verification. The current Core Shadow
-integration uses the hash-linked ledger without passing an external signer.
+Each event contains the hash of the previous event. The ledger supports an optional signer and signature verification.
 
-The ledger is never rewritten during rollback.
+In the current Core Shadow integration, "ContinuityShadow" passes the Ed25519 NodeIdentity as the ledger signer. Continuity events are therefore protected by the hash chain and signed through the configured NodeIdentity.
+
+The ledger also maintains a high-water anchor and supports an optional persistent witness.
+
+The ledger is never rewritten during rollback. A rollback is represented as a new continuity event.
 
 ### BodyIdentity
 
