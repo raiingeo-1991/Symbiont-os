@@ -1,270 +1,206 @@
-# Symbiont
+Symbiont
 
-**A local-first personal AI system built around identity, memory, continuity and controlled evolution.**
+A local-first personal AI system built around identity, memory, continuity and controlled evolution.
 
-Symbiont is not intended to be another chatbot.
+Not just an AI that responds. A system designed to remember, persist and evolve.
 
-The project started from a different question:
+---
 
-> **What if an AI system could remember, preserve its identity, and continue existing when the device, model, network or environment changes?**
+The Idea
 
-The answer is being built as Symbiont.
+What if an AI system could remember its history, preserve its identity and continue existing even when its device, model or environment changes?
 
-Symbiont is an experimental system whose Core is separated from the devices, models and external services it uses.
+That is the idea behind Symbiont.
+
+Symbiont is an experimental personal AI system built around a persistent Core, with identity, memory and cognition separated from the devices, models and external services it uses.
+
+The device is not the Symbiont.
+The model is not the Symbiont.
+The network is not the Symbiont.
+
+They are instruments that extend its capabilities.
 
 The philosophy comes first. The architecture follows it. The code serves the architecture.
 
 ---
 
-## What is Symbiont?
+Core Principles
 
-Symbiont is a system built around several persistent concepts:
-
-- **Identity** — the Symbiont has its own persistent identity.
-- **Memory** — experience can survive beyond a single conversation or process.
-- **Cognition** — language models are tools used by the system, not the identity of the system itself.
-- **Continuity** — the system is designed to preserve its state and identity across changes in its environment.
-- **Core** — the persistent logical center of the system.
-- **Bridge / Body** — interfaces through which the Core interacts with hardware and external capabilities.
-
-The device is not the Symbiont.
-
-The model is not the Symbiont.
-
-The network is not the Symbiont.
-
-They are components and environments around it.
+Principle| Meaning
+Identity| A persistent identity independent of a particular AI model
+Memory| Experience and context that can survive beyond a single session
+Continuity| Preserving state and history across changes in the environment
+Local-first| Independence from permanent cloud connectivity
+Ownership| The person's Symbiont remains under their control
+Controlled evolution| Developing capabilities without losing the architectural foundation
 
 ---
 
-## Core Architecture
+Architecture
 
-The current system is organized around existing components rather than one monolithic Core.
+Symbiont is organized as a system of components with separate responsibilities.
 
-```text
-                    ┌─────────────────────┐
-                    │       Symbiont      │
-                    │        Core         │
-                    └──────────┬──────────┘
-                               │
-              ┌────────────────┼────────────────┐
-              │                │                │
-              ▼                ▼                ▼
-          Identity          Memory          Cognition
-              │                │                │
-              └────────────────┼────────────────┘
-                               │
-                         EventJournal
-                               │
-                               ▼
-                         SCA-1 Shadow
-                               │
-        ┌──────────────────────┼──────────────────────┐
-        │                      │                      │
-        ▼                      ▼                      ▼
-      Quest                  P2P                  Economy
-        │                      │                      │
-        └──────────────────────┼──────────────────────┘
-                               │
-                               ▼
-                           Security
-                               │
-                     ┌─────────┴─────────┐
-                     ▼                   ▼
-                  Bridge                Body
-```
+                    SYMBIONT
+                       CORE
+                        |
+        +---------------+---------------+
+        |               |               |
+     Identity         Memory         Cognition
+        |               |               |
+        +---------------+---------------+
+                        |
+                   EventJournal
+                        |
+                 Continuity Layer
+                2     (SCA-1)
+                        |
+        +---------------+---------------+
+        |               |               |
+      Quest             P2P           Economy
+        |               |               |
+        +---------------+---------------+
+                        |
+                    Security
+                        |
+                 +------+------+
+                 |             |
+               Bridge         Body
 
-The architecture is intentionally evolutionary: new capabilities should extend existing boundaries rather than constantly replace the system underneath them.
+The architecture is evolutionary. New capabilities should extend existing boundaries rather than replace the foundation without a demonstrated need.
 
 ---
 
-## Memory
+What Exists Today
 
-Memory is one of the foundational ideas of Symbiont.
+Symbiont is an active experimental project. Its current implementation includes:
 
-The system maintains persistent memory instead of treating every application launch as a completely new beginning.
+- Core and Identity — persistent system state and identity mechanisms.
+- Memory — persistent storage, retrieval and event history.
+- Cognition — integration with local and external language models.
+- Bridge and Body — separation between the Core and device capabilities.
+- Quest — creation, assignment, processing and lifecycle handling.
+- Economy — wallet, rewards, escrow and settlement foundations.
+- P2P — node communication and discovery mechanisms.
+- Security — permission boundaries, SMSA and SCP-1 integrations.
+- SCA-1 — an optional continuity observation layer.
+- Memory V2 — experimental associative memory and consolidation components.
 
-The current implementation includes persistent memory storage, retrieval, journaling and Memory V2 components.
+Some integrations require explicit configuration, permissions or trusted-node setup. The presence of a component does not mean every capability is enabled automatically.
 
-The goal is not simply to store text. The goal is to preserve experience as part of the history of the system.
-
----
-
-## Continuity
-
-Continuity is a central architectural principle of Symbiont.
-
-The current implementation includes the optional **SCA-1 Continuity Shadow**.
-
-```text
-Core → EventJournal → SCA-1 Shadow
-```
-
-SCA-1 observes Core events and maintains an independent continuity contour containing state versions, hashes, event history and validation information.
-
-SCA-1 does not replace the Core and does not require moving the continuity system into the Core itself.
-
-Enable it explicitly with:
-
-```bash
-export SYMBIONT_SCA1_SHADOW=1
-```
-
-## Security
-
-Symbiont contains several security boundaries with separate responsibilities.
-
-### SCP-1
-
-SCP-1 provides authenticated protocol envelopes, freshness checks, structure validation and Zero-Trust verification.
-
-Optional P2P integration can be enabled with:
-
-```bash
-export SYMBIONT_SCP1_P2P=1
-```
-
-Discovery and trust remain separate concepts.
-
-The current Stage 1B integration adds authenticated UDP Beacon discovery, mutual TCP handshake, TSK owner-confirmed Core-to-Node binding, peer and session checks, and replay protection. Discovery alone does not grant trust. The integration does not provide payload encryption or forward secrecy.
-
-### SMSA
-
-SMSA provides an additional security and authorization boundary for supported capabilities and settlement operations.
-
-Enable it with:
-
-```bash
-export SYMBIONT_SMSA=1
-```
-
-The application-facing PermissionGate remains responsible for explicit capability permissions.
+Quest verification and end-to-end reward delivery still require further validation. The project distinguishes implemented mechanisms from behavior that remains under investigation.
 
 ---
 
-## Quest and Economy
+Quest and Cooperation
 
-A Quest in Symbiont is not limited to conventional employment.
+Quest is intended to become more than a conventional task system.
 
-It represents an action or activity that can become part of the system history.
+Today, it provides a foundation for coordinating actions, participants, execution and settlement.
 
-The current implementation connects Quest delegation with P2P execution and secure settlement:
+Our long-term direction is to make meaningful cooperation possible between people and their Symbionts.
 
-```text
-Quest
-  ↓
-P2P
-  ↓
-Execution
-  ↓
-SecureSettlement
-  ↓
-Economy / Escrow
-  ↓
-EventJournal
-  ↓
-SCA-1
-```
+This may include:
 
-The current runtime already contains Quest lifecycle handling, required-rank metadata, settlement authorization and escrow operations.
+- Research and exploration.
+- Education and knowledge sharing.
+- Community assistance.
+- Environmental restoration.
+- Scientific and technological initiatives.
+- Paid and voluntary contributions.
 
-Proof of completion, reputation, qualification, skills, machine-verifiable quest types, witnesses and dispute/arbitration mechanisms remain areas for further development rather than being presented as completed functionality.
-
-This distinction is intentional: the documentation describes what exists separately from what is planned.
+Not everything in life should become a Quest. Personal life must remain personal.
 
 ---
 
-## Current State
+The Long-Term Vision
 
-Symbiont remains an experimental project under active development.
+We want to build an ecosystem of independent people and their Symbionts.
 
-The current development priority is:
+An ecosystem where:
 
-- integration testing;
-- regression testing;
-- bug fixing;
-- verification of component boundaries;
-- strengthening existing mechanisms;
-- preserving Core stability.
+- Every person remains in control of their own Symbiont.
+- Identity and memory are not dependent on one company or service.
+- Participants can cooperate without surrendering their independence.
+- Economic value supports the ecosystem and its participants.
+- Technology helps people create, explore, learn and improve the world.
 
-Large new architectural layers are not added without a demonstrated need.
+This is a long-term direction, not a claim that the complete ecosystem already exists.
 
-GitHub Actions verification for commit `e501fb9705ae7fa2d69229970f032ec7041eac7c` on 2026-10-25: **293 tests passed on Python 3.10 and 293 tests passed on Python 3.12** using `python -m pytest -q`. The built-in self-test (`python symbiont_core.py --test`) also passed on both versions. This CI result is separate from local Termux verification.
+The purpose is people and life.
+Technology is the instrument.
 
 ---
 
-## Quick Start
+Documentation
+
+Explore the project in more detail:
+
+Document| Description
+"PHILOSOPHY.md" (PHILOSOPHY.md)| Why Symbiont exists and the principles behind it
+"MANIFEST.md" (MANIFEST.md)| Current architecture and system responsibilities
+"FUTURE.md" (FUTURE.md)| Long-term vision and the ecosystem we want to build
+"ROADMAP.md" (ROADMAP.md)| Development priorities and planned work
+"QUICKSTART.md" (QUICKSTART.md)| Startup and verification instructions
+"CONTRIBUTING.md" (CONTRIBUTING.md)| Development and contribution guidelines
+
+Technical Documentation
+
+- "SCA-1 — Continuity" (docs/SCA-1.md)
+- "SCP-1 — Secure Communication" (docs/SCP-1.md)
+- "Quest System" (docs/QUESTS.md)
+- "Economy" (docs/docs/ECONOMY.md)
+- "Russian Documentation" (docs/README.ru.md)
+
+---
+
+Getting Started
 
 From the canonical project directory:
 
-```bash
 cd ~/Symbiont-Continuum
 python symbiont_core.py
-```
 
-For the complete startup procedure and integration checks, see [`QUICKSTART.md`](QUICKSTART.md).
-
-If a local LLM is used, it can be started separately through llama.cpp and connected through the configured local endpoint.
+For the complete startup procedure, configuration and verification instructions, see "QUICKSTART.md" (QUICKSTART.md).
 
 ---
 
-## Documentation
+Development Status
 
-- [`PHILOSOPHY.md`](PHILOSOPHY.md) — the ideas and principles behind Symbiont.
-- [`MANIFEST.md`](MANIFEST.md) — system architecture, components and responsibility boundaries.
-- [`QUICKSTART.md`](QUICKSTART.md) — current canonical startup and verification procedure.
-- [`ROADMAP.md`](ROADMAP.md) — development direction.
-- [`docs/SCA-1.md`](docs/SCA-1.md) — continuity architecture and Core Shadow integration.
-- [`docs/SCP-1.md`](docs/SCP-1.md) — authenticated protocol and Zero-Trust integration.
-- [`docs/docs/ECONOMY.md`](docs/docs/ECONOMY.md) — Economy and escrow model.
-- [`docs/QUESTS.md`](docs/QUESTS.md) — Quest model, lifecycle and planned verification mechanisms.
-- [`docs/README.ru.md`](docs/README.ru.md) — Russian documentation entry point.
+Symbiont is experimental and under active development.
+
+The current priority is to strengthen the existing foundation:
+
+- Integration and regression testing.
+- Security and permission verification.
+- Memory and continuity reliability.
+- Quest and Economy validation.
+- Stability across supported environments.
+
+A historical GitHub Actions verification for commit "e501fb9705ae7fa2d69229970f032ec7041eac7c" on 2026-10-25 passed 293 tests on Python 3.10 and 293 tests on Python 3.12. This is a recorded CI result, not a claim about the latest repository state or every runtime environment.
 
 ---
 
-## Development Principle
+Development Philosophy
 
-Symbiont is developed from the top down.
+Symbiont is developed from the top down:
 
-The philosophy defines the boundaries.
-
-The architecture implements those boundaries.
-
-The code expresses the current implementation.
+Philosophy → Architecture → Components → Integration → Verification → Evolution
 
 The implementation may change.
-
 The principle should remain.
 
-**The Symbiont should remain more persistent than the technology used to run it.**
+---
+
+Credits
+
+Some ideas and architectural approaches used in the Memory V2 layer were inspired by the work of Artemy Voikhansky (@artemyvo).
+
+Special thanks for the discussion and permission to adapt these ideas for the Symbiont project.
+
+License
+
+See "LICENSE" (LICENSE) for the current licensing terms.
 
 ---
 
-## Project Status
-
-This project is experimental. Components and interfaces may change as testing continues.
-
-The canonical local development line is:
-
-`~/Symbiont-Continuum`
-
-Do not treat archived or legacy copies as the active development line.
-
----
-
-## Credits
-
-Some ideas and architectural approaches used in the Memory V2 layer
-were inspired by the work of Artemy Voikhansky (@artemyvo).
-
-Special thanks for the discussion and permission to adapt these ideas
-for the Symbiont project.
-
-## License
-
-See [`LICENSE`](LICENSE) for the current licensing terms.
-
----
-
-**Symbiont — this is only the beginning.**
-
+Symbiont — this is only the beginning.
