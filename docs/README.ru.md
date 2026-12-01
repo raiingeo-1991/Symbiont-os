@@ -152,31 +152,39 @@ export SYMBIONT_SMSA=1
 
 Quest в Symbiont — это не только работа.
 
-Квест представляет действие или активность, которая может стать проверяемой частью истории системы.
+Квест представляет действие или активность, которая может стать частью истории системы и объединять людей и их Symbionts вокруг осмысленных целей.
 
-Текущий реализованный путь связывает Quest, P2P, выполнение и экономический settlement:
+Текущий делегированный путь с оплатой исполнителю устроен следующим образом:
 
-```text
-Quest
-  ↓
-P2P
-  ↓
-Execution
-  ↓
-SecureSettlement
-  ↓
-Economy / Escrow
-  ↓
-EventJournal
-  ↓
-SCA-1
-```
+Creator reserves reward
+        ↓
+Economy Escrow
+        ↓
+QUEST_OFFER through P2P
+        ↓
+Worker cognitive execution
+        ↓
+Execution result
+        ↓
+Creator sends QUEST_PAYMENT
+        ↓
+Worker validates and receives payment
+        ↓
+receive_quest_payment()
+        ↓
+Creator finalizes Escrow
+        ↓
+finalize_quest_payment()
 
-В текущей реализации уже существуют жизненный цикл Quest, required-rank metadata, авторизация settlement и escrow-операции.
+"release_quest()" не является выплатой удалённому Worker: этот метод возвращает сумму в кошелёк Economy-экземпляра, на котором он вызывается. Выплата Worker выполняется отдельно через "receive_quest_payment()".
 
-Объективное доказательство выполнения, полноценная Reputation, Qualification, Skills, машинно-проверяемые типы Quest, Witnesses, Disputes и Arbitration относятся к дальнейшему развитию, а не выдаются за уже завершённую функциональность.
+Текущая обработка входящего Quest использует Mind/Cognitive layer. Это не универсальное выполнение физических действий в реальном мире.
 
-Это принципиально: документация отделяет существующую реализацию от будущего.
+В реализации уже существуют жизненный цикл Quest, "required_rank" metadata, SecureSettlement, Economy Escrow и отдельный обмен платежами между узлами.
+
+Объективное универсальное доказательство выполнения, полноценная Reputation, Rank/Qualification, Skills, машинно-проверяемые типы Quest, Witnesses, Disputes, Arbitration и распределённая проверка относятся к дальнейшему развитию.
+
+"COMPLETED" отражает успешное завершение существующего runtime-потока, но сам по себе не является универсальным доказательством реального результата.
 
 ---
 
