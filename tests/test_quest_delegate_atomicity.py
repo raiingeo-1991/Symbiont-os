@@ -2,7 +2,25 @@ from types import SimpleNamespace
 
 import pytest
 
-from symbiont_core import QuestBoard
+from symbiont_core import QuestBoard, QuestBoardContext
+
+
+def context_from(node):
+    """Build a QuestBoardContext from a fake node (late-bound, like Symbiont)."""
+    return QuestBoardContext(
+        node_id=lambda: node.identity.id(),
+        check_permission=lambda name: node.permissions.check(name),
+        battery=lambda: node.bodies.battery(),
+        think=lambda text: node.mind.think(text),
+        remember=lambda *args, **kwargs: node.memory.remember(*args, **kwargs),
+        append_event=lambda event_type, payload: node.journal.append(event_type, payload),
+        read_events=lambda: node.journal.all_events(),
+        journal_path=lambda: getattr(node.journal, "path", None),
+        get_settlement=lambda: getattr(node, "settlement", None),
+        get_balance=lambda: node.economy.snapshot()["balance"],
+        send_to_peer=lambda peer_id, packet: node.p2p.send_to(peer_id, packet),
+        finalize_payment=lambda *args, **kwargs: node.economy.finalize_quest_payment(*args, **kwargs),
+    )
 
 
 class FakeJournal:
@@ -59,7 +77,7 @@ def make_board(tmp_path, settlement, journal=None):
     # Construct without __init__: these tests isolate outgoing delegation and
     # do not need the durable incoming-quest claim database.
     board = object.__new__(QuestBoard)
-    board.node = node
+    board.context = context_from(node)
     import threading
     board.lock = threading.RLock()
     board.quests = {}

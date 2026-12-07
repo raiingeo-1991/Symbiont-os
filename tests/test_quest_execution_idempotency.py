@@ -5,7 +5,25 @@ import pytest
 import time
 from types import SimpleNamespace
 
-from symbiont_core import EventJournal, PermissionGate, QuestBoard
+from symbiont_core import EventJournal, PermissionGate, QuestBoard, QuestBoardContext
+
+
+def context_from(node):
+    """Build a QuestBoardContext from a fake node (late-bound, like Symbiont)."""
+    return QuestBoardContext(
+        node_id=lambda: node.identity.id(),
+        check_permission=lambda name: node.permissions.check(name),
+        battery=lambda: node.bodies.battery(),
+        think=lambda text: node.mind.think(text),
+        remember=lambda *args, **kwargs: node.memory.remember(*args, **kwargs),
+        append_event=lambda event_type, payload: node.journal.append(event_type, payload),
+        read_events=lambda: node.journal.all_events(),
+        journal_path=lambda: getattr(node.journal, "path", None),
+        get_settlement=lambda: getattr(node, "settlement", None),
+        get_balance=lambda: node.economy.snapshot()["balance"],
+        send_to_peer=lambda peer_id, packet: node.p2p.send_to(peer_id, packet),
+        finalize_payment=lambda *args, **kwargs: node.economy.finalize_quest_payment(*args, **kwargs),
+    )
 
 
 class FakeIdentity:
@@ -50,7 +68,7 @@ def make_board(tmp_path, allow=True, fail=False):
         memory=FakeMemory(),
         journal=EventJournal(tmp_path / "events.log"),
     )
-    return QuestBoard(node), node
+    return QuestBoard(context_from(node)), node
 
 
 def packet():
@@ -111,7 +129,7 @@ def test_separate_quest_board_instances_share_durable_claim(tmp_path):
         memory=FakeMemory(),
         journal=EventJournal(tmp_path / "events.log"),
     )
-    second_board = QuestBoard(second_node)
+    second_board = QuestBoard(context_from(second_node))
 
     results = []
     threads = [
@@ -142,7 +160,7 @@ def test_durable_quest_claim_survives_restart_before_journal_started_event(tmp_p
         memory=node.memory,
         journal=EventJournal(tmp_path / "events.log"),
     )
-    restarted = QuestBoard(restarted_node)
+    restarted = QuestBoard(context_from(restarted_node))
     assert restarted._claim_incoming_quest("crash-window-quest") == "started"
 
 
@@ -153,7 +171,7 @@ def test_durable_quest_claim_is_atomic_across_processes(tmp_path):
     worker = r'''import sys
 from pathlib import Path
 from types import SimpleNamespace
-from symbiont_core import EventJournal, PermissionGate, QuestBoard
+from symbiont_core import EventJournal, PermissionGate, QuestBoard, QuestBoardContext
 class Identity:
     def id(self): return "worker-node"
 class Bodies:
@@ -169,7 +187,17 @@ node = SimpleNamespace(
     permissions=permissions, identity=Identity(), bodies=Bodies(),
     mind=Mind(), memory=Memory(), journal=EventJournal(root / "events.log"),
 )
-board = QuestBoard(node)
+context = QuestBoardContext(
+    node_id=node.identity.id, check_permission=node.permissions.check,
+    battery=node.bodies.battery, think=node.mind.think,
+    remember=node.memory.remember, append_event=node.journal.append,
+    read_events=node.journal.all_events,
+    journal_path=lambda: getattr(node.journal, "path", None),
+    get_settlement=lambda: None, get_balance=lambda: 0.0,
+    send_to_peer=lambda peer_id, packet: None,
+    finalize_payment=lambda *args, **kwargs: None,
+)
+board = QuestBoard(context)
 claim = board._claim_incoming_quest("cross-process-quest")
 print("CLAIMED" if claim is None else claim)
 '''
