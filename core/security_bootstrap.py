@@ -6,7 +6,7 @@ Integrity baselines. Those are owner-controlled actions.
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
-from typing import Any
+from typing import Any, Callable, Optional
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,18 @@ class SecurityFinding:
     code: str
     severity: str
     message: str
+
+
+@dataclass(frozen=True)
+class SecurityBootstrapContext:
+    """Narrow read-only operations required for security readiness checks."""
+    get_scp_identity: Callable[[], Any]
+    get_permission_snapshot: Callable[[], Optional[dict]]
+    check_permission: Callable[[str], bool]
+    get_memory_integrity: Callable[[], Any]
+    get_smsa_state: Callable[[], tuple]
+    has_p2p_security_guard: Callable[[], bool]
+    has_security_journal: Callable[[], bool]
 
 
 class SecurityBootstrap:
@@ -27,27 +39,28 @@ class SecurityBootstrap:
         "body_manage", "file_write",
     )
 
-    def __init__(self, core: Any):
-        self.core = core
+    def __init__(self, context: SecurityBootstrapContext):
+        if not isinstance(context, SecurityBootstrapContext):
+            raise TypeError("SecurityBootstrap requires SecurityBootstrapContext")
+        self.context = context
 
     def evaluate(self) -> dict:
         findings: list[SecurityFinding] = []
-        identity = getattr(self.core, "scp_identity", None)
+        identity = self.context.get_scp_identity()
         if identity is None or not getattr(identity, "node_id", None) or not getattr(identity, "public_key", None):
             findings.append(SecurityFinding(
                 "NODE_IDENTITY_UNAVAILABLE", "critical",
                 "SCP-1 node identity is unavailable; authenticated networking is disabled",
             ))
 
-        gate = getattr(self.core, "permissions", None)
-        if gate is None:
+        permissions = self.context.get_permission_snapshot()
+        if permissions is None:
             findings.append(SecurityFinding(
                 "PERMISSION_GATE_UNAVAILABLE", "critical",
                 "Core permission gate is unavailable",
             ))
             permissions = {}
         else:
-            permissions = gate.snapshot()
             for capability in self.SENSITIVE_CAPABILITIES:
                 if permissions.get(capability, False):
                     findings.append(SecurityFinding(
@@ -55,7 +68,7 @@ class SecurityBootstrap:
                         f"Sensitive capability is enabled: {capability}",
                     ))
 
-        integrity = getattr(self.core, "memory_integrity", None)
+        integrity = self.context.get_memory_integrity()
         if integrity is None:
             findings.append(SecurityFinding(
                 "MEMORY_INTEGRITY_UNAVAILABLE", "warning",
@@ -78,22 +91,20 @@ class SecurityBootstrap:
 
         # SMSA is an optional compatibility facade, but when explicitly
         # requested its initialization and runtime mirror must be healthy.
-        if getattr(self.core, "smsa_requested", False):
-            smsa = getattr(self.core, "smsa", None)
+        smsa_requested, smsa, bridge_error, mapping = self.context.get_smsa_state()
+        if smsa_requested:
             if smsa is None:
                 findings.append(SecurityFinding(
                     "SMSA_INITIALIZATION_FAILED", "critical",
                     "SMSA was explicitly requested but is unavailable",
                 ))
             else:
-                bridge_error = getattr(self.core, "smsa_bridge_error", None)
                 if bridge_error:
                     findings.append(SecurityFinding(
                         "SMSA_BRIDGE_FAILED", "critical",
                         "SMSA capability mirror reported an error",
                     ))
                 else:
-                    mapping = getattr(self.core, "smsa_permission_map", {})
                     try:
                         for core_capability, smsa_capability in mapping.items():
                             core_value = permissions.get(core_capability)
@@ -110,17 +121,13 @@ class SecurityBootstrap:
                             f"SMSA capability mirror check failed: {type(exc).__name__}",
                         ))
 
-        network = getattr(self.core, "p2p", None)
-        if network is None or not callable(
-            getattr(network, "security_startup_guard", None)
-        ):
+        if not self.context.has_p2p_security_guard():
             findings.append(SecurityFinding(
                 "P2P_SECURITY_GUARD_UNAVAILABLE", "critical",
                 "P2P network is not connected to a callable SecurityBootstrap guard",
             ))
 
-        journal = getattr(self.core, "journal", None)
-        if journal is None or not callable(getattr(journal, "append", None)):
+        if not self.context.has_security_journal():
             findings.append(SecurityFinding(
                 "SECURITY_JOURNAL_UNAVAILABLE", "critical",
                 "Security event journal is unavailable",
@@ -148,7 +155,7 @@ class SecurityBootstrap:
         if getattr(network, "scp1", None) is None:
             return False, "SCP-1 ZeroTrust is unavailable"
         network_identity = getattr(network, "scp_identity", None)
-        core_identity = getattr(self.core, "scp_identity", None)
+        core_identity = self.context.get_scp_identity()
         if network_identity is None or core_identity is None:
             return False, "SCP-1 node identity is unavailable"
         if (
@@ -158,7 +165,9 @@ class SecurityBootstrap:
             != getattr(core_identity, "public_key", None)
         ):
             return False, "P2P identity does not match the Core node identity"
-        gate = getattr(self.core, "permissions", None)
-        if gate is None or not gate.check("network_send") or not gate.check("network_receive"):
+        if (
+            not self.context.check_permission("network_send")
+            or not self.context.check_permission("network_receive")
+        ):
             return False, "network_send and network_receive must both be explicitly granted"
         return True, "authorized"

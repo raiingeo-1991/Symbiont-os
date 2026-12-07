@@ -1044,6 +1044,114 @@ class MemoryVault:
         self._flush_journal_outbox()
         return mem_id
 
+    def import_record(self, record):
+        """Import one canonical memory while preserving its identity and fields.
+
+        Returns ``inserted``, ``already_exists`` or ``conflict``. Recall
+        counters are local usage statistics and are not part of conflict
+        identity; all other persisted memory fields must match on a retry.
+        """
+        if isinstance(record, MemoryRecord):
+            data = record.export()
+        elif isinstance(record, dict):
+            data = dict(record)
+        else:
+            raise TypeError("record must be MemoryRecord or dict")
+
+        required = ("memory_id", "text", "kind", "importance", "created_at", "updated_at", "source")
+        missing = [key for key in required if key not in data]
+        if missing:
+            raise ValueError("Missing memory fields: " + ", ".join(missing))
+
+        memory_id = data["memory_id"]
+        text_value = data["text"]
+        kind = data["kind"]
+        source = data["source"]
+        importance = data["importance"]
+        created_at = data["created_at"]
+        updated_at = data["updated_at"]
+        project = data.get("project")
+        tags = data.get("tags", [])
+        metadata = data.get("metadata", {})
+        recall_count = data.get("recall_count", 0)
+        last_recall = data.get("last_recall")
+
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise ValueError("Invalid memory_id")
+        if not isinstance(text_value, str) or not text_value.strip():
+            raise ValueError("Invalid memory text")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError("Invalid memory kind")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("Invalid memory source")
+        if isinstance(importance, bool) or not isinstance(importance, int) or not 1 <= importance <= 10:
+            raise ValueError("Invalid memory importance")
+        if not isinstance(created_at, str) or not created_at.strip():
+            raise ValueError("Invalid created_at")
+        if not isinstance(updated_at, str) or not updated_at.strip():
+            raise ValueError("Invalid updated_at")
+        if project is not None and not isinstance(project, str):
+            raise ValueError("Invalid memory project")
+        if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+            raise ValueError("Invalid memory tags")
+        if not isinstance(metadata, dict):
+            raise ValueError("Invalid memory metadata")
+        if isinstance(recall_count, bool) or not isinstance(recall_count, int) or recall_count < 0:
+            raise ValueError("Invalid recall_count")
+        if last_recall is not None and not isinstance(last_recall, str):
+            raise ValueError("Invalid last_recall")
+
+        tags_json = json.dumps(tags, ensure_ascii=False, sort_keys=True)
+        metadata_json = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        values = (
+            memory_id, text_value, kind, importance, created_at,
+            updated_at, source, project, tags_json, metadata_json,
+        )
+
+        with self.lock:
+            try:
+                self.db.execute("BEGIN")
+                existing = self.db.execute(
+                    "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
+                ).fetchone()
+                if existing is not None:
+                    existing_values = (
+                        existing["memory_id"], existing["text"], existing["kind"],
+                        int(existing["importance"]), existing["created_at"],
+                        existing["updated_at"], existing["source"], existing["project"],
+                        json.dumps(json.loads(existing["tags"]), ensure_ascii=False, sort_keys=True),
+                        json.dumps(json.loads(existing["metadata"]), ensure_ascii=False, sort_keys=True),
+                    )
+                    self.db.commit()
+                    return {"status": "already_exists" if existing_values == values else "conflict",
+                            "memory_id": memory_id}
+
+                self.db.execute(
+                    "INSERT INTO memories (memory_id, text, kind, importance, created_at, updated_at, source, project, tags, metadata, recall_count, last_recall) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    values + (recall_count, last_recall),
+                )
+                if self.fts_available:
+                    self.db.execute(
+                        "INSERT INTO memory_fts(memory_id, text, kind, project, tags, metadata) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (memory_id, text_value, kind, project or "", tags_json, metadata_json),
+                    )
+                event_payload = {"memory_id": memory_id, "kind": kind, "importance": importance}
+                self.db.execute(
+                    "INSERT INTO journal_outbox (outbox_id, event_type, payload, created_at, delivered) "
+                    "VALUES (?, ?, ?, ?, 0)",
+                    ("memory-import-" + uuid.uuid4().hex, "memory.created",
+                     json.dumps(event_payload, ensure_ascii=False), now_iso()),
+                )
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+        self._flush_journal_outbox()
+        return {"status": "inserted", "memory_id": memory_id}
+
     def get_by_id(self, memory_id):
         """Return one canonical memory without changing recall statistics."""
         if not memory_id:
@@ -2250,14 +2358,42 @@ class CognitiveEngine:
 # TOOL REGISTRY
 # ============================================================
 
+@dataclass(frozen=True)
+class ToolContext:
+    """Narrow operation boundary exposed to ToolRegistry."""
+
+    memory_search: Callable[[str], List[Dict[str, Any]]]
+    get_balance: Callable[[], Dict[str, Any]]
+    list_peers: Callable[[], List[Dict[str, Any]]]
+    verify_journal: Callable[[], Dict[str, Any]]
+    ask_llm: Callable[[str], Dict[str, Any]]
+
+
+class LLMToolAdapter:
+    """Late-bound LLM access without exposing the Core to ToolRegistry."""
+
+    def __init__(self):
+        self._provider = None
+
+    def set_provider(self, provider):
+        self._provider = provider
+
+    def __call__(self, prompt=""):
+        provider = self._provider
+        if provider is None or not provider.is_available():
+            return {"answer": "[LLM не подключён]"}
+        answer = provider.chat([{"role": "user", "content": prompt}])
+        return {"answer": answer or "[пусто]"}
+
+
 class ToolRegistry:
-    def __init__(self, node):
-        self.node = node
+    def __init__(self, context: ToolContext):
+        self.context = context
         self.tools: Dict[str, Callable] = {}
         self.register("memory_search", self._memory_search)
-        self.register("get_balance", lambda: self.node.economy.snapshot())
-        self.register("list_peers", self._list_peers)
-        self.register("verify_journal", self._verify)
+        self.register("get_balance", self.context.get_balance)
+        self.register("list_peers", self.context.list_peers)
+        self.register("verify_journal", self.context.verify_journal)
         self.register("ask_llm", self._ask_llm)
 
     def register(self, name, fn): self.tools[name] = fn
@@ -2274,77 +2410,134 @@ class ToolRegistry:
     def list_tools(self): return list(self.tools.keys())
 
     def _memory_search(self, query=""):
-        return [{"id": b.memory_id, "text": b.text[:120]}
-                for b in self.node.memory.search(query, limit=10)]
-
-    def _list_peers(self):
-        return [{"id": p.peer_id, "name": p.name, "ip": p.address}
-                for p in self.node.peers.alive()]
-
-    def _verify(self):
-        ok, count = self.node.journal.verify()
-        return {"valid": ok, "events": count}
+        return self.context.memory_search(query)
 
     def _ask_llm(self, prompt=""):
-        if self.node.llm_provider is None or not self.node.llm_provider.is_available():
-            return {"answer": "[LLM не подключён]"}
-        ans = self.node.llm_provider.chat([{"role": "user", "content": prompt}])
-        return {"answer": ans or "[пусто]"}
+        return self.context.ask_llm(prompt)
 
 
 # ============================================================
 # MEMORY SYNC ENGINE
 # ============================================================
 
-class MemorySyncEngine:
-    """Merge памяти между устройствами. Primary wins on conflict."""
+@dataclass(frozen=True)
+class SyncContext:
+    """Narrow operations required to synchronize canonical memories."""
+    get_symbiont_id: Callable[[], str]
+    get_device_id: Callable[[], str]
+    is_primary: Callable[[], bool]
+    export_memories: Callable[[], List[Dict[str, Any]]]
+    import_memory: Callable[[Dict[str, Any]], Dict[str, Any]]
+    append_event: Callable[[str, Dict[str, Any]], Any]
 
-    def __init__(self, node):
-        self.node = node
+
+class MemorySyncEngine:
+    """Transfer canonical memories between Bodies of the same Symbiont.
+
+    MemoryVault owns persistence and record identity. This class validates the
+    snapshot envelope and reports per-record import outcomes; it does not
+    resolve conflicting content by overwriting local records.
+    """
+
+    PROTOCOL = "SYMBIONT-SYNC-V11"
+
+    def __init__(self, context: SyncContext):
+        self.context = context
         self.lock = threading.RLock()
 
     def export_snapshot(self):
-        memories = self.node.memory.all_memories(limit=5000)
+        # Export the complete canonical set. A fixed limit silently omitted
+        # older memories and made a successful snapshot look complete.
+        memories = self.context.export_memories()
         return {
-            "protocol": "SYMBIONT-SYNC-V11",
-            "symbiont_id": self.node.identity.id(),
-            "device_id": self.node.devices.this_device(),
-            "is_primary": self.node.devices.is_primary(),
+            "protocol": self.PROTOCOL,
+            "symbiont_id": self.context.get_symbiont_id(),
+            "device_id": self.context.get_device_id(),
+            "is_primary": self.context.is_primary(),
             "count": len(memories),
-            "memories": [m.export() for m in memories],
+            "memories": memories,
             "timestamp": unix_time(),
         }
 
     def merge_remote(self, remote, local_is_primary):
+        """Import a compatible snapshot without replacing local memories.
+
+        ``local_is_primary`` remains in the signature for caller compatibility.
+        Primary status is intentionally not used to overwrite conflicting data.
+        """
         with self.lock:
-            if remote.get("symbiont_id") and remote["symbiont_id"] != self.node.identity.id():
+            if not isinstance(remote, dict):
+                return {"ok": False, "error": "invalid snapshot: expected object"}
+            if remote.get("protocol") != self.PROTOCOL:
+                return {"ok": False, "error": "unsupported sync protocol"}
+
+            remote_symbiont_id = remote.get("symbiont_id")
+            if not isinstance(remote_symbiont_id, str) or not remote_symbiont_id.strip():
+                return {"ok": False, "error": "missing or invalid symbiont_id"}
+            if remote_symbiont_id != self.context.get_symbiont_id():
                 return {"ok": False, "error": "symbiont_id mismatch"}
-            remote_mem = remote.get("memories", [])
-            added = 0; skipped = 0
-            for rm in remote_mem:
-                mid = rm.get("memory_id")
-                if not mid: continue
-                existing = None
-                for local in self.node.memory.important(1):
-                    pass
-                # быстрая проверка — есть ли уже такой id
-                with self.node.memory.lock:
-                    row = self.node.memory.db.execute(
-                        "SELECT memory_id FROM memories WHERE memory_id = ?", (mid,)).fetchone()
-                if row:
-                    skipped += 1; continue
+
+            device_id = remote.get("device_id")
+            if not isinstance(device_id, str) or not device_id.strip():
+                return {"ok": False, "error": "missing or invalid device_id"}
+
+            remote_memories = remote.get("memories")
+            if not isinstance(remote_memories, list):
+                return {"ok": False, "error": "invalid memories: expected list"}
+            declared_count = remote.get("count")
+            if (isinstance(declared_count, bool) or not isinstance(declared_count, int)
+                    or declared_count != len(remote_memories)):
+                return {"ok": False, "error": "snapshot count mismatch"}
+
+            added = 0
+            skipped = 0
+            conflicts = 0
+            errors = []
+
+            for index, record in enumerate(remote_memories):
+                memory_id = record.get("memory_id") if isinstance(record, dict) else None
                 try:
-                    self.node.memory.remember(
-                        text=rm.get("text", ""), kind=rm.get("kind", "general"),
-                        importance=rm.get("importance", 5), source="sync",
-                        tags=rm.get("tags", []))
-                    added += 1
-                except Exception:
-                    pass
-            self.node.journal.append("sync.merge",
-                                     {"added": added, "skipped": skipped, "from": remote.get("device_id")})
-            return {"ok": True, "added": added, "skipped": skipped,
-                    "policy": "no_conflicts_keep_both"}
+                    if not isinstance(record, dict):
+                        raise TypeError("memory record must be an object")
+                    result = self.context.import_memory(record)
+                    status = result.get("status") if isinstance(result, dict) else None
+                    if status == "inserted":
+                        added += 1
+                    elif status == "already_exists":
+                        skipped += 1
+                    elif status == "conflict":
+                        conflicts += 1
+                    else:
+                        raise ValueError("unexpected import_record result")
+                except Exception as exc:
+                    errors.append({
+                        "index": index,
+                        "memory_id": memory_id,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+
+            summary = {
+                "added": added,
+                "skipped": skipped,
+                "conflicts": conflicts,
+                "errors": len(errors),
+                "from": device_id,
+            }
+            journal_error = None
+            try:
+                self.context.append_event("sync.merge", summary)
+            except Exception as exc:
+                journal_error = f"{type(exc).__name__}: {exc}"
+
+            return {
+                "ok": not errors and journal_error is None,
+                "added": added,
+                "skipped": skipped,
+                "conflicts": conflicts,
+                "errors": errors,
+                "journal_error": journal_error,
+                "policy": "no_overwrite_conflicts",
+            }
 
 
 # ============================================================
@@ -5226,18 +5419,101 @@ class Symbiont:
             self,
             scp_identity=self.scp_identity,
         )
-        self.security_bootstrap = (
-            SecurityBootstrap(self) if SecurityBootstrap is not None else None
-        )
+        if SecurityBootstrap is not None:
+            # Keep the bootstrap boundary narrow: capture only the concrete
+            # security subsystems it reads, never the full Symbiont Core.
+            from core.security_bootstrap import SecurityBootstrapContext
+
+            bootstrap_identity = self.scp_identity
+            bootstrap_permissions = self.permissions
+            bootstrap_integrity = self.memory_integrity
+            bootstrap_smsa = self.smsa
+            bootstrap_smsa_state = {
+                "requested": self.smsa_requested,
+                "smsa": self.smsa,
+                "bridge_error": self.smsa_bridge_error,
+                "permission_map": dict(self.smsa_permission_map),
+            }
+            self._security_bootstrap_smsa_state = bootstrap_smsa_state
+            bootstrap_p2p = self.p2p
+            bootstrap_journal = self.journal
+            bootstrap_context = SecurityBootstrapContext(
+                get_scp_identity=lambda: bootstrap_identity,
+                get_permission_snapshot=(
+                    lambda: (
+                        bootstrap_permissions.snapshot()
+                        if bootstrap_permissions is not None else None
+                    )
+                ),
+                check_permission=(
+                    lambda capability: bool(
+                        bootstrap_permissions is not None
+                        and bootstrap_permissions.check(capability)
+                    )
+                ),
+                get_memory_integrity=lambda: bootstrap_integrity,
+                get_smsa_state=lambda: (
+                    bootstrap_smsa_state["requested"],
+                    bootstrap_smsa_state["smsa"],
+                    bootstrap_smsa_state["bridge_error"],
+                    dict(bootstrap_smsa_state["permission_map"]),
+                ),
+                has_p2p_security_guard=lambda: callable(
+                    getattr(bootstrap_p2p, "security_startup_guard", None)
+                ),
+                has_security_journal=lambda: callable(
+                    getattr(bootstrap_journal, "append", None)
+                ),
+            )
+            self.security_bootstrap = SecurityBootstrap(bootstrap_context)
+        else:
+            self.security_bootstrap = None
         if self.security_bootstrap is not None:
             self.p2p.security_startup_guard = (
                 self.security_bootstrap.authorize_p2p_start
             )
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("p2p_network", self.p2p.stop)
-        self.tools = ToolRegistry(self)
+        self._tool_llm_adapter = LLMToolAdapter()
+        memory = self.memory
+        economy = self.economy
+        peers = self.peers
+        journal = self.journal
+
+        def verify_tool_journal():
+            ok, count = journal.verify()
+            return {"valid": ok, "events": count}
+
+        tool_context = ToolContext(
+            memory_search=lambda query: [
+                {"id": item.memory_id, "text": item.text[:120]}
+                for item in memory.search(query, limit=10)
+            ],
+            get_balance=economy.snapshot,
+            list_peers=lambda: [
+                {"id": peer.peer_id, "name": peer.name, "ip": peer.address}
+                for peer in peers.alive()
+            ],
+            verify_journal=verify_tool_journal,
+            ask_llm=self._tool_llm_adapter,
+        )
+        self.tools = ToolRegistry(tool_context)
         self.mind.connect_tools(self.tools)
-        self.sync_engine = MemorySyncEngine(self)
+        sync_memory = self.memory
+        sync_identity = self.identity
+        sync_devices = self.devices
+        sync_journal = self.journal
+        sync_context = SyncContext(
+            get_symbiont_id=sync_identity.id,
+            get_device_id=sync_devices.this_device,
+            is_primary=sync_devices.is_primary,
+            export_memories=lambda: [
+                memory.export() for memory in sync_memory.all_memories(limit=None)
+            ],
+            import_memory=sync_memory.import_record,
+            append_event=sync_journal.append,
+        )
+        self.sync_engine = MemorySyncEngine(sync_context)
         self.llm_provider = None
         self._load_llm_config()
         self.started_at = now_iso()
@@ -5268,6 +5544,11 @@ class Symbiont:
                 self.smsa.policy.gate.revoke(smsa_cap)
         except Exception as exc:
             self.smsa_bridge_error = type(exc).__name__
+            bootstrap_smsa_state = getattr(
+                self, "_security_bootstrap_smsa_state", None
+            )
+            if bootstrap_smsa_state is not None:
+                bootstrap_smsa_state["bridge_error"] = self.smsa_bridge_error
             self.journal.append(
                 "security.smsa_bridge.error",
                 {
@@ -5310,9 +5591,11 @@ class Symbiont:
             model = d.get("model", DEFAULT_LLM_MODEL)
             if provider == "openai":
                 self.llm_provider = OpenAIProvider(url=url, model=model)
+                self._tool_llm_adapter.set_provider(self.llm_provider)
                 self.mind.connect_llm(self.llm_provider)
             elif provider == "ollama":
                 self.llm_provider = OllamaProvider(url=url, model=model)
+                self._tool_llm_adapter.set_provider(self.llm_provider)
                 self.mind.connect_llm(self.llm_provider)
         except Exception:
             pass
@@ -5322,6 +5605,7 @@ class Symbiont:
             p = OpenAIProvider(url=url, model=model)
             if p.is_available():
                 self.llm_provider = p
+                self._tool_llm_adapter.set_provider(p)
                 self.mind.connect_llm(p)
                 self._save_llm_config("openai", url, model)
                 return True, f"LLM: {url} / {model}"
@@ -5329,6 +5613,7 @@ class Symbiont:
         if not p.is_available():
             return False, f"LLM недоступен по {url}"
         self.llm_provider = p
+        self._tool_llm_adapter.set_provider(p)
         self.mind.connect_llm(p)
         self._save_llm_config("ollama", url, model)
         return True, f"Ollama: {url} / {model}"
@@ -5336,6 +5621,7 @@ class Symbiont:
 
     def llm_disable(self):
         self.llm_provider = None
+        self._tool_llm_adapter.set_provider(None)
         self.mind.connect_llm(None)
         self._save_llm_config("none")
 
