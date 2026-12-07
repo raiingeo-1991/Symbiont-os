@@ -1,4 +1,5 @@
 import symbiont_core as core
+from p2p_context_helpers import build_network
 
 from core.node_identity import NodeIdentity
 from core.crypto_protocol import SCP1, SCPReplayGuard
@@ -21,7 +22,7 @@ class FakeNode:
 
 def make_network(tmp_path):
     local = NodeIdentity(tmp_path / "local-node.json")
-    network = core.P2PNetwork(
+    network = build_network(
         FakeNode(),
         scp_identity=local,
     )

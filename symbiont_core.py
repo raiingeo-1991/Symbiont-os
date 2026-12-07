@@ -2793,15 +2793,40 @@ class PeerDirectory:
 # P2P NETWORK
 # ============================================================
 
+@dataclass(frozen=True)
+class P2PNetworkContext:
+    """Narrow operation boundary exposed to P2PNetwork (no Core reference).
+
+    Every field is a callable evaluated at use time, so objects that may be
+    replaced after construction (TSK, peers, permissions, quests) keep their
+    previous late-binding behaviour.
+    """
+
+    get_peers: Callable[[], Any]
+    get_tsk: Callable[[], Any]
+    node_id: Callable[[], str]
+    node_public_key: Callable[[], Any]
+    profile_name: Callable[[], str]
+    profile_role: Callable[[], str]
+    battery: Callable[[], Optional[float]]
+    remember: Callable[..., Any]
+    append_event: Callable[[str, Dict[str, Any]], Any]
+    check_permission: Callable[[str], bool]
+    handle_quest: Callable[[Dict[str, Any]], Any]
+    receive_payment: Callable[..., Any]
+
+
 class P2PNetwork:
     def __init__(
         self,
-        node,
+        context: P2PNetworkContext,
         udp_port=P2P_UDP_PORT,
         tcp_port=P2P_TCP_PORT,
         scp_identity=None,
     ):
-        self.node = node
+        if not isinstance(context, P2PNetworkContext):
+            raise TypeError("P2PNetwork requires P2PNetworkContext")
+        self.context = context
         self.udp_port = udp_port
         self.tcp_port = tcp_port
         self.running = False
@@ -2835,9 +2860,9 @@ class P2PNetwork:
         self._managed_scp1 = self.scp1
         self.peer_security = (
             get_peer_security(
-                self.node.peers,
+                self.context.get_peers(),
                 self.scp1,
-                tsk=getattr(self.node, "tsk", None),
+                tsk=self.context.get_tsk(),
             )
             if get_peer_security is not None and self.scp1 is not None
             else None
@@ -2914,7 +2939,7 @@ class P2PNetwork:
         # PeerSecurity's CoreNodeBinding and trust-graph checks.
         if self.peer_security is not None:
             try:
-                for peer in self.node.peers.list_all():
+                for peer in self.context.get_peers().list_all():
                     node_id = str(getattr(peer, "node_id", ""))
                     node_fingerprint = str(
                         getattr(peer, "node_public_key_fingerprint", "")
@@ -2938,7 +2963,7 @@ class P2PNetwork:
     def _deny_start(self, reason):
         """Record a denied P2P startup without weakening the fail-closed result."""
         try:
-            self.node.journal.append(
+            self.context.append_event(
                 "security.p2p_start_blocked", {"reason": str(reason)}
             )
         except Exception:
@@ -3210,7 +3235,7 @@ class P2PNetwork:
         if not isinstance(signer, dict):
             return None
 
-        peer = self.node.peers.get(core_id)
+        peer = self.context.get_peers().get(core_id)
         if peer is None:
             return None
 
@@ -3237,7 +3262,7 @@ class P2PNetwork:
         """Require a persisted owner-confirmed Core ID <-> SCP-1 key binding."""
         if not sender or peer is None or not isinstance(signer, dict):
             return False
-        tsk = getattr(self.node, "tsk", None)
+        tsk = self.context.get_tsk()
         if tsk is None:
             return False
         try:
@@ -3335,12 +3360,12 @@ class P2PNetwork:
                 try:
                     if self.scp_identity is not None and SCP1 is not None:
                         payload = {
-                            "core_id": self.node.identity.id(),
-                            "core_public_key": self.node.identity.public_key(),
-                            "name": self.node.profile.name(),
-                            "role": self.node.profile.role(),
+                            "core_id": self.context.node_id(),
+                            "core_public_key": self.context.node_public_key(),
+                            "name": self.context.profile_name(),
+                            "role": self.context.profile_role(),
                             "tcp_port": self.tcp_port,
-                            "battery": self.node.bodies.battery(),
+                            "battery": self.context.battery(),
                         }
 
                         packet = SCP1.build_payload(
@@ -3411,7 +3436,7 @@ class P2PNetwork:
                         continue
 
                     peer_id = payload["core_id"]
-                    if peer_id == self.node.identity.id():
+                    if peer_id == self.context.node_id():
                         continue
 
                     # SCP1.verify() has authenticated this beacon signer.
@@ -3431,9 +3456,9 @@ class P2PNetwork:
                         continue
 
                     public_key = payload["core_public_key"]
-                    was_new = self.node.peers.get(peer_id) is None
+                    was_new = self.context.get_peers().get(peer_id) is None
 
-                    self.node.peers.upsert(
+                    self.context.get_peers().upsert(
                         peer_id,
                         public_key,
                         addr[0],
@@ -3449,7 +3474,7 @@ class P2PNetwork:
                     self._sync_scp1_trust()
 
                     if was_new:
-                        self.node.memory.remember(
+                        self.context.remember(
                             f"Обнаружен Symbiont: {payload.get('name')} ({peer_id[:12]})",
                             kind="network",
                             importance=4,
@@ -3470,7 +3495,7 @@ class P2PNetwork:
 
         except OSError:
             if not self._stop_event.is_set():
-                self.node.journal.append(
+                self.context.append_event(
                     "p2p.udp_listener_failed",
                     {"error_type": "OSError"},
                 )
@@ -3526,7 +3551,7 @@ class P2PNetwork:
 
         except OSError:
             if not self._stop_event.is_set():
-                self.node.journal.append(
+                self.context.append_event(
                     "p2p.tcp_server_failed",
                     {"error_type": "OSError"},
                 )
@@ -3644,7 +3669,7 @@ class P2PNetwork:
                 and bool(action)
                 and envelope.get("type") == action
                 and envelope.get("capability") == "network.send"
-                and self.node.permissions.check("network_receive")
+                and self.context.check_permission("network_receive")
                 and req.get("sender") == peer_id
                 and req.get("session_id") == handshake.session_id
                 and self._scp1_verified_peer(peer_id, signer) is not None
@@ -3653,7 +3678,7 @@ class P2PNetwork:
             if not valid:
                 response = {"status": "UNAUTHORIZED"}
             elif action == "QUEST_OFFER":
-                response = self.node.quests.handle_incoming(req)
+                response = self.context.handle_quest(req)
             elif action == "QUEST_PAYMENT":
                 quest_id = req.get("quest_id")
                 creator = req.get("creator")
@@ -3666,7 +3691,7 @@ class P2PNetwork:
                         "status": "PAYMENT_REJECTED",
                         "reason": "creator_sender_mismatch",
                     }
-                elif worker != self.node.identity.id():
+                elif worker != self.context.node_id():
                     response = {
                         "status": "PAYMENT_REJECTED",
                         "reason": "worker_mismatch",
@@ -3691,7 +3716,7 @@ class P2PNetwork:
                         "reason": "invalid_currency",
                     }
                 else:
-                    received_payment = self.node.economy.receive_quest_payment(
+                    received_payment = self.context.receive_payment(
                         quest_id,
                         float(reward),
                         creator,
@@ -3715,7 +3740,7 @@ class P2PNetwork:
             elif action == "PING":
                 response = {
                     "status": "PONG",
-                    "sender": self.node.identity.id(),
+                    "sender": self.context.node_id(),
                 }
             else:
                 response = {"status": "UNKNOWN"}
@@ -3754,11 +3779,10 @@ class P2PNetwork:
         ):
             return None
 
-        permissions = getattr(self.node, "permissions", None)
-        if permissions is None or not permissions.check("network_send"):
+        if not self.context.check_permission("network_send"):
             return None
 
-        peer = self.node.peers.get(peer_id)
+        peer = self.context.get_peers().get(peer_id)
         if peer is None:
             return None
 
@@ -3788,7 +3812,7 @@ class P2PNetwork:
             conn.settimeout(8.0)
             conn.connect((peer.address, peer.tcp_port))
 
-            local_core_id = self.node.identity.id()
+            local_core_id = self.context.node_id()
             handshake = NodeHandshake(
                 self.scp_identity,
                 scp=SCP1,
@@ -5458,8 +5482,24 @@ class Symbiont:
                     },
                 )
 
+        # P2PNetwork receives a narrow context instead of the whole Core.
+        # Lambdas keep late binding (tsk, quests, permissions may change).
+        p2p_context = P2PNetworkContext(
+            get_peers=lambda: self.peers,
+            get_tsk=lambda: getattr(self, "tsk", None),
+            node_id=lambda: self.identity.id(),
+            node_public_key=lambda: self.identity.public_key(),
+            profile_name=lambda: self.profile.name(),
+            profile_role=lambda: self.profile.role(),
+            battery=lambda: self.bodies.battery(),
+            remember=lambda *args, **kwargs: self.memory.remember(*args, **kwargs),
+            append_event=lambda event_type, payload: self.journal.append(event_type, payload),
+            check_permission=lambda name: self.permissions.check(name),
+            handle_quest=lambda request: self.quests.handle_incoming(request),
+            receive_payment=lambda *args, **kwargs: self.economy.receive_quest_payment(*args, **kwargs),
+        )
         self.p2p = P2PNetwork(
-            self,
+            p2p_context,
             scp_identity=self.scp_identity,
         )
         if SecurityBootstrap is not None:

@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 
 import symbiont_core as core
+from p2p_context_helpers import build_network
 from core.node_identity import NodeIdentity
 from core.crypto_protocol import SCP1
 from core.node_handshake import NodeHandshake
@@ -63,8 +64,8 @@ def _live_pair(tmp_path):
 
     a_node = _node(a_core, a_key, a_id, a_tsk, b_core, b_key, b_id, port)
     b_node = _node(b_core, b_key, b_id, b_tsk, a_core, a_key, a_id, 0)
-    a = core.P2PNetwork(a_node, scp_identity=a_id)
-    b = core.P2PNetwork(b_node, scp_identity=b_id)
+    a = build_network(a_node, scp_identity=a_id)
+    b = build_network(b_node, scp_identity=b_id)
     a.scp1_enabled = b.scp1_enabled = True
     a._sync_scp1_trust(); b._sync_scp1_trust()
 

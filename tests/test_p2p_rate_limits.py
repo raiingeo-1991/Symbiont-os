@@ -1,11 +1,12 @@
 from types import SimpleNamespace
 
 import symbiont_core as core
+from p2p_context_helpers import build_network
 
 
 def test_p2p_source_rate_limit_is_per_source_and_channel():
     node = SimpleNamespace(peers=core.PeerDirectory())
-    network = core.P2PNetwork(node)
+    network = build_network(node)
     network._tcp_rate_limit = 2
     network._udp_rate_limit = 1
 
@@ -19,7 +20,7 @@ def test_p2p_source_rate_limit_is_per_source_and_channel():
 
 def test_p2p_rate_limit_releases_expired_entries(monkeypatch):
     node = SimpleNamespace(peers=core.PeerDirectory())
-    network = core.P2PNetwork(node)
+    network = build_network(node)
     network._tcp_rate_limit = 1
     clock = [100.0]
     monkeypatch.setattr(core.time, "monotonic", lambda: clock[0])
@@ -32,7 +33,7 @@ def test_p2p_rate_limit_releases_expired_entries(monkeypatch):
 
 def test_p2p_rate_limit_has_hard_memory_cap_and_reclaims_expired_sources(monkeypatch):
     node = SimpleNamespace(peers=core.PeerDirectory())
-    network = core.P2PNetwork(node)
+    network = build_network(node)
     clock = [100.0]
     monkeypatch.setattr(core.time, "monotonic", lambda: clock[0])
 

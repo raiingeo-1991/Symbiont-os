@@ -1,6 +1,7 @@
 import hashlib
 
 import symbiont_core as core
+from p2p_context_helpers import build_network
 from core.node_identity import NodeIdentity
 from tsk import TrustedSecurityKernel
 
@@ -65,7 +66,7 @@ def make_bound_network(tmp_path, monkeypatch, *,
         ),
     )
 
-    network = core.P2PNetwork(node)
+    network = build_network(node)
     return network, tsk, identity
 
 
@@ -152,7 +153,7 @@ def test_missing_peer_does_not_receive_tsk_trust(
     identity = NodeIdentity(tmp_path / "node-identity.json")
     assert tsk.register_trust(identity.node_id, trust_level=1.0)
 
-    network = core.P2PNetwork(FakeNode(tsk))
+    network = build_network(FakeNode(tsk))
 
     assert not network.scp1.is_trusted(identity.node_id)
 
@@ -165,7 +166,7 @@ def test_environment_trust_remains_supported(
         "SYM-env-001, SYM-env-002",
     )
 
-    network = core.P2PNetwork(
+    network = build_network(
         FakeNode(TrustedSecurityKernel(root=tmp_path / "tsk"))
     )
 
@@ -186,7 +187,7 @@ def test_tsk_failure_keeps_explicit_environment_trust(monkeypatch):
         def is_trusted(self, node_id, min_level=1.0):
             raise RuntimeError("TSK unavailable")
 
-    network = core.P2PNetwork(FakeNode(BrokenTSK()))
+    network = build_network(FakeNode(BrokenTSK()))
 
     assert network.scp1.is_trusted("SYM-env-fallback-001")
     assert not network.scp1.is_trusted("SYM-tsk-unavailable-001")

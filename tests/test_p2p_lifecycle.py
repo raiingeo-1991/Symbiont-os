@@ -1,6 +1,7 @@
 import threading
 
 import symbiont_core as core
+from p2p_context_helpers import build_network
 
 
 class FakeJournal:
@@ -18,7 +19,7 @@ class FakeNode:
 
 
 def make_network():
-    network = core.P2PNetwork(FakeNode())
+    network = build_network(FakeNode())
     # Lifecycle tests exercise worker management, not production authorization.
     network.security_startup_guard = lambda _network: (True, "test authorization")
     network.udp_port = 0
@@ -27,7 +28,7 @@ def make_network():
 
 
 def test_start_fails_closed_without_security_guard():
-    network = core.P2PNetwork(FakeNode())
+    network = build_network(FakeNode())
 
     assert network.start() is False
     assert network.running is False
