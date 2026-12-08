@@ -120,19 +120,6 @@ except Exception:
     TrustedSecurityKernel = None
     TSKError = Exception
 
-SMSA_PERMISSION_MAP = {
-    "microphone": "microphone.listen",
-    "camera": "camera.read",
-    "sensor_read": "sensor.read",
-    "location_read": "location.read",
-    "network_send": "network.send",
-    "network_receive": "network.receive",
-    "payment_execute": "payment.execute",
-    "file_write": "file.write",
-    "external_ai": "external_ai.call",
-    "task_execution": "task.execute",
-    # ambient_listen is an internal Listener control, not microphone access.
-}
 try:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -141,137 +128,46 @@ try:
 except Exception:
     BODY = None
 
-CORE_VERSION = "11.0"
+
+
+# --- Foundation modules (extracted from this file) --------------------------
+# Re-exported here so `symbiont_core.<name>` keeps working for tests, scripts
+# and core/* modules that import these names from the Core.
+from core.constants import (  # noqa: E402,F401
+    BATTERY_MIN, CORE_VERSION, CURRENCY, DECAY_MIN_WEIGHT, DECAY_PER_DAY,
+    DEFAULT_FOOD_BUDGET, DEFAULT_LLM_MODEL, DEFAULT_LLM_URL, LISTEN_DEBOUNCE_SEC,
+    LISTEN_MIN_LENGTH, MAX_MEMORY_RESULTS, P2P_BROADCAST_INTERVAL, P2P_PEER_TIMEOUT,
+    P2P_TCP_PORT, P2P_UDP_PORT, RECALL_BOOST, ROOT_DIR, SMSA_PERMISSION_MAP,
+)
+from core.recovery_phrase import (  # noqa: E402,F401
+    WORDLIST, derive_identity, derive_master_seed, generate_recovery_phrase,
+    validate_recovery_phrase,
+)
+from core.utils import (  # noqa: E402,F401
+    atomic_write, broadcast_targets, canonical_json, clamp, clean_input, digest,
+    human_ago, now_iso, parse_iso, seconds_ago, unix_time,
+)
 
 try:
     from core.llm_openai import OpenAIProvider
 except Exception:
     OpenAIProvider = None
-ROOT_DIR = Path("symbiont_data")
-MAX_MEMORY_RESULTS = 12
-DEFAULT_FOOD_BUDGET = 10.0
-CURRENCY = "SYM"
-DECAY_PER_DAY = 0.15
-DECAY_MIN_WEIGHT = 1.5
-RECALL_BOOST = 0.3
-DEFAULT_LLM_URL = "http://localhost:11434"
-DEFAULT_LLM_MODEL = "llama3.2"
-LISTEN_MIN_LENGTH = 4
-LISTEN_DEBOUNCE_SEC = 0.5
-P2P_UDP_PORT = 50999
-P2P_TCP_PORT = 51000
-P2P_BROADCAST_INTERVAL = 5.0
-P2P_PEER_TIMEOUT = 30.0
-BATTERY_MIN = 15.0
 
 
-def now_iso(): return datetime.now(timezone.utc).isoformat()
-def unix_time(): return time.time()
-
-def parse_iso(s):
-    try: return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except Exception: return datetime.now(timezone.utc)
-
-def seconds_ago(iso_str):
-    try: return (datetime.now(timezone.utc) - parse_iso(iso_str)).total_seconds()
-    except Exception: return 0.0
-
-def human_ago(sec):
-    if sec < 60: return f"{int(sec)} сек назад"
-    if sec < 3600: return f"{int(sec / 60)} мин назад"
-    if sec < 86400: return f"{int(sec / 3600)} ч назад"
-    return f"{int(sec / 86400)} дн назад"
-
-def canonical_json(v): return json.dumps(v, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-def digest(v): return hashlib.sha256(canonical_json(v).encode("utf-8")).hexdigest()
-
-def atomic_write(path: Path, data: str):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        f.write(data); f.flush(); os.fsync(f.fileno())
-    tmp.replace(path)
-    # Persist the directory entry update where the platform supports it.
-    directory_fd = None
-    try:
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-        directory_fd = os.open(str(path.parent), flags)
-        os.fsync(directory_fd)
-    except OSError:
-        # Some Android/filesystem combinations do not expose directory fsync.
-        pass
-    finally:
-        if directory_fd is not None:
-            os.close(directory_fd)
-
-def clean_input(raw: str) -> str:
-    raw = raw.strip()
-    while raw.startswith(">"): raw = raw[1:].strip()
-    low = raw.lower()
-    if low.startswith("sym>"): raw = raw[4:].strip()
-    elif low.startswith("sym "): raw = raw[4:].strip()
-    elif low == "sym": raw = ""
-    return raw
-
-def clamp(v, lo=0.0, hi=1.0): return max(lo, min(hi, float(v)))
-
-def broadcast_targets() -> List[str]:
-    out = {"<broadcast>", "255.255.255.255"}
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]; s.close()
-        parts = ip.split(".")
-        if len(parts) == 4: out.add(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
-    except Exception: pass
-    return list(out)
 
 
-# ============================================================
-# RECOVERY PHRASE
-# ============================================================
 
-WORDLIST = [
-    "alpha","beacon","cipher","delta","echo","forge","gamma","helix",
-    "ion","jade","kernel","lunar","mirror","nova","orbit","prism",
-    "quantum","ridge","signal","torch","umbra","vector","wave","xenon",
-    "yield","zenith","anchor","bridge","crystal","dawn","ember","flux",
-    "grove","harbor","iris","jewel","keystone","lattice","moss","nexus",
-    "oak","pulse","quill","raven","stone","tide","unity","vale",
-    "willow","axiom","blade","coral","drift","eagle","frost","glow",
-    "haze","ivory","kite","loom","mint","north","opal","pine",
-    "quartz","reef","sage","thorn","ultra","vortex","wind","xray",
-    "yarn","zinc","arc","bolt","cove","dune","edge","fern",
-    "gale","hill","isle","knoll","lake","mesa","nest","oasis",
-    "peak","quarry","summit","trail",
-]
 
-def generate_recovery_phrase(words=12):
-    chosen = [secrets.choice(WORDLIST) for _ in range(max(8, words))]
-    raw = " ".join(chosen)
-    chk = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:4]
-    return f"{raw} {chk}"
 
-def validate_recovery_phrase(phrase):
-    parts = phrase.strip().lower().split()
-    if len(parts) < 9: return False
-    body, chk = " ".join(parts[:-1]), parts[-1]
-    expected = hashlib.sha256(body.encode("utf-8")).hexdigest()[:4]
-    return hmac.compare_digest(expected, chk)
 
-def derive_master_seed(phrase, owner_salt="symbiont-v11"):
-    normalized = " ".join(phrase.strip().lower().split())
-    salt = (owner_salt + "|identity").encode("utf-8")
-    return hashlib.pbkdf2_hmac("sha256", normalized.encode("utf-8"), salt, 120_000, dklen=32)
 
-def derive_identity(master_seed):
-    def h(label):
-        return hmac.new(master_seed, label.encode("utf-8"), hashlib.sha256).hexdigest()
-    return {
-        "symbiont_id": "sym-" + h("node_id")[:16],
-        "public_key": h("public_key"),
-        "secret_key": h("secret_key"),
-    }
+
+
+
+
+
+
+
 
 
 # ============================================================
@@ -6402,6 +6298,65 @@ class Symbiont:
 # ============================================================
 
 class Shell:
+    COMMANDS = {
+        'exit': "_cmd_exit",
+        'quit': "_cmd_exit",
+        'help': "_cmd_help",
+        'status': "_cmd_status",
+        'permission': "_cmd_permission",
+        'memory-integrity': "_cmd_memory_integrity",
+        'immunity': "_cmd_immunity",
+        'say': "_cmd_say",
+        'remember': "_cmd_remember",
+        'memory': "_cmd_memory",
+        'recall': "_cmd_recall",
+        'pattern': "_cmd_pattern",
+        'emotions': "_cmd_emotions",
+        'today': "_cmd_today",
+        'links': "_cmd_links",
+        'night': "_cmd_night",
+        'ночь': "_cmd_night",
+        'morning': "_cmd_morning",
+        'утро': "_cmd_morning",
+        'proactive': "_cmd_proactive",
+        'проактивно': "_cmd_proactive",
+        'listen': "_cmd_listen_ambient",
+        'слушать': "_cmd_listen_ambient",
+        'llm': "_cmd_llm",
+        'name': "_cmd_name",
+        'имя': "_cmd_name",
+        'alias': "_cmd_alias",
+        'алиас': "_cmd_alias",
+        'style': "_cmd_style",
+        'стиль': "_cmd_style",
+        'role': "_cmd_role",
+        'роль': "_cmd_role",
+        'trait': "_cmd_trait",
+        'черта': "_cmd_trait",
+        'restore': "_cmd_restore",
+        'восстановить': "_cmd_restore",
+        'body': "_cmd_body",
+        'тело': "_cmd_body",
+        'peers': "_cmd_peers",
+        'пиры': "_cmd_peers",
+        'quest': "_cmd_quest",
+        'квест': "_cmd_quest",
+        'tools': "_cmd_tools",
+        'decide': "_cmd_decide",
+        'sync': "_cmd_sync",
+        'food': "_cmd_food",
+        'balance': "_cmd_balance",
+        'verify': "_cmd_verify",
+        'speak': "_cmd_speak",
+        'голос': "_cmd_speak",
+        'услышь': "_cmd_listen_mic",
+        'notify': "_cmd_notify",
+        'sensor': "_cmd_sensor",
+        'location': "_cmd_location",
+        'vibrate': "_cmd_vibrate",
+        'body_info': "_cmd_body_info",
+    }
+
     def __init__(self, sym): self.sym = sym
 
     def require_permission(self, capability):
@@ -6473,382 +6428,407 @@ class Shell:
     def execute(self, raw):
         raw = clean_input(raw)
         cmd, _, arg = raw.partition(" "); cmd = cmd.lower()
+        method_name = self.COMMANDS.get(cmd)
+        if method_name is not None:
+            return getattr(self, method_name)(arg)
+        return self._converse(raw)
 
-        if cmd in {"exit", "quit"}: print("Пока."); return False
-        if cmd == "help": self.help(); return True
-        if cmd == "status":
-            print(json.dumps(self.sym.status(), ensure_ascii=False, indent=2)); return True
+    def _cmd_exit(self, arg):
+        print('Пока.')
+        return False
 
-        if cmd == "permission":
-            parts = arg.split()
-            if not parts or parts[0].lower() == "list":
-                print(json.dumps(
-                    self.sym.permissions.snapshot(),
-                    ensure_ascii=False,
-                    indent=2,
-                ))
-                return True
+    def _cmd_help(self, arg):
+        self.help()
+        return True
 
-            if len(parts) != 2 or parts[0].lower() not in {"allow", "deny"}:
-                print("Usage: permission list | allow <capability> | deny <capability>")
-                return True
+    def _cmd_status(self, arg):
+        print(json.dumps(self.sym.status(), ensure_ascii=False, indent=2)); return True
 
-            action, capability = parts[0].lower(), parts[1].lower()
-            if capability not in self.sym.permissions.snapshot():
-                print(f"Неизвестное разрешение: {capability}")
-                return True
-
-            if action == "allow":
-                self.sym.permissions.allow(capability)
-                event = "security.permission.granted"
-            else:
-                self.sym.permissions.deny(capability)
-                event = "security.permission.denied"
-
-            try:
-                self.sym.journal.append(event, {
-                    "capability": capability,
-                    "actor": "owner_shell",
-                })
-            except Exception:
-                pass
-
-            print(f"{capability}: {'разрешено' if action == 'allow' else 'запрещено'}")
-            return True
-
-        if cmd == "memory-integrity":
-            action = arg.strip().lower()
-            if action in {"", "status"}:
-                print(json.dumps(
-                    self.sym._memory_integrity_status(),
-                    ensure_ascii=False,
-                    indent=2,
-                ))
-                return True
-            if action == "baseline confirm":
-                try:
-                    result = self.sym.create_memory_integrity_baseline()
-                    print(json.dumps(result, ensure_ascii=False, indent=2))
-                except Exception as exc:
-                    print(f"Memory Integrity baseline error: {type(exc).__name__}: {exc}")
-                return True
-            print("Usage: memory-integrity status | memory-integrity baseline confirm")
-            return True
-
-        if cmd == "immunity":
-            if arg.strip().lower() != "scan":
-                print("Usage: immunity scan")
-                return True
+    def _cmd_permission(self, arg):
+        parts = arg.split()
+        if not parts or parts[0].lower() == "list":
             print(json.dumps(
-                self.sym.run_immunity_scan(),
+                self.sym.permissions.snapshot(),
                 ensure_ascii=False,
                 indent=2,
             ))
             return True
 
-        if cmd == "say":
-            if not arg: print("Usage: say <text>"); return True
-            mem_id = self.sym.remember(arg, kind="dialog", importance=5)
-            links = self.sym.mind.build_links(mem_id, arg)
-            result = self.sym.speak(arg)
-            print(); print(result["response"])
-            if links and links[0]["strength"] >= 0.5:
-                top = links[0]
-                print(f"\n  [связь: «{top['with'].text[:50]}», "
-                      f"общее: {', '.join(top['common'][:3])}]")
-            print(f"\n  [источник: {result['source']}]"); print(); return True
-
-        if cmd == "remember":
-            if not arg: print("Usage: remember <text>"); return True
-            print(f"Memory: {self.sym.remember(arg, kind='general', importance=6)}")
+        if len(parts) != 2 or parts[0].lower() not in {"allow", "deny"}:
+            print("Usage: permission list | allow <capability> | deny <capability>")
             return True
 
-        if cmd == "memory": self.show_memory(arg); return True
-        if cmd == "recall":
-            print(); print(self.sym.memory.recall_identity()); print(); return True
-
-        if cmd == "pattern":
-            p = self.sym.mind.notice_words()
-            if p:
-                print("\nПовторяющееся:")
-                for w, c in p: print(f"  • «{w}» — {c}")
-            else: print("Пока нет паттернов.")
-            print(); return True
-
-        if cmd == "emotions":
-            e = self.sym.mind.notice_emotions()
-            if e:
-                print("\nЭмоции:")
-                for n, c in e: print(f"  • {n} — {c}")
-            else: print("Пока не вижу эмоций.")
-            print(); return True
-
-        if cmd == "today":
-            ms = self.sym.memory.memories_today()
-            if ms:
-                print(f"\nСегодня ({len(ms)}):")
-                for m in ms: print(f"  • ({human_ago(seconds_ago(m.created_at))}) {m.text[:70]}")
-            else: print("Сегодня пусто.")
-            print(); return True
-
-        if cmd == "links":
-            if not arg: print("Usage: links <word>"); return True
-            found = self.sym.memory.search(arg, limit=5)
-            if not found: print(f"Не помню «{arg}»."); return True
-            print(f"\nСвязи «{arg}»:")
-            for m in found[:3]:
-                print(f"  • «{m.text[:60]}»")
-                for l in self.sym.memory.links_of(m.memory_id)[:2]:
-                    print(f"      → {l['kind']} ({l['strength']:.2f})")
-            print(); return True
-
-        if cmd in ("night", "ночь"): print(); print(self.sym.night_worker.run()); print(); return True
-        if cmd in ("morning", "утро"):
-            rep = self.sym.memory.last_night_report()
-            if rep: print(f"\nПока ты спал ({rep['report_date']}):"); print(rep["text"])
-            else: print("Пусто. Запусти: night")
-            print(); return True
-
-        if cmd in ("proactive", "проактивно"):
-            a = arg.strip().lower()
-            if a in ("on", ""):
-                self.sym.mind.set_proactive(True); print("Проактивность включена.\n"); return True
-            if a == "off":
-                self.sym.mind.set_proactive(False); print("Проактивность выключена.\n"); return True
-            if a in ("now", "сейчас"):
-                msg = self.sym.mind.think_proactive()
-                if msg: print(f"\n[проактивно] {msg}\n")
-                else: print("Пока нечего сказать.\n")
-                return True
-            print("proactive on | off | now"); return True
-
-        if cmd in ("listen", "слушать"):
-            a = arg.strip().lower()
-            if a in ("on", ""):
-                self.sym.listener.start(); self.sym.permissions.allow("ambient_listen")
-                print("Слушание включено.\n"); return True
-            if a == "off":
-                self.sym.listener.stop(); self.sym.permissions.deny("ambient_listen")
-                print("Слушание выключено.\n"); return True
-            print("listen on | listen off"); return True
-
-        if cmd == "llm":
-            a = arg.strip().lower()
-            if not a or a == "status":
-                print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2)); return True
-            if a.startswith("on"):
-                parts = arg.split()
-                url = parts[1] if len(parts) > 1 else DEFAULT_LLM_URL
-                model = parts[2] if len(parts) > 2 else DEFAULT_LLM_MODEL
-                ok, msg = self.sym.llm_enable(url=url, model=model); print(msg); return True
-            if a == "off": self.sym.llm_disable(); print("LLM отключён."); return True
-            if a == "models":
-                if self.sym.llm_provider is None: print("LLM не подключён."); return True
-                m = self.sym.llm_provider.list_models(); print("Модели:", m if m else "(нет)"); return True
-            print("llm [status|on <url> <model>|off|models]"); return True
-
-        if cmd in ("name", "имя"):
-            if not arg: print(f"Имя: {self.sym.profile.name()}"); return True
-            try: print(f"Имя: {self.sym.profile.set_name(arg)}")
-            except Exception as e: print(f"[error] {e}")
+        action, capability = parts[0].lower(), parts[1].lower()
+        if capability not in self.sym.permissions.snapshot():
+            print(f"Неизвестное разрешение: {capability}")
             return True
 
-        if cmd in ("alias", "алиас"):
-            if not arg: print(f"Алиасы: {', '.join(self.sym.profile.aliases())}"); return True
-            try: print(f"Алиасы: {', '.join(self.sym.profile.add_alias(arg))}")
-            except Exception as e: print(f"[error] {e}")
+        if action == "allow":
+            self.sym.permissions.allow(capability)
+            event = "security.permission.granted"
+        else:
+            self.sym.permissions.deny(capability)
+            event = "security.permission.denied"
+
+        try:
+            self.sym.journal.append(event, {
+                "capability": capability,
+                "actor": "owner_shell",
+            })
+        except Exception:
+            pass
+
+        print(f"{capability}: {'разрешено' if action == 'allow' else 'запрещено'}")
+        return True
+
+    def _cmd_memory_integrity(self, arg):
+        action = arg.strip().lower()
+        if action in {"", "status"}:
+            print(json.dumps(
+                self.sym._memory_integrity_status(),
+                ensure_ascii=False,
+                indent=2,
+            ))
             return True
-
-        if cmd in ("style", "стиль"):
-            if not arg:
-                print(f"Стиль: {self.sym.profile.style()}")
-                print(f"Доступно: {', '.join(AgentProfile.STYLES.keys())}"); return True
-            try: print(f"Стиль: {self.sym.profile.set_style(arg)}")
-            except Exception as e: print(f"[error] {e}")
-            return True
-
-        if cmd in ("role", "роль"):
-            if not arg:
-                print(f"Роль: {self.sym.profile.role()}")
-                print(f"Доступно: {', '.join(AgentProfile.ROLES.keys())}"); return True
-            try: print(f"Роль: {self.sym.profile.set_role(arg)}")
-            except Exception as e: print(f"[error] {e}")
-            return True
-
-        if cmd in ("trait", "черта"):
-            if not arg:
-                t = self.sym.profile.traits()
-                if t:
-                    print("Параметры:")
-                    for k, v in t.items(): print(f"  • {k}: {int(v*100)}%")
-                else: print("Параметров нет.")
-                return True
-            parts = arg.split()
-            if len(parts) >= 2 and parts[0] in ("add", "убрать", "+", "-"):
-                try:
-                    d = float(parts[1])
-                    if parts[0] in ("убрать", "-"): d = -d
-                    name = parts[2] if len(parts) > 2 else "острота"
-                    print(f"{name}: {int(self.sym.profile.adjust_trait(name, d)*100)}%")
-                except Exception as e: print(f"[error] {e}")
-                return True
-            if len(parts) >= 2:
-                try: print(f"{parts[0]}: {int(self.sym.profile.set_trait(parts[0], parts[1])*100)}%")
-                except Exception as e: print(f"[error] {e}")
-                return True
-            print("trait <name> <0-100> | trait add <N> <name>"); return True
-
-        if cmd in ("restore", "восстановить"):
-            if not arg: print("Usage: restore <12 слов>"); return True
-            if self.sym.identity.restore_from_phrase(arg):
-                print("Восстановлено. Перезапусти Symbiont."); return True
-            print("Неверная фраза."); return True
-
-        if cmd in ("body", "тело"):
-            if not arg:
-                b = self.sym.bodies.list()
-                batt = self.sym.bodies.battery()
-                battery_text = f"{batt:.0f}%" if batt is not None else "доступ закрыт"
-                print(f"Активное: {self.sym.bodies.active()} | Батарея: {battery_text}")
-                for k, v in b.items(): print(f"  • {k} [{v.get('status')}]")
-                return True
-            parts = arg.split()
-            if len(parts) >= 2 and parts[0] == "register":
-                try:
-                    self.sym.bodies.register(parts[1])
-                    print(f"Зарегистрировано: {parts[1]}")
-                except PermissionError as exc:
-                    print(f"[DENIED] {exc}")
-                return True
-            if len(parts) >= 2 and parts[0] == "battery":
-                try:
-                    lvl = float(parts[1]); self.sym.bodies.set_battery(lvl)
-                    batt = self.sym.bodies.battery()
-                    battery_text = f"{batt:.0f}%" if batt is not None else "доступ закрыт"
-                    print(f"Батарея: {battery_text}"); return True
-                except Exception as e: print(f"[error] {e}"); return True
+        if action == "baseline confirm":
             try:
-                if self.sym.bodies.set_active(arg): print(f"Активное тело: {arg}")
-                else: print("Неизвестное тело.")
+                result = self.sym.create_memory_integrity_baseline()
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            except Exception as exc:
+                print(f"Memory Integrity baseline error: {type(exc).__name__}: {exc}")
+            return True
+        print("Usage: memory-integrity status | memory-integrity baseline confirm")
+        return True
+
+    def _cmd_immunity(self, arg):
+        if arg.strip().lower() != "scan":
+            print("Usage: immunity scan")
+            return True
+        print(json.dumps(
+            self.sym.run_immunity_scan(),
+            ensure_ascii=False,
+            indent=2,
+        ))
+        return True
+
+    def _cmd_say(self, arg):
+        if not arg: print("Usage: say <text>"); return True
+        mem_id = self.sym.remember(arg, kind="dialog", importance=5)
+        links = self.sym.mind.build_links(mem_id, arg)
+        result = self.sym.speak(arg)
+        print(); print(result["response"])
+        if links and links[0]["strength"] >= 0.5:
+            top = links[0]
+            print(f"\n  [связь: «{top['with'].text[:50]}», "
+                  f"общее: {', '.join(top['common'][:3])}]")
+        print(f"\n  [источник: {result['source']}]"); print(); return True
+
+    def _cmd_remember(self, arg):
+        if not arg: print("Usage: remember <text>"); return True
+        print(f"Memory: {self.sym.remember(arg, kind='general', importance=6)}")
+        return True
+
+    def _cmd_memory(self, arg):
+        self.show_memory(arg)
+        return True
+
+    def _cmd_recall(self, arg):
+        print(); print(self.sym.memory.recall_identity()); print(); return True
+
+    def _cmd_pattern(self, arg):
+        p = self.sym.mind.notice_words()
+        if p:
+            print("\nПовторяющееся:")
+            for w, c in p: print(f"  • «{w}» — {c}")
+        else: print("Пока нет паттернов.")
+        print(); return True
+
+    def _cmd_emotions(self, arg):
+        e = self.sym.mind.notice_emotions()
+        if e:
+            print("\nЭмоции:")
+            for n, c in e: print(f"  • {n} — {c}")
+        else: print("Пока не вижу эмоций.")
+        print(); return True
+
+    def _cmd_today(self, arg):
+        ms = self.sym.memory.memories_today()
+        if ms:
+            print(f"\nСегодня ({len(ms)}):")
+            for m in ms: print(f"  • ({human_ago(seconds_ago(m.created_at))}) {m.text[:70]}")
+        else: print("Сегодня пусто.")
+        print(); return True
+
+    def _cmd_links(self, arg):
+        if not arg: print("Usage: links <word>"); return True
+        found = self.sym.memory.search(arg, limit=5)
+        if not found: print(f"Не помню «{arg}»."); return True
+        print(f"\nСвязи «{arg}»:")
+        for m in found[:3]:
+            print(f"  • «{m.text[:60]}»")
+            for l in self.sym.memory.links_of(m.memory_id)[:2]:
+                print(f"      → {l['kind']} ({l['strength']:.2f})")
+        print(); return True
+
+    def _cmd_night(self, arg):
+        print()
+        print(self.sym.night_worker.run())
+        print()
+        return True
+
+    def _cmd_morning(self, arg):
+        rep = self.sym.memory.last_night_report()
+        if rep: print(f"\nПока ты спал ({rep['report_date']}):"); print(rep["text"])
+        else: print("Пусто. Запусти: night")
+        print(); return True
+
+    def _cmd_proactive(self, arg):
+        a = arg.strip().lower()
+        if a in ("on", ""):
+            self.sym.mind.set_proactive(True); print("Проактивность включена.\n"); return True
+        if a == "off":
+            self.sym.mind.set_proactive(False); print("Проактивность выключена.\n"); return True
+        if a in ("now", "сейчас"):
+            msg = self.sym.mind.think_proactive()
+            if msg: print(f"\n[проактивно] {msg}\n")
+            else: print("Пока нечего сказать.\n")
+            return True
+        print("proactive on | off | now"); return True
+
+    def _cmd_listen_ambient(self, arg):
+        a = arg.strip().lower()
+        if a in ("on", ""):
+            self.sym.listener.start(); self.sym.permissions.allow("ambient_listen")
+            print("Слушание включено.\n"); return True
+        if a == "off":
+            self.sym.listener.stop(); self.sym.permissions.deny("ambient_listen")
+            print("Слушание выключено.\n"); return True
+        print("listen on | listen off"); return True
+
+    def _cmd_llm(self, arg):
+        a = arg.strip().lower()
+        if not a or a == "status":
+            print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2)); return True
+        if a.startswith("on"):
+            parts = arg.split()
+            url = parts[1] if len(parts) > 1 else DEFAULT_LLM_URL
+            model = parts[2] if len(parts) > 2 else DEFAULT_LLM_MODEL
+            ok, msg = self.sym.llm_enable(url=url, model=model); print(msg); return True
+        if a == "off": self.sym.llm_disable(); print("LLM отключён."); return True
+        if a == "models":
+            if self.sym.llm_provider is None: print("LLM не подключён."); return True
+            m = self.sym.llm_provider.list_models(); print("Модели:", m if m else "(нет)"); return True
+        print("llm [status|on <url> <model>|off|models]"); return True
+
+    def _cmd_name(self, arg):
+        if not arg: print(f"Имя: {self.sym.profile.name()}"); return True
+        try: print(f"Имя: {self.sym.profile.set_name(arg)}")
+        except Exception as e: print(f"[error] {e}")
+        return True
+
+    def _cmd_alias(self, arg):
+        if not arg: print(f"Алиасы: {', '.join(self.sym.profile.aliases())}"); return True
+        try: print(f"Алиасы: {', '.join(self.sym.profile.add_alias(arg))}")
+        except Exception as e: print(f"[error] {e}")
+        return True
+
+    def _cmd_style(self, arg):
+        if not arg:
+            print(f"Стиль: {self.sym.profile.style()}")
+            print(f"Доступно: {', '.join(AgentProfile.STYLES.keys())}"); return True
+        try: print(f"Стиль: {self.sym.profile.set_style(arg)}")
+        except Exception as e: print(f"[error] {e}")
+        return True
+
+    def _cmd_role(self, arg):
+        if not arg:
+            print(f"Роль: {self.sym.profile.role()}")
+            print(f"Доступно: {', '.join(AgentProfile.ROLES.keys())}"); return True
+        try: print(f"Роль: {self.sym.profile.set_role(arg)}")
+        except Exception as e: print(f"[error] {e}")
+        return True
+
+    def _cmd_trait(self, arg):
+        if not arg:
+            t = self.sym.profile.traits()
+            if t:
+                print("Параметры:")
+                for k, v in t.items(): print(f"  • {k}: {int(v*100)}%")
+            else: print("Параметров нет.")
+            return True
+        parts = arg.split()
+        if len(parts) >= 2 and parts[0] in ("add", "убрать", "+", "-"):
+            try:
+                d = float(parts[1])
+                if parts[0] in ("убрать", "-"): d = -d
+                name = parts[2] if len(parts) > 2 else "острота"
+                print(f"{name}: {int(self.sym.profile.adjust_trait(name, d)*100)}%")
+            except Exception as e: print(f"[error] {e}")
+            return True
+        if len(parts) >= 2:
+            try: print(f"{parts[0]}: {int(self.sym.profile.set_trait(parts[0], parts[1])*100)}%")
+            except Exception as e: print(f"[error] {e}")
+            return True
+        print("trait <name> <0-100> | trait add <N> <name>"); return True
+
+    def _cmd_restore(self, arg):
+        if not arg: print("Usage: restore <12 слов>"); return True
+        if self.sym.identity.restore_from_phrase(arg):
+            print("Восстановлено. Перезапусти Symbiont."); return True
+        print("Неверная фраза."); return True
+
+    def _cmd_body(self, arg):
+        if not arg:
+            b = self.sym.bodies.list()
+            batt = self.sym.bodies.battery()
+            battery_text = f"{batt:.0f}%" if batt is not None else "доступ закрыт"
+            print(f"Активное: {self.sym.bodies.active()} | Батарея: {battery_text}")
+            for k, v in b.items(): print(f"  • {k} [{v.get('status')}]")
+            return True
+        parts = arg.split()
+        if len(parts) >= 2 and parts[0] == "register":
+            try:
+                self.sym.bodies.register(parts[1])
+                print(f"Зарегистрировано: {parts[1]}")
             except PermissionError as exc:
                 print(f"[DENIED] {exc}")
             return True
+        if len(parts) >= 2 and parts[0] == "battery":
+            try:
+                lvl = float(parts[1]); self.sym.bodies.set_battery(lvl)
+                batt = self.sym.bodies.battery()
+                battery_text = f"{batt:.0f}%" if batt is not None else "доступ закрыт"
+                print(f"Батарея: {battery_text}"); return True
+            except Exception as e: print(f"[error] {e}"); return True
+        try:
+            if self.sym.bodies.set_active(arg): print(f"Активное тело: {arg}")
+            else: print("Неизвестное тело.")
+        except PermissionError as exc:
+            print(f"[DENIED] {exc}")
+        return True
 
-        if cmd in ("peers", "пиры"):
-            ps = self.sym.peers.alive()
-            if not ps: print("Пиров нет."); return True
-            for p in ps:
-                print(f"  • {p.name} [{p.role}] ({p.peer_id[:12]}) "
-                      f"{p.address}:{p.tcp_port} [{human_ago(unix_time() - p.last_seen)}]")
-            return True
+    def _cmd_peers(self, arg):
+        ps = self.sym.peers.alive()
+        if not ps: print("Пиров нет."); return True
+        for p in ps:
+            print(f"  • {p.name} [{p.role}] ({p.peer_id[:12]}) "
+                  f"{p.address}:{p.tcp_port} [{human_ago(unix_time() - p.last_seen)}]")
+        return True
 
-        if cmd in ("quest", "квест"):
-            if "|" in arg:
-                parts = [p.strip() for p in arg.split("|")]
-                title = parts[0] if len(parts) > 0 else "Квест"
-                desc = parts[1] if len(parts) > 1 else ""
-                try: reward = float(parts[2]) if len(parts) > 2 else 5.0
-                except Exception: reward = 5.0
-                rank = parts[4] if len(parts) > 4 else ""
-                if len(parts) < 4:
-                    q = self.sym.quests.create(title, desc, reward, self.sym.identity.id(), rank)
-                    print(f"Квест создан: {q.quest_id} (не делегирован)"); return True
-                peer_id = parts[3]
-                q, result = self.sym.quests.delegate(title, desc, reward, peer_id, rank)
-                if q: print(f"Квест {q.quest_id}: {result[:200]}")
-                else: print(f"Не удалось: {result}")
-                return True
-            print("quest <title> | <desc> | <reward> | <peer_id> | <rank>"); return True
-
-        if cmd == "tools":
-            print("Инструменты:", ", ".join(self.sym.tools.list_tools())); return True
-
-        if cmd.startswith("tool "):
-            parts = arg.split(maxsplit=1)
-            name = parts[0] if parts else ""
-            extra = parts[1] if len(parts) > 1 else ""
-            if name == "memory_search": res = self.sym.tools.call(name, query=extra)
-            elif name == "ask_llm": res = self.sym.tools.call(name, prompt=extra)
-            else: res = self.sym.tools.call(name)
-            print(json.dumps(res, ensure_ascii=False, indent=2)); return True
-
-        if cmd == "decide":
-            if "|" not in arg: print("decide <ситуация> | <вариант1> | <вариант2>"); return True
+    def _cmd_quest(self, arg):
+        if "|" in arg:
             parts = [p.strip() for p in arg.split("|")]
-            sit = parts[0]; opts = parts[1:] if len(parts) > 1 else ["принять", "отклонить"]
-            res = self.sym.mind.decide(sit, opts, use_tools=True)
-            print(f"→ {res['decision']} | {res['reason']}"); return True
-
-        if cmd == "sync":
-            snap = self.sym.sync_engine.export_snapshot()
-            out = self.sym.root / "sync_export.json"
-            atomic_write(out, json.dumps(snap, ensure_ascii=False))
-            print(f"Snapshot: {out} ({snap['count']} memories)"); return True
-
-        if cmd == "sync from":
-            print("Usage: sync (без аргументов)"); return True
-
-        if cmd == "food":
-            if self.sym.economy.allocate_food():
-                print(f"Еда: +{DEFAULT_FOOD_BUDGET:.2f} {CURRENCY}")
-            else: print("Сегодня уже было.")
+            title = parts[0] if len(parts) > 0 else "Квест"
+            desc = parts[1] if len(parts) > 1 else ""
+            try: reward = float(parts[2]) if len(parts) > 2 else 5.0
+            except Exception: reward = 5.0
+            rank = parts[4] if len(parts) > 4 else ""
+            if len(parts) < 4:
+                q = self.sym.quests.create(title, desc, reward, self.sym.identity.id(), rank)
+                print(f"Квест создан: {q.quest_id} (не делегирован)"); return True
+            peer_id = parts[3]
+            q, result = self.sym.quests.delegate(title, desc, reward, peer_id, rank)
+            if q: print(f"Квест {q.quest_id}: {result[:200]}")
+            else: print(f"Не удалось: {result}")
             return True
+        print("quest <title> | <desc> | <reward> | <peer_id> | <rank>"); return True
 
-        if cmd == "balance":
-            s = self.sym.economy.snapshot(); print(f"Баланс: {s['balance']} {s['currency']}"); return True
+    def _cmd_tools(self, arg):
+        print("Инструменты:", ", ".join(self.sym.tools.list_tools())); return True
 
-        if cmd == "verify":
-            valid, count = self.sym.journal.verify()
-            print(f"Journal {'OK' if valid else 'FAILED'}: {count} events"); return True
+    def _cmd_tool(self, arg):
+        # Unreachable in the previous implementation: `cmd` is the first word of the
+        # input and never contains a space, so this branch could not be taken.
+        # Kept unregistered on purpose to preserve behaviour (see tests).
+        parts = arg.split(maxsplit=1)
+        name = parts[0] if parts else ""
+        extra = parts[1] if len(parts) > 1 else ""
+        if name == "memory_search": res = self.sym.tools.call(name, query=extra)
+        elif name == "ask_llm": res = self.sym.tools.call(name, prompt=extra)
+        else: res = self.sym.tools.call(name)
+        print(json.dumps(res, ensure_ascii=False, indent=2)); return True
 
-        if cmd in ("speak", "голос"):
-            if not arg: print("Usage: speak <text>"); return True
-            if not self.require_permission("device_speak"): return True
-            if BODY is not None and BODY.speak(arg): print(f"Произнесено: {arg}")
-            else: print("Тело не поддерживает голос.")
-            return True
+    def _cmd_decide(self, arg):
+        if "|" not in arg: print("decide <ситуация> | <вариант1> | <вариант2>"); return True
+        parts = [p.strip() for p in arg.split("|")]
+        sit = parts[0]; opts = parts[1:] if len(parts) > 1 else ["принять", "отклонить"]
+        res = self.sym.mind.decide(sit, opts, use_tools=True)
+        print(f"→ {res['decision']} | {res['reason']}"); return True
 
-        if cmd in ("listen", "услышь"):
-            if not self.require_permission("microphone"): return True
-            if BODY is None: print("Тело не подключено."); return True
-            text = BODY.listen()
-            if text:
-                print(f"Услышано: {text}")
-                self.sym.remember(text, kind="dialog", importance=5)
-                self.sym.mind.think(text)
-            else: print("Тишина.")
-            return True
+    def _cmd_sync(self, arg):
+        snap = self.sym.sync_engine.export_snapshot()
+        out = self.sym.root / "sync_export.json"
+        atomic_write(out, json.dumps(snap, ensure_ascii=False))
+        print(f"Snapshot: {out} ({snap['count']} memories)"); return True
 
-        if cmd == "notify":
-            if not arg: print("Usage: notify <text>"); return True
-            if not self.require_permission("device_notify"): return True
-            if BODY is not None and BODY.notify("Сим", arg): print("Уведомление отправлено.")
-            else: print("Уведомления недоступны.")
-            return True
+    def _cmd_sync_from(self, arg):
+        # Unreachable in the previous implementation: `cmd` is the first word of the
+        # input and never contains a space, so this branch could not be taken.
+        # Kept unregistered on purpose to preserve behaviour (see tests).
+        print("Usage: sync (без аргументов)"); return True
 
-        if cmd == "sensor":
-            if not self.require_permission("sensor_read"): return True
-            if BODY is None: print("Тело не подключено."); return True
-            print(json.dumps(BODY.sensor(arg or "accelerometer"), ensure_ascii=False, indent=2))
-            return True
+    def _cmd_food(self, arg):
+        if self.sym.economy.allocate_food():
+            print(f"Еда: +{DEFAULT_FOOD_BUDGET:.2f} {CURRENCY}")
+        else: print("Сегодня уже было.")
+        return True
 
-        if cmd == "location":
-            if not self.require_permission("location_read"): return True
-            if BODY is None: print("Тело не подключено."); return True
-            print(json.dumps(BODY.location(), ensure_ascii=False, indent=2))
-            return True
+    def _cmd_balance(self, arg):
+        s = self.sym.economy.snapshot(); print(f"Баланс: {s['balance']} {s['currency']}"); return True
 
-        if cmd == "vibrate":
-            if not self.require_permission("device_vibrate"): return True
-            if BODY is not None and BODY.vibrate(200): print("Вибрация.")
-            else: print("Вибрация недоступна.")
-            return True
+    def _cmd_verify(self, arg):
+        valid, count = self.sym.journal.verify()
+        print(f"Journal {'OK' if valid else 'FAILED'}: {count} events"); return True
 
-        if cmd == "body_info":
-            if BODY is None: print("Тело не подключено.")
-            else: print(json.dumps(BODY.info(), ensure_ascii=False, indent=2))
-            return True
+    def _cmd_speak(self, arg):
+        if not arg: print("Usage: speak <text>"); return True
+        if not self.require_permission("device_speak"): return True
+        if BODY is not None and BODY.speak(arg): print(f"Произнесено: {arg}")
+        else: print("Тело не поддерживает голос.")
+        return True
 
+    def _cmd_listen_mic(self, arg):
+        if not self.require_permission("microphone"): return True
+        if BODY is None: print("Тело не подключено."); return True
+        text = BODY.listen()
+        if text:
+            print(f"Услышано: {text}")
+            self.sym.remember(text, kind="dialog", importance=5)
+            self.sym.mind.think(text)
+        else: print("Тишина.")
+        return True
+
+    def _cmd_notify(self, arg):
+        if not arg: print("Usage: notify <text>"); return True
+        if not self.require_permission("device_notify"): return True
+        if BODY is not None and BODY.notify("Сим", arg): print("Уведомление отправлено.")
+        else: print("Уведомления недоступны.")
+        return True
+
+    def _cmd_sensor(self, arg):
+        if not self.require_permission("sensor_read"): return True
+        if BODY is None: print("Тело не подключено."); return True
+        print(json.dumps(BODY.sensor(arg or "accelerometer"), ensure_ascii=False, indent=2))
+        return True
+
+    def _cmd_location(self, arg):
+        if not self.require_permission("location_read"): return True
+        if BODY is None: print("Тело не подключено."); return True
+        print(json.dumps(BODY.location(), ensure_ascii=False, indent=2))
+        return True
+
+    def _cmd_vibrate(self, arg):
+        if not self.require_permission("device_vibrate"): return True
+        if BODY is not None and BODY.vibrate(200): print("Вибрация.")
+        else: print("Вибрация недоступна.")
+        return True
+
+    def _cmd_body_info(self, arg):
+        if BODY is None: print("Тело не подключено.")
+        else: print(json.dumps(BODY.info(), ensure_ascii=False, indent=2))
+        return True
+
+    def _converse(self, raw):
         # Если не команда — как разговор
         mem_id = self.sym.remember(raw, kind="dialog", importance=5)
         links = self.sym.mind.build_links(mem_id, raw)
