@@ -1,0 +1,67 @@
+"""Permission gate for body capabilities (extracted from symbiont_core.py)."""
+
+from __future__ import annotations
+
+import threading
+
+
+class PermissionGate:
+    DEFAULTS = {
+        "screen_read": False,
+        "microphone": False,
+        "camera": False,
+        "sensor_read": False,
+        "body_manage": False,
+        "location_read": False,
+        "device_speak": False,
+        "device_notify": False,
+        "device_vibrate": False,
+        "network_send": False,
+        "network_receive": False,
+        "payment_execute": False,
+        "file_write": False,
+        "external_ai": False,
+        "task_execution": False,
+        "ambient_listen": False,
+    }
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.values = dict(self.DEFAULTS)
+        self._listeners = []
+
+    def add_listener(self, listener):
+        with self.lock:
+            self._listeners.append(listener)
+
+    def _notify(self, cap, value):
+        for listener in tuple(self._listeners):
+            try:
+                listener(cap, value)
+            except Exception:
+                # External observers must never break Core permissions.
+                pass
+
+    def allow(self, cap):
+        with self.lock:
+            if cap not in self.values:
+                raise KeyError(cap)
+            self.values[cap] = True
+        self._notify(cap, True)
+
+    def deny(self, cap):
+        with self.lock:
+            if cap not in self.values:
+                raise KeyError(cap)
+            self.values[cap] = False
+        self._notify(cap, False)
+
+    def check(self, cap):
+        with self.lock: return bool(self.values.get(cap, False))
+
+    def authorize_body_operation(self, operation, body_id=None):
+        """Authorize Body registry mutations through the Core capability gate."""
+        return self.check("body_manage")
+
+    def snapshot(self):
+        with self.lock: return dict(self.values)
