@@ -34,12 +34,13 @@ Bridge.
 
 Identifies the Symbiont rather than a physical device.
 
-`ContinuityIdentity` can accept an existing node identity when supplied.
+"ContinuityIdentity" can be initialized from an existing node identity.
 
-The current Core Shadow integration initializes it from the active Core
-identity (`id()` and `public_key()`). The standalone `NodeIdentity` Ed25519
-adapter remains supported by the continuity component, but is not currently
-passed directly by `ContinuityShadow`.
+In the current Core Shadow integration, "symbiont_core.py" passes "self.scp_identity" to "ContinuityShadow". This is the Core's "NodeIdentity", which uses Ed25519.
+
+"ContinuityShadow" adapts this identity through "ContinuityIdentity.from_node_identity()".
+
+The legacy Core Identity compatibility path remains available for isolated unit-test fixtures. It is not the identity path used by the current Core Shadow integration.
 
 ### ContinuityState
 
@@ -64,11 +65,13 @@ Represents a significant state transition such as:
 
 An append-only event chain.
 
-Each event contains the hash of the previous event. The ledger supports an
-optional signer and signature verification. The current Core Shadow
-integration uses the hash-linked ledger without passing an external signer.
+Each event contains the hash of the previous event. The ledger supports an optional signer and signature verification.
 
-The ledger is never rewritten during rollback.
+In the current Core Shadow integration, "ContinuityShadow" passes the Ed25519 NodeIdentity as the ledger signer. Continuity events are therefore protected by the hash chain and signed through the configured NodeIdentity.
+
+The ledger also maintains a high-water anchor and supports an optional persistent witness.
+
+The ledger is never rewritten during rollback. A rollback is represented as a new continuity event.
 
 ### BodyIdentity
 

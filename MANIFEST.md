@@ -1,8 +1,8 @@
-# SYMBIONT — MANIFEST
+SYMBIONT — MANIFEST
 
-## System Architecture and Internal Structure
+System Architecture, Principles and Ecosystem
 
-This document describes what exists inside Symbiont and how the major components interact.
+This document describes the architecture of Symbiont, the responsibilities of its major components and the principles that guide their development.
 
 It is not a quickstart guide.
 
@@ -10,50 +10,104 @@ It is not a roadmap.
 
 It is the map of the system.
 
-For the project overview, see [README](README.md).
+For the philosophical foundation, see "PHILOSOPHY" (PHILOSOPHY.md).
 
-For the development direction, see [ROADMAP](ROADMAP.md).
+For the project overview, see "README" (README.md).
 
-For installation and testing, see [QUICKSTART](QUICKSTART.md).
+For the development direction, see "ROADMAP" (ROADMAP.md).
+
+For installation and testing, see "QUICKSTART" (QUICKSTART.md).
 
 ---
 
-# 1. The System
+1. The Purpose
+
+Symbiont is a local-first personal AI system built around persistent identity, memory, continuity and controlled evolution.
+
+It is intended to become a permanent digital companion and partner to a person.
+
+Not a replacement for a human.
+
+Not an owner of a person's decisions.
+
+Not a disposable chatbot that starts from zero every time.
+
+A Symbiont should preserve its identity and accumulated context while its devices, models and surrounding technologies change.
+
+But the technology itself is not the final purpose.
+
+The purpose is people and life.
+
+The Core, network, Quest system, Economy and the wider ecosystem are instruments intended to help people preserve independence, cooperate, create value and improve the world around them.
+
+The human and life are the purpose. The technology is the instrument.
+
+---
+
+2. Architectural Principles
+
+The architecture follows several fundamental principles.
+
+- Continuity: identity and memory should not depend on one device or model.
+- Ownership: every person should remain in control of their own Symbiont.
+- Local-first: the system should be able to exist without permanent dependence on remote services.
+- Separation of responsibilities: Core, Bridge, Body and external systems have different roles.
+- Permission boundaries: a capability does not automatically grant permission to use it.
+- Controlled evolution: new capabilities should extend the system without destroying its foundation.
+- Transparency and accountability: shared infrastructure and economic mechanisms must remain understandable and accountable to participants.
+- Human purpose: technology and economic systems must serve people and life, not become goals in themselves.
+
+The philosophy defines the principles.
+
+The architecture gives them structure.
+
+The code is the current implementation.
+
+---
+
+3. The System
 
 Symbiont is built as a layered system.
 
-The layers have different responsibilities.
+The central architectural rule is:
 
-The central rule is:
-
-**The Core is not the Body.**
+The Core is not the Body.
 
 The Core represents the continuity of the Symbiont.
 
-The Body represents the capabilities available to it.
+The Body provides capabilities.
 
 The Bridge connects the two.
 
+The surrounding systems provide communication, security, coordination and other functions.
+
+A device can change.
+
+A model can change.
+
+A network can change.
+
+The Symbiont should remain.
+
 ---
 
-# 2. Core
+4. Core
 
-The Core contains the internal state of the Symbiont.
+The Core contains the internal state and continuity of the Symbiont.
 
-Its primary responsibilities are:
+Its responsibilities include:
 
 - Identity
 - Persistent memory
 - Cognition
 - Internal knowledge
 - Relationships between memories
-- Principles
-- Preferences
+- Principles and preferences
 - Open loops
 - Internal events
 - Decision context
 
-The Core should remain as independent as possible from specific hardware.
+The Core should remain as independent as possible from specific hardware, operating systems and model providers.
 
 A phone can disappear.
 
@@ -63,55 +117,51 @@ The Core should remain the same Symbiont.
 
 ---
 
-# 3. Identity
+5. Identity
 
 Identity answers a fundamental question:
 
-**Which Symbiont is this?**
+Which Symbiont is this?
 
 Identity is connected to:
 
+- Persistent identity information
 - Node identity
 - Recovery
 - Ownership
-- Primary / secondary state
-- Persistent local configuration
+- Local configuration
+- Continuity
 
 Identity is not the same thing as the language model.
 
 Changing the model does not automatically create a new Symbiont.
 
+Core Identity and NodeIdentity are separate mechanisms with different responsibilities. They must not be treated as one interchangeable identity system.
+
+The identity of a Symbiont must not depend on the continued availability of a particular AI provider.
+
 ---
 
-# 4. Memory
+6. Memory and Retrieval
 
 Memory is one of the central components of the Core.
 
 Symbiont uses persistent local storage so information can survive a process restart.
 
-Memory can contain different types of information, including:
+Memory can contain:
 
 - General memories
 - Principles
 - Preferences
 - Open loops
-- Ambient observations
+- Observations
 - Project information
-- External events
-
-Memory also tracks relevance and recall.
-
-The purpose is not simply to store more data.
-
-The purpose is to make previous experience available when it becomes useful.
-
----
-
-# 5. Memory Retrieval
+- Events
+- Decisions and experiences
 
 Memory retrieval connects stored information with current context.
 
-The system can use:
+It can use:
 
 - Text search
 - Relevance
@@ -121,56 +171,43 @@ The system can use:
 - Relationships
 - Identity-related information
 
-This creates a distinction between:
+The purpose is not simply to store more data.
 
-**Storage**
-
-and:
-
-**Useful recall**
+The purpose is to make previous experience available when it becomes useful.
 
 A large memory without retrieval is only a database.
 
 A useful Symbiont needs both.
 
+Memory V2 introduces additional experimental and evolving approaches to associative memory, experience relationships and consolidation. Its presence must not be confused with replacing the established source of truth for persistent memory.
+
 ---
 
-# 6. Cognition
+7. Cognition
 
-The Cognitive Engine operates above memory.
+The Cognitive Engine processes context and produces reasoning, interpretation and responses.
 
-Its role is to process context and produce useful internal reasoning or responses.
-
-The architecture allows the cognitive layer to use an external or local language model without making that model the permanent identity of the Symbiont.
+It can use local or external language models.
 
 Conceptually:
 
-**Memory → Context → Cognition → Action**
+Memory → Context → Cognition → Action
 
-The language model is therefore a tool available to cognition.
+The language model is a tool available to cognition.
 
 It is not the Core itself.
 
----
-# 7. Bridge
+A model may be replaced without replacing the identity and accumulated history of the Symbiont.
 
-The Bridge is the connection layer between the Core and external capabilities.
+Cognitive capabilities must also respect permissions and the boundaries of the system.
+
+---
+
+8. Bridge and Body
+
+The Bridge connects the Core to external capabilities.
 
 Its purpose is to prevent hardware-specific logic from becoming part of the Core.
-
-The Bridge can translate between:
-
-**Core requests**
-
-and:
-
-**Body capabilities**
-
-This makes it possible to replace or extend a Body without redesigning the Core.
-
----
-
-# 8. Body
 
 The Body represents the capabilities available to the Symbiont.
 
@@ -187,159 +224,83 @@ A Body may provide:
 - Vibration
 - Network access
 - Operating system APIs
-- Other hardware capabilities
+
+Android is the first practical Body implementation.
+
+Some capabilities depend on the device, installed components, operating system and permissions.
 
 The Body does not define the identity of the Symbiont.
 
 It provides the environment in which the Symbiont can operate.
 
----
-
-# 9. Android Body
-
-Android is currently the first practical Body implementation.
-
-The Android layer provides interfaces for capabilities such as:
-
-- Text-to-speech
-- Speech-to-text
-- Notifications
-- Vibration
-- Battery information
-- Network communication
-
-Some capabilities depend on the Android version, installed components and permissions.
-
-The Android Body is therefore an adapter to the device environment, not the Symbiont itself.
+The Bridge allows different Bodies to be introduced without rebuilding the Core.
 
 ---
 
-# 10. Permissions
+9. Permissions and Security
 
 Capabilities are not automatically trusted.
 
-Symbiont contains a permission layer that can control access to sensitive operations.
+Symbiont contains permission and security mechanisms that separate:
 
-Examples include:
-
-- Microphone
-- Camera
-- Screen access
-- Network transmission
-- External AI
-- File operations
-- Task execution
-- Ambient listening
-
-The purpose is to separate:
-
-**What Symbiont can do**
+What the Symbiont can do
 
 from:
 
-**What Symbiont is allowed to do.**
+What the Symbiont is allowed to do.
 
-Autonomy without permission boundaries would undermine the ownership model.
+Examples include access to:
 
----
+- Microphone
+- Camera
+- Screen
+- Network transmission
+- External AI
+- Files
+- Task execution
+- Other sensitive operations
 
-# 11. XLink
+Permissions are fundamental to ownership.
 
-XLink is a lightweight adapter between the Core and an external node layer.
+Autonomy without permission boundaries would undermine the owner's control.
 
-Its purpose is intentionally narrow.
+Security mechanisms protect communication and system boundaries, but their capabilities must be described precisely.
 
-It can:
+For example, authenticated communication does not automatically mean that message payloads are encrypted.
 
-- Connect a node
-- Disconnect a node
-- Attach a Core
-- Report connection state
-- Pass external events toward the Core
-
-XLink does not replace the Core.
-
-It does not become the identity system.
-
-It does not contain the intelligence of the Symbiont.
-
-It is a connection point.
-
-This allows additional external systems to be introduced without turning the Core into a collection of unrelated integrations.
+The presence of a security module does not automatically grant authority to perform an operation.
 
 ---
 
-# 12. Events
+10. Network and External Nodes
 
-Events provide a way for different parts of Symbiont to communicate changes and actions.
+The network allows Symbiont nodes to communicate.
 
-Examples include:
+The architecture includes communication mechanisms such as UDP and TCP, node identity and messaging.
 
-- Memory events
-- Ambient events
-- Economy events
-- Quest events
-- Network events
-- Body events
-- System events
+The network is separate from the Core's internal memory.
 
-Events can also become part of the persistent history of the Symbiont.
-
-This creates an important distinction:
-
-**State describes what exists now.**
-
-**Events describe what happened.**
-
-Both can be useful to cognition and recovery.
-
----
-
-# 13. Network Layer
-
-The network layer allows Symbiont nodes to communicate.
-
-The current foundation includes:
-
-- UDP communication
-- TCP communication
-- Node identity
-- Basic node messaging
-
-The network is intentionally separate from the Core's internal memory.
-
-A network message may become a memory or event, but network transport itself is not the Core.
-
-Future network development can therefore evolve independently.
-
----
-
-# 14. Node-to-Node Communication
-
-A Symbiont node can eventually communicate with another Symbiont node.
+A network message may become an event or memory, but network transport itself is not the Core.
 
 The conceptual flow is:
 
-**Node → Network → Node**
+Node → Network → Node
 
-The receiving node can then decide what to do with the information according to its own:
-
-- Identity
-- Permissions
-- Memory
-- Rules
-- Context
-
-This is important for a future decentralized Symbiont network.
+The receiving Symbiont decides what to do with incoming information according to its own identity, permissions, memory and context.
 
 Communication does not automatically mean authority.
 
 Receiving a message does not automatically mean executing it.
 
----
-# 15. Quest System
+XLink provides a connection and event-integration layer between the Core and external nodes. It should not be confused with a fully developed universal network.
 
-The Quest system represents tasks that can be created, assigned and completed.
+The long-term direction is an ecosystem of independent people and their Symbionts cooperating without surrendering their independence.
+
+---
+
+11. Quest System
+
+Quest is a system for coordinating meaningful actions.
 
 A Quest can contain:
 
@@ -350,195 +311,197 @@ A Quest can contain:
 - Creator
 - Assignee
 - Status
-- Creation time
-- Completion time
-- Requirements
+- Creation and completion timestamps
+- Additional requirement metadata
 
-The Quest system is responsible for the task itself.
+Quest is separate from identity, memory, cognition and Economy.
 
-It does not define the identity of the Symbiont.
+It describes an action, its participants and its lifecycle.
 
-It does not control the Core's memory.
+But the purpose of Quest is larger than task management.
 
-It does not replace the Economy.
+A Quest can support cooperation between people and their Symbionts.
+
+It may involve research, exploration, education, creativity, paid activity, assistance to others or projects that benefit society and the planet.
+
+In the long term, Quest should help coordinate meaningful collective efforts, including environmental restoration, scientific research, education and community support.
+
+Not everything in life should become a Quest.
+
+Personal life, family responsibilities and ordinary household activities do not need to become network tasks or economic transactions.
+
+Quest should help people cooperate.
+
+It should not turn private life into an economy.
+
+Current implementation and future direction
+
+The current Quest implementation provides a foundation for creating, assigning, processing and completing Quests, with integration into settlement and event recording.
+
+The existing execution flow does not provide universal physical-world task execution or universal proof of real-world completion.
+
+A completed Quest represents the result of the current runtime flow.
+
+It does not automatically prove every real-world outcome independently.
+
+Future work may introduce stronger evidence, verification, reputation, qualifications and dispute handling.
 
 ---
 
-# 16. Quest Lifecycle
+12. Economy
 
-A Quest can move through different states during its lifetime.
-
-Conceptually:
-
-**Created → Available → Accepted → Completed**
-
-A completed Quest can then trigger settlement through the Economy layer.
-
-The exact lifecycle can evolve as verification, proof and network functionality are added.
-
----
-
-# 17. Economy
-
-The Economy layer handles value associated with Symbiont tasks.
+The Economy layer handles value associated with supported Symbiont operations.
 
 Its current foundation includes:
 
 - Wallet
 - Balance
+- Transaction history
 - Rewards
 - Persistent economy state
 - Quest settlement
 - Escrow
-
-The Economy is intentionally separated from memory and cognition.
-
-The Core may remember that an economic event happened.
-
-The Economy is responsible for enforcing the financial state.
-
----
-
-# 18. Escrow
-
-Escrow prevents a reward from being immediately available while a Quest is still unresolved.
-
-The current lifecycle supports:
-
-**Available → Escrow → Released**
-
-or:
-
-**Available → Escrow → Refunded**
-
-A Quest can also become:
-
-**Escrow → Frozen**
-
-A frozen Quest can later be released or refunded according to the settlement logic.
-
----
-
-# 19. Unique Operations
-
-Financial operations must be uniquely identifiable.
-
-The Quest ID is therefore important to settlement.
-
-The system must prevent the same Quest from being released or refunded multiple times.
-
-This principle becomes increasingly important when settlement moves from one local process to a distributed network.
-
-A repeated network message must not automatically create a second payment.
-
----
-
-# 20. Economy and Quest Separation
+- Reserve, release and refund operations
 
 Quest and Economy have different responsibilities.
 
-**Quest**
-
-Defines:
+Quest defines:
 
 - What needs to be done
 - Who created it
 - Who performs it
-- Whether the task is completed
+- Its current status
 
-**Economy**
-
-Defines:
+Economy defines:
 
 - What value is reserved
-- Where the reward is held
+- Where a reward is held
 - Whether it is released
 - Whether it is refunded
 - Whether settlement is frozen
 
-This separation allows both systems to evolve independently.
+Escrow supports the lifecycle:
+
+Available → Escrow → Released
+
+or:
+
+Available → Escrow → Refunded
+
+A frozen state may also be used by settlement logic.
+
+Unique operation identifiers and Quest IDs help prevent duplicate financial operations.
+
+The current Economy is a foundation for local economic operations. It is not yet a completed global economy, shared treasury or distributed economic consensus system.
 
 ---
 
-# 21. Future Settlement
+13. The Economic Direction of the Ecosystem
 
-Future network settlement may introduce:
+The long-term economic direction is based on a different relationship between people, work and the value they create.
 
-- Proof of completion
-- Transaction verification
-- Signatures
-- Replay protection
-- Dispute handling
-- Witnesses
-- Quorum
-- Distributed accounting
-- Offline synchronization
+A person's life should not be reduced to working hours.
 
-The current local implementation is the foundation for those future mechanisms.
+Work should be one possible way to create value and receive a reward, not the definition of a person's existence.
 
----
+People create, research, teach, explore, build, help others and restore what has been damaged.
 
-# 22. External Nodes
+Not every valuable contribution can be measured in money.
 
-The architecture is prepared for different types of nodes.
+The Symbiont ecosystem should develop toward a model in which its economic resources support the ecosystem itself.
 
-A future transaction can contain:
+The intended direction is for revenue generated through Symbiont sales and economic activity through Quest to return to the ecosystem according to transparent rules.
 
-- `creator_node`
-- `worker_node`
-- `creator_type`
-- `worker_type`
+These resources should support:
 
-The current model can remain simple while preserving compatibility with future node types.
+- Infrastructure
+- Development
+- Participants
+- Meaningful contributions
+- Research
+- New initiatives
+- Projects that improve people's lives and the world
 
-The Core does not need to know the external business rules of every possible node.
+This is a long-term principle, not a description of a fully implemented financial mechanism.
 
-It only needs a stable interface for identity, events and interaction.
+It requires transparent accounting, clear rules, fair distribution, accountability and protection against the concentration of power.
 
----
-# 23. How the Layers Work Together
+The absence of external owners must never mean the absence of responsibility.
 
-The major components of Symbiont have different responsibilities.
+The ecosystem must serve its participants.
 
-The Core provides continuity.
-
-The Bridge provides connection.
-
-The Body provides capabilities.
-
-The surrounding systems provide interaction, tasks and communication.
-
-Conceptually:
-
-**Core → Bridge → Body → Device**
-
-While other systems operate alongside the Core:
-
-**Memory**
-provides persistent knowledge.
-
-**Cognition**
-processes memory and context.
-
-**Network**
-connects Symbiont nodes.
-
-**Quest**
-defines tasks.
-
-**Economy**
-handles value and settlement.
-
-**Permissions**
-define what the Symbiont is allowed to do.
+It must not become private property controlled by an external authority.
 
 ---
 
-# 24. Responsibility Boundaries
+14. The Purpose of the Ecosystem
 
-Keeping boundaries clear is one of the important architectural principles of Symbiont.
+The network, economy and Quest system are instruments.
 
-### Core
+They are not the final goal.
+
+The purpose is to make cooperation easier and give people more opportunities to create something meaningful.
+
+The long-term direction includes projects such as:
+
+- Restoring forests
+- Cleaning rivers and oceans
+- Developing environmental technologies
+- Conducting scientific research
+- Supporting education
+- Helping communities
+- Solving problems that affect people and the planet
+
+Not every action needs to be profitable.
+
+Not every contribution can be measured in money.
+
+The ecosystem should make meaningful cooperation easier to organize, coordinate and sustain.
+
+The planet is not a resource for the ecosystem to exploit.
+
+The ecosystem should be one of the tools people use to protect and improve the world they live in.
+
+---
+
+15. Events and Continuity
+
+Events provide a way for different parts of Symbiont to communicate changes and actions.
+
+Examples include:
+
+- Memory events
+- Economy events
+- Quest events
+- Network events
+- Body events
+- System events
+
+Events can become part of the persistent history of the Symbiont.
+
+This creates an important distinction:
+
+State describes what exists now.
+
+Events describe what happened.
+
+The current architecture also includes the optional SCA-1 Continuity Shadow.
+
+SCA-1 observes Core activity through EventJournal and maintains a separate continuity contour.
+
+It does not replace the Core or control Quest lifecycle.
+
+Its role is to observe and record continuity information.
+
+SCA-1 is an implementation of the continuity principle, not a replacement for the application Core or a claim of distributed consensus.
+
+---
+
+16. Responsibility Boundaries
+
+Keeping boundaries clear is one of the most important architectural principles of Symbiont.
+
+Core
 
 Responsible for:
 
@@ -547,14 +510,14 @@ Responsible for:
 - Cognition
 - Internal continuity
 
-### Bridge
+Bridge
 
 Responsible for:
 
 - Connecting the Core to external capabilities
 - Translating interfaces between layers
 
-### Body
+Body
 
 Responsible for:
 
@@ -563,16 +526,16 @@ Responsible for:
 - Device capabilities
 - Operating system interfaces
 
-### Quest
+Quest
 
 Responsible for:
 
-- Tasks
+- Actions and tasks
 - Assignment
-- Completion
-- Quest state
+- Completion state
+- Quest lifecycle
 
-### Economy
+Economy
 
 Responsible for:
 
@@ -581,7 +544,7 @@ Responsible for:
 - Escrow
 - Settlement
 
-### Network
+Network
 
 Responsible for:
 
@@ -589,196 +552,128 @@ Responsible for:
 - Node-to-node transport
 - Network events
 
-### Permission System
+Permission and Security Systems
 
 Responsible for:
 
 - Capability authorization
 - Access control
+- Communication security
 - Owner-controlled actions
 
 No single layer should silently become responsible for everything.
 
 ---
 
-# 25. The Language Model
+17. Current State and Future Direction
 
-A language model can be connected to Symbiont as a cognitive tool.
+Symbiont is an experimental system under active development.
 
-It can help with:
+Its current architecture includes a working foundation for:
 
-- Language generation
-- Reasoning
-- Interpretation
-- Planning
-- Context processing
+- Persistent memory
+- Identity and recovery
+- Cognitive processing
+- EventJournal
+- Quest operations
+- P2P communication
+- Optional SCP-1 integration
+- Permission and security mechanisms
+- Economy and Escrow
+- Android Body and Bridge
+- Local and external model integration
+- Optional SCA-1 Continuity Shadow
+- Additional experimental integrity and security modules
 
-But the model is not the Symbiont itself.
+The integrated Quest path includes:
 
-The model can be replaced.
+Quest → P2P → Execution → SecureSettlement → Economy/Escrow → EventJournal → SCA-1 observation
 
-The provider can change.
+This describes an existing integration path, not an automatic guarantee that every optional subsystem is enabled in every installation.
 
-The model can run locally or externally.
+Some capabilities require explicit configuration, permissions, trusted-node setup or additional services.
 
-The persistent identity and memory remain part of the Core.
+The larger ecosystem described in this Manifest is a development direction.
 
-This separation is fundamental.
+It must not be confused with functionality that already exists.
 
----
+Future directions include:
 
-# 26. Local-First Design
+- Stronger Quest verification
+- Evidence and proof of completion
+- Reputation and qualification mechanisms
+- More advanced node cooperation
+- Transparent shared economic mechanisms
+- Sustainable ecosystem funding
+- Distributed accountability
+- Expanded environmental and social initiatives
 
-Symbiont is designed with a local-first direction.
-
-Important information should not have to depend permanently on a remote service.
-
-The long-term goal is to allow the owner to maintain control over:
-
-- Identity
-- Memory
-- Local state
-- Devices
-- Permissions
-- Symbiont interactions
-
-External services may extend the system.
-
-They should not define the existence of the Symbiont.
-
----
-
-# 27. Continuity
-
-The current implementation includes the optional **SCA-1 Continuity Shadow**.
-
-SCA-1 does not replace the Core. It observes Core activity through EventJournal and maintains an independent continuity contour.
-
-Current flow:
-
-**Core → EventJournal → SCA-1 Shadow**
-
-The Shadow maintains continuity identity, continuity state, versions, event sequence, hashes, an append-only ledger, rollback information and validity information.
-
-Enable explicitly:
-
-```bash
-export SYMBIONT_SCA1_SHADOW=1
-```
-
-The current integration reports `mode = shadow`, `version = SCA-1-SHADOW/1`, valid continuity ledger and `core_mutation = false`.
-
-SCA-1 observes and records continuity; it does not replace the application Core.
+These capabilities must be developed step by step.
 
 ---
 
-# 28. Security and Integration Boundaries
+18. Controlled Evolution
 
-## SCP-1
+Symbiont should grow without losing the principles that created it.
 
-SCP-1 provides an authenticated protocol layer and Zero-Trust verification.
+A new capability should not automatically require rebuilding the Core.
 
-**NodeIdentity → SCP-1 → Zero-Trust verification → P2P envelope → Core P2P handling**
+A new device should extend the Body.
 
-SCP-1 does not replace the P2P transport layer.
+A new operating system should extend the Bridge.
 
-Discovery and trust are separate concepts.
+A new model should extend cognition.
 
-Optional P2P integration:
+A new network protocol should extend communication.
 
-```bash
-export SYMBIONT_SCP1_P2P=1
-```
+A new task type should extend Quest.
 
-Trusted nodes are configured separately.
+New economic mechanisms should support the ecosystem without taking control away from its participants.
 
-The current Stage 1B integration includes authenticated UDP Beacon discovery, mutual TCP handshake (`HELLO → CHALLENGE → FINISH → ESTABLISHED`), TSK owner-confirmed Core-to-Node binding, fingerprint checks, sender and session binding, and persistent replay protection. Discovery does not grant trust. Environment-configured trusted nodes remain a separate trust source. The integration does not provide payload encryption or forward secrecy.
+The goal is not constant architectural replacement.
 
-## SMSA Security
-
-SMSA provides an additional security and authorization boundary for supported capabilities and settlement operations.
-
-The Core `PermissionGate` remains the application-facing permission interface.
-
-Enable with:
-
-```bash
-export SYMBIONT_SMSA=1
-```
-
-Security integration remains additive and does not require moving all security logic into the Core.
-
-## Permission Boundary
-
-The Core permission system controls capabilities including screen access, microphone, camera, network sending, file writing, external AI, task execution and ambient listening.
-
-Permissions remain explicit and are not automatically granted by network discovery or module presence.
+The goal is controlled evolution.
 
 ---
 
-# 29. Current State
+19. The Core Principle
 
-The canonical Symbiont line currently contains a working integrated foundation:
-
-- persistent memory and Memory V2;
-- persistent identity and recovery;
-- Cognitive Engine;
-- EventJournal;
-- Quest system;
-- P2P network;
-- optional SCP-1 authenticated P2P integration;
-- Zero-Trust verification;
-- SMSA security integration;
-- PermissionGate;
-- Economy and Escrow;
-- Android Body / Bridge;
-- local LLM integration;
-- background and proactive processing;
-- optional SCA-1 Continuity Shadow;
-- XLink adapter;
-- SSS immune-memory module (`core/sss/immune_memory.py`);
-- SIS integrity module (`core/sss/sis_integrity.py`);
-- SIS anchor ledger (`core/sss/sis_anchor_ledger.py`);
-- automated integration and regression tests, including SSS/SIS and identity-binding coverage.
-
-The verified integration path is:
-
-**Quest → P2P → Execution → SecureSettlement → Economy/Escrow → EventJournal → SCA-1**
-
-The system remains experimental and actively evolving.
-
-Current development focuses on integration testing, regression testing, bug fixing, component boundaries, interaction verification and Core stability.
-
-New architectural layers should not be introduced unless the existing system requires them.
-
-The canonical local directory is:
-
-```text
-~/Symbiont-Continuum
-```
-
----
-
-# 30. The Core Principle
-
-The Core is the continuity of the Symbiont.
+The Core preserves the continuity of the Symbiont.
 
 The Body provides capabilities.
 
 The Bridge connects the Core with those capabilities.
 
-External services and models may extend the system, but they should not define the identity of the Symbiont.
+Memory preserves experience.
 
-The architecture should evolve by extending existing boundaries rather than constantly rebuilding the Core.
+Cognition processes context.
 
-**The device can change.**
+The network connects independent Symbionts.
 
-**The model can change.**
+Quest coordinates meaningful actions.
 
-**The network can change.**
+Economy supports value exchange and settlement.
 
-**The Symbiont should remain.**
+Permissions protect the owner's control.
+
+The ecosystem enables cooperation.
+
+But none of these instruments is the final purpose.
+
+People and life come first.
+
+Technology exists to serve them.
+
+The device can change.
+
+The model can change.
+
+The network can change.
+
+The economy can evolve.
+
+The Symbiont should remain.
 
 ---
 
-# End of Manifest
+End of Manifest
