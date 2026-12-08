@@ -429,6 +429,56 @@ class TrustedSecurityKernel:
         self._loaded = True
 
     @staticmethod
+    def _node_identity_material(source: Any) -> Tuple[str, bytes, str]:
+        """Validate NodeIdentity metadata and prove key possession without exporting its private key.
+
+        Core passes its live NodeIdentity object. A path remains supported for
+        legacy, explicitly unencrypted identity files.
+        """
+        challenge = b"TSK-NODE-IDENTITY-PROOF-v1:" + secrets.token_bytes(32)
+        if callable(getattr(source, "identity", None)) and callable(
+            getattr(source, "sign", None)
+        ) and callable(getattr(source, "verify", None)):
+            identity = source.identity()
+            if not isinstance(identity, dict):
+                raise TSKIntegrityError("NodeIdentity returned invalid identity metadata")
+            try:
+                public_pem = base64.b64decode(identity["public_key"], validate=True)
+                node_id = str(identity["node_id"])
+                signature = source.sign(challenge)
+            except Exception as exc:
+                raise TSKIntegrityError("Cannot obtain NodeIdentity proof-of-possession") from exc
+            if (
+                identity.get("algorithm") != "Ed25519"
+                or _Ed25519.node_id_from_public(public_pem) != node_id
+                or not source.verify(challenge, signature)
+                or not _Ed25519.verify(public_pem, challenge, signature)
+            ):
+                raise TSKIntegrityError("NodeIdentity proof-of-possession failed")
+            return node_id, public_pem, "NodeIdentity"
+
+        path = Path(source)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            private_b64 = data.get("private_key")
+            public_b64 = data.get("public_key")
+            if not private_b64 or not public_b64:
+                raise TSKError(
+                    "Encrypted NodeIdentity must be supplied as a live NodeIdentity object"
+                )
+            private_pem = base64.b64decode(private_b64, validate=True)
+            public_pem = base64.b64decode(public_b64, validate=True)
+            node_id = _Ed25519.node_id_from_public(public_pem)
+            if data.get("node_id") != node_id:
+                raise TSKIntegrityError("NodeIdentity ID does not match public key")
+            TrustedSecurityKernel._validate_key_material(private_pem, public_pem, node_id)
+        except TSKError:
+            raise
+        except Exception as exc:
+            raise TSKIntegrityError("Cannot validate NodeIdentity file") from exc
+        return node_id, public_pem, path.name
+
+    @staticmethod
     def _validate_key_material(private_pem: bytes, public_pem: bytes, node_id: Optional[str]) -> None:
         """Reject mismatched keys and IDs before changing any live TSK state."""
         if not private_pem or not public_pem:
@@ -597,7 +647,7 @@ class TrustedSecurityKernel:
         *,
         core_id: str,
         core_public_key_fingerprint: str,
-        node_identity_path: str | Path,
+        node_identity_path: Any,
         owner_confirmation: str,
     ) -> bool:
         """Record an explicitly owner-confirmed Core ID <-> NodeIdentity binding.
@@ -614,32 +664,15 @@ class TrustedSecurityKernel:
         ):
             raise TSKError("Invalid Core identity or public-key fingerprint")
 
-        path = Path(node_identity_path)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            private_pem = base64.b64decode(data["private_key"], validate=True)
-            public_pem = base64.b64decode(data["public_key"], validate=True)
-            node_id = _Ed25519.node_id_from_public(public_pem)
-            if data.get("node_id") != node_id:
-                raise TSKIntegrityError("NodeIdentity ID does not match public key")
-            self._validate_key_material(private_pem, public_pem, node_id)
-        except TSKError:
-            raise
-        except Exception as exc:
-            raise TSKIntegrityError("Cannot validate NodeIdentity for binding") from exc
+        node_id, public_pem, source_name = self._node_identity_material(
+            node_identity_path
+        )
+        node_fp = hashlib.sha256(public_pem).hexdigest()
 
         expected = f"BIND {core_id} TO NODE {node_id}"
         if not secrets.compare_digest(str(owner_confirmation), expected):
             raise TSKError(f"Owner confirmation must exactly match: {expected}")
 
-        # Explicitly exercise the NodeIdentity private key before accepting the
-        # local binding; this is a key-possession check, not owner approval.
-        challenge = b"TSK-CORE-NODE-BINDING-v1:" + secrets.token_bytes(32)
-        proof = _Ed25519.sign(private_pem, challenge)
-        if not _Ed25519.verify(public_pem, challenge, proof):
-            raise TSKIntegrityError("NodeIdentity proof-of-possession failed")
-
-        node_fp = hashlib.sha256(public_pem).hexdigest()
         record = {
             "identity_type": "CoreNodeBinding",
             "identity_id": f"{core_id}|{node_id}",
@@ -650,7 +683,7 @@ class TrustedSecurityKernel:
             "public_key_fingerprint": node_fp,
             "status": "owner_confirmed",
             "root_node_id_at_observation": self._node_id or "",
-            "source": path.name,
+            "source": source_name,
             "confirmed_at": _now_iso(),
             "owner_confirmation_hash": _sha256(expected.encode("utf-8")),
             "reason": "explicit_local_owner_confirmation_and_key_possession",
@@ -1107,7 +1140,7 @@ class TrustedSecurityKernel:
     # Import existing NodeIdentity (migration helper)
     # ----------------------------------------------------------
 
-    def adopt_node_identity(self, node_identity_path: str | Path) -> bool:
+    def adopt_node_identity(self, node_identity_path: Any) -> bool:
         """
         Safely reconcile an existing NodeIdentity without replacing a different TSK root.
 
@@ -1115,28 +1148,9 @@ class TrustedSecurityKernel:
         unverified identity observation; mere co-location in a file is not proof that
         two keys belong to the same owner. Returns True when the observation is recorded.
         """
-        path = Path(node_identity_path)
-        if not path.exists():
-            raise TSKError(f"NodeIdentity file not found: {path}")
-
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            private_b64 = data.get("private_key")
-            public_b64 = data.get("public_key")
-            if not private_b64 or not public_b64:
-                raise TSKError("NodeIdentity missing keys")
-            private_pem = base64.b64decode(private_b64, validate=True)
-            public_pem = base64.b64decode(public_b64, validate=True)
-            derived_id = _Ed25519.node_id_from_public(public_pem)
-            supplied_id = data.get("node_id")
-            if supplied_id and supplied_id != derived_id:
-                raise TSKIntegrityError("NodeIdentity node_id does not match public key")
-            self._validate_key_material(private_pem, public_pem, derived_id)
-        except TSKError:
-            raise
-        except Exception as exc:
-            raise TSKIntegrityError(f"Invalid NodeIdentity file: {exc}") from exc
-
+        node_id, public_pem, source_name = self._node_identity_material(
+            node_identity_path
+        )
         fingerprint = hashlib.sha256(public_pem).hexdigest()
         with self._lock:
             root_id = self._node_id or ""
@@ -1145,11 +1159,11 @@ class TrustedSecurityKernel:
             status = "verified" if same_key else "unverified"
             record = {
                 "identity_type": "NodeIdentity",
-                "identity_id": derived_id,
+                "identity_id": node_id,
                 "public_key_fingerprint": fingerprint,
                 "status": status,
                 "root_node_id_at_observation": root_id,
-                "source": path.name,
+                "source": source_name,
                 "observed_at": _now_iso(),
                 "reason": (
                     "same_public_key_as_tsk_root" if same_key
@@ -1160,7 +1174,7 @@ class TrustedSecurityKernel:
             if added:
                 self._experience.add_event(
                     "tsk.identity_binding_recorded",
-                    {"identity_id": derived_id, "status": status, "source": path.name},
+                    {"identity_id": node_id, "status": status, "source": source_name},
                 )
                 self._save_state()
             self._loaded = True

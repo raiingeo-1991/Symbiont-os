@@ -4532,9 +4532,9 @@ class Symbiont:
                         ),
                     )
                     if self.scp_identity is not None:
-                        self.tsk.adopt_node_identity(
-                            self.root / "node_identity.json"
-                        )
+                        # Pass the live identity interface: encrypted-at-rest
+                        # NodeIdentity intentionally never exports its private key.
+                        self.tsk.adopt_node_identity(self.scp_identity)
             except Exception as exc:
                 self.tsk = None
                 self.tsk_initialization_error = type(exc).__name__
