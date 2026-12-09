@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from core.memory_record import MemoryRecord  # noqa: E402,F401
+from core.wallet import Wallet  # noqa: E402,F401
 
 try:
     from local_reasoning_adapter import infer_rule_state, rule_subject, state_subject
@@ -3635,11 +3636,6 @@ class QuestBoard:
 
 class EconomyStateError(RuntimeError):
     """Persisted economy state is unreadable or invalid."""
-
-
-@dataclass
-class Wallet:
-    balance: float = 0.0; lifetime_received: float = 0.0; lifetime_spent: float = 0.0
 
 
 class Economy:
