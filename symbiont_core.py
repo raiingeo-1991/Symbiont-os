@@ -2348,6 +2348,15 @@ class Symbiont:
                 if callable(remove_listener):
                     for listener in subscriptions:
                         remove_listener(listener)
+                # Memory V2 shadow-index observers on MemoryVault are Core-owned too.
+                record_listener = getattr(self, "_memory_v2_record_listener", None)
+                if record_listener is not None:
+                    self.memory.remove_record_listener(record_listener)
+                    self._memory_v2_record_listener = None
+                link_listener = getattr(self, "_memory_v2_link_listener", None)
+                if link_listener is not None:
+                    self.memory.remove_link_listener(link_listener)
+                    self._memory_v2_link_listener = None
                 self._shutdown_listeners_removed = True
                 self._journal_subscriptions = []
 
