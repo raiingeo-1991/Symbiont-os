@@ -1229,6 +1229,43 @@ class Symbiont:
             )
         self.memory_integrity_status = self._memory_integrity_status()
 
+        # Owner's hybrid rule: records written through the Symbiont's own
+        # paths are accepted automatically; records from outside (import,
+        # sync, microphone) wait for the owner's confirmation.
+        self._integrity_untrusted = threading.local()
+        self._memory_integrity_record_listener = None
+        if self.memory_integrity is not None:
+            integrity = self.memory_integrity
+
+            def _register_with_integrity(record):
+                external = getattr(self._integrity_untrusted, "active", False)
+                trusted = (not external) and record.source in integrity.TRUSTED_SOURCES
+                try:
+                    decision = integrity.record_new(record, trusted=trusted)
+                except Exception as exc:
+                    try:
+                        self.journal.append(
+                            "security.memory_integrity.ledger_failed",
+                            {
+                                "memory_id": record.memory_id,
+                                "error_type": type(exc).__name__,
+                            },
+                        )
+                    except Exception:
+                        pass
+                    raise
+                if decision == "pending":
+                    try:
+                        self.journal.append(
+                            "memory.integrity.pending",
+                            {"memory_id": record.memory_id, "source": record.source},
+                        )
+                    except Exception:
+                        pass
+
+            self._memory_integrity_record_listener = _register_with_integrity
+            self.memory.add_record_listener(_register_with_integrity)
+
         # Memory V2: shadow-контур ассоциаций/рефлексии.
         # MemoryVault остаётся источником истины.
         self.memory_v2 = None
@@ -1573,7 +1610,7 @@ class Symbiont:
             export_memories=lambda: [
                 memory.export() for memory in sync_memory.all_memories(limit=None)
             ],
-            import_memory=sync_memory.import_record,
+            import_memory=self._import_external_memory,
             append_event=sync_journal.append,
         )
         self.sync_engine = MemorySyncEngine(sync_context)
@@ -1810,6 +1847,47 @@ class Symbiont:
                 "error_type": type(exc).__name__,
                 "error": str(exc),
             }
+
+    def _import_external_memory(self, record):
+        """A record from another device waits for the owner's confirmation."""
+        self._integrity_untrusted.active = True
+        try:
+            return self.memory.import_record(record)
+        finally:
+            self._integrity_untrusted.active = False
+
+    def memory_integrity_pending(self):
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        return integrity.pending()
+
+    def confirm_memory(self, memory_id):
+        """Owner: «да, это моя память»."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        status = integrity.confirm_pending(memory_id)
+        self.memory_integrity_status = status
+        self.journal.append("security.memory_integrity.owner_confirmed", {
+            "memory_id": str(memory_id),
+            "actor": "owner_shell",
+        })
+        return status
+
+    def upgrade_memory_integrity_baseline(self):
+        """Owner-triggered move from a legacy baseline; the old file is archived."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        result = integrity.upgrade_baseline()
+        self.memory_integrity_status = integrity.baseline_status()
+        self.journal.append("security.memory_integrity.baseline_upgraded", {
+            "memory_count": result.get("memory_count", 0),
+            "version": result.get("version"),
+            "actor": "owner_shell",
+        })
+        return self.memory_integrity_status
 
     def create_memory_integrity_baseline(self):
         """Owner-triggered, write-once enrollment of current MemoryVault state."""
@@ -2389,6 +2467,10 @@ class Symbiont:
                 if link_listener is not None:
                     self.memory.remove_link_listener(link_listener)
                     self._memory_v2_link_listener = None
+                integrity_listener = getattr(self, "_memory_integrity_record_listener", None)
+                if integrity_listener is not None:
+                    self.memory.remove_record_listener(integrity_listener)
+                    self._memory_integrity_record_listener = None
                 self._shutdown_listeners_removed = True
                 self._journal_subscriptions = []
 
@@ -2622,7 +2704,35 @@ class Shell:
             except Exception as exc:
                 print(f"Memory Integrity baseline error: {type(exc).__name__}: {exc}")
             return True
-        print("Usage: memory-integrity status | memory-integrity baseline confirm")
+        if action == "pending":
+            try:
+                items = self.sym.memory_integrity_pending()
+            except Exception as exc:
+                print(f"Memory Integrity error: {type(exc).__name__}: {exc}")
+                return True
+            if not items:
+                print("Нет записей, ждущих подтверждения.")
+            for item in items:
+                print(f"  {item['memory_id']}  [{item['source']}]  {str(item['text'])[:80]}")
+            return True
+        if action.startswith("confirm "):
+            memory_id = arg.strip().split(maxsplit=1)[1].strip()
+            try:
+                result = self.sym.confirm_memory(memory_id)
+                print(f"Подтверждено: {memory_id}. Статус: {result.get('status')}")
+            except Exception as exc:
+                print(f"Memory Integrity confirm error: {type(exc).__name__}: {exc}")
+            return True
+        if action == "upgrade confirm":
+            try:
+                result = self.sym.upgrade_memory_integrity_baseline()
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            except Exception as exc:
+                print(f"Memory Integrity upgrade error: {type(exc).__name__}: {exc}")
+            return True
+        print("Usage: memory-integrity status | memory-integrity baseline confirm"
+              " | memory-integrity pending | memory-integrity confirm <memory_id>"
+              " | memory-integrity upgrade confirm")
         return True
 
     def _cmd_immunity(self, arg):
