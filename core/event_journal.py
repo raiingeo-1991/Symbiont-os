@@ -91,9 +91,14 @@ class EventJournal:
 
     def _last_hash(self):
         try:
-            events = self._read_verified_events()
-            self._event_count = len(events)
-            self._verified_stat = self._stat_signature()
+            # Read and stat under the shared process lock. Without it another
+            # process can append between the read and the stat, so this
+            # journal would remember the newer file state with an older last
+            # hash, skip its re-read on append and fork the chain.
+            with self._process_lock(exclusive=False):
+                events = self._read_verified_events()
+                self._event_count = len(events)
+                self._verified_stat = self._stat_signature()
         except (OSError, ValueError) as exc:
             self._integrity_error = f"{type(exc).__name__}: {exc}"
             return self.GENESIS_HASH
