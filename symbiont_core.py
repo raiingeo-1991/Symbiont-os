@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from core.memory_record import MemoryRecord  # noqa: E402,F401
+
 try:
     from local_reasoning_adapter import infer_rule_state, rule_subject, state_subject
 except Exception:
@@ -229,17 +231,6 @@ class OllamaProvider(LLMProvider):
 # MEMORY
 # ============================================================
 
-@dataclass
-class MemoryRecord:
-    memory_id: str; text: str; kind: str; importance: int
-    created_at: str; updated_at: str; source: str = "internal"
-    project: Optional[str] = None
-    tags: List[str] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
-    recall_count: int = 0
-    last_recall: Optional[str] = None
-
-    def export(self): return asdict(self)
 
 
 class MemoryVault:
