@@ -395,6 +395,17 @@ class MemoryVault:
 
     def link(self, from_id, to_id, kind, strength):
         with self.lock:
+            # Memory integrity: a link may only join two existing canonical records.
+            missing = [
+                str(memory_id) for memory_id in (from_id, to_id)
+                if self.db.execute(
+                    "SELECT 1 FROM memories WHERE memory_id = ?", (str(memory_id),)
+                ).fetchone() is None
+            ]
+            if missing:
+                raise ValueError(
+                    "link rejected: unknown memory_id " + ", ".join(missing)
+                )
             self.db.execute("INSERT OR REPLACE INTO links (from_id, to_id, kind, strength, created_at) VALUES (?, ?, ?, ?, ?)",
                             (from_id, to_id, kind, float(strength), now_iso()))
             self.db.commit()
