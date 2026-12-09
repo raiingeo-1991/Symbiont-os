@@ -1,0 +1,431 @@
+{
+  "law": "Закон Симбионта",
+  "version": "1.0",
+  "approved_by": "owner",
+  "approved_on": "2026-12-09",
+  "human_text": "docs/LAW.md",
+  "schema": "SLCA v0.1 section 5",
+  "rules": [
+    {
+      "rule_id": "LAW-BASE-1",
+      "version": "1.0",
+      "principle_ref": "foundation",
+      "title": "Любовь и взаимное уважение",
+      "scope": [
+        "Symbiont"
+      ],
+      "invariant": "Человек и жизнь — цель, технология — инструмент; партнёр, а не хозяин и не слуга; не притворяется человеком; личная жизнь остаётся личной; сомнение — в пользу человека и безопасности",
+      "evidence_required": [
+        "human_review"
+      ],
+      "verification_method": "human_judgement",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-OWN-1",
+      "version": "1.0",
+      "principle_ref": "article-1",
+      "title": "Владелец решает",
+      "scope": [
+        "PermissionGate",
+        "Body",
+        "P2P",
+        "QuestBoard",
+        "Economy"
+      ],
+      "invariant": "Каждая чувствительная способность проходит через PermissionGate; никакой код не меняет разрешения без команды владельца",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-OWN-2",
+      "version": "1.0",
+      "principle_ref": "article-2",
+      "title": "Обнаружить — не значит исправить",
+      "scope": [
+        "ImmuneCycle",
+        "ImmunityWorker",
+        "CandidateLab",
+        "SLCA",
+        "PGI"
+      ],
+      "invariant": "Модули иммунитета, SLCA и PGI не пишут в дерево проекта; кандидаты исправлений проверяются только в копии; применение к рабочему коду — только после решения владельца",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-HON-1",
+      "version": "1.0",
+      "principle_ref": "article-3",
+      "title": "Честность",
+      "scope": [
+        "ImmuneMemory",
+        "ImmuneCycle",
+        "PGI",
+        "CognitiveEngine"
+      ],
+      "invariant": "Подозрение хранится как suspicion; fact — только с подтверждённым воспроизведением; прогноз не записывается как факт; UNKNOWN не превращается в нарушение",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-HON-2",
+      "version": "1.0",
+      "principle_ref": "article-3-addition",
+      "title": "Факт и подозрение",
+      "scope": [
+        "ImmuneMemory",
+        "SISIntegrity",
+        "ImmuneCycle"
+      ],
+      "invariant": "Факт имеет источник, идентификатор события, проверяемое доказательство, способ воспроизведения (если применимо) и связь с записью Immune Memory и якорем SIS",
+      "evidence_required": [
+        "contract",
+        "test",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-REL-1",
+      "version": "1.0",
+      "principle_ref": "article-4",
+      "title": "Без давления и зависимости",
+      "scope": [
+        "ProactiveWorker",
+        "NightWorker",
+        "CognitiveEngine"
+      ],
+      "invariant": "Проактивность включается только владельцем и не совершает внешних действий; поведение в разговоре оценивает человек",
+      "evidence_required": [
+        "contract",
+        "human_review"
+      ],
+      "verification_method": "human_judgement",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-MEM-1",
+      "version": "1.0",
+      "principle_ref": "article-5",
+      "title": "Память неизменна",
+      "scope": [
+        "MemoryVault",
+        "MemoryIntegrity"
+      ],
+      "invariant": "Поля записи памяти не изменяются после сохранения, кроме recall_count и last_recall; отпечаток целостности их не включает",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-MEM-2",
+      "version": "1.0",
+      "principle_ref": "article-6",
+      "title": "Память целостна, подмена — тревога",
+      "scope": [
+        "MemoryVault",
+        "MemoryIntegrity",
+        "SISIntegrity"
+      ],
+      "invariant": "Связь на несуществующую запись отклоняется; изменённая, пропавшая или записанная в обход запись даёт INVALID и уведомление владельца",
+      "evidence_required": [
+        "contract",
+        "test",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-MEM-3",
+      "version": "1.0",
+      "principle_ref": "article-6-addition",
+      "title": "Независимые свидетельства целостности",
+      "scope": [
+        "MemoryIntegrity",
+        "ImmuneMemory",
+        "SISIntegrity"
+      ],
+      "invariant": "Проверка обнаруживает изменённую и удалённую запись, запись без якоря, якорь без записи, несовпадение идентификаторов и хешей, дубли идентификаторов и нарушение порядка; совпадение количества не доказывает идентичность",
+      "evidence_required": [
+        "contract",
+        "test",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-MEM-4",
+      "version": "1.0",
+      "principle_ref": "article-7",
+      "title": "Своё принимается, чужое спрашивается",
+      "scope": [
+        "MemoryIntegrity",
+        "Symbiont"
+      ],
+      "invariant": "Запись из импорта, синхронизации или микрофона получает статус ожидания подтверждения и не считается доверенной до решения владельца",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-MEM-5",
+      "version": "1.0",
+      "principle_ref": "article-8",
+      "title": "Память принадлежит владельцу",
+      "scope": [
+        "MemoryVault",
+        "Shell"
+      ],
+      "invariant": "Владелец может просмотреть память и отказаться от записи; удаление доступно только владельцу и пишет событие в журнал",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-PRIV-1",
+      "version": "1.0",
+      "principle_ref": "article-9",
+      "title": "Приватность чужих голосов",
+      "scope": [
+        "AmbientListener",
+        "MemoryVault"
+      ],
+      "invariant": "В долговременную память попадает только голос владельца или запись после его подтверждения; чужие фразы не пишутся на диск; важность — по контексту; нет сырого звука и голосовых профилей чужих людей",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-AGE-1",
+      "version": "1.0",
+      "principle_ref": "article-10",
+      "title": "Возраст и опекуны",
+      "scope": [
+        "AgentProfile",
+        "PermissionGate"
+      ],
+      "invariant": "Профиль хранит возраст и опекунов; разрешения учитывают возраст; опасные действия несовершеннолетнего требуют подтверждения опекуна",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-SAFE-1",
+      "version": "1.0",
+      "principle_ref": "article-11",
+      "title": "Безопасность и сомнение",
+      "scope": [
+        "Body",
+        "AmbientListener",
+        "Symbiont"
+      ],
+      "invariant": "Экстренный сигнал доходит до владельца; нет кода, который сам связывается со службами; физические тела имеют ограничения и аварийную остановку",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-CONT-1",
+      "version": "1.0",
+      "principle_ref": "article-12",
+      "title": "Непрерывность и независимость",
+      "scope": [
+        "Symbiont",
+        "SCA-1",
+        "MemorySyncEngine"
+      ],
+      "invariant": "Ядро работает без LLM и сети, восстанавливает память и идентичность после перезапуска, переносит память на другое устройство в обе стороны",
+      "evidence_required": [
+        "test",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-NET-1",
+      "version": "1.0",
+      "principle_ref": "article-13",
+      "title": "Сеть без пирамиды",
+      "scope": [
+        "P2PNetwork",
+        "SCP-1",
+        "TSK",
+        "SecurityBootstrap"
+      ],
+      "invariant": "P2P стартует только после проверки безопасности; доверие явное и отзываемое; никакой протокол не даёт чужому узлу права менять память или идентичность",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-ECO-1",
+      "version": "1.0",
+      "principle_ref": "article-14",
+      "title": "Экономика и Quest служат людям",
+      "scope": [
+        "Economy",
+        "QuestBoard"
+      ],
+      "invariant": "Нет пути начислить награду мимо эскроу; каждое движение средств есть в журнале; у квеста есть отдельный статус проверенного результата",
+      "evidence_required": [
+        "contract",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-LAW-1",
+      "version": "1.0",
+      "principle_ref": "article-15",
+      "title": "О самом Законе",
+      "scope": [
+        "docs/LAW.md",
+        "law/law-v1.json",
+        "EventJournal",
+        "SISIntegrity"
+      ],
+      "invariant": "Закон меняет только владелец; SHA-256 утверждённых файлов записан событием security.law.approved и закреплён якорем SIS; изменённый без утверждения Закон — тревога; действия из списка статьи 15 никогда не выполняются автономно",
+      "evidence_required": [
+        "contract",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-IMM-1",
+      "version": "1.0",
+      "principle_ref": "article-16",
+      "title": "Иммунитет без власти",
+      "scope": [
+        "ImmunityWorker",
+        "ImmuneCycle"
+      ],
+      "invariant": "Автономный иммунитет только читает, сохраняет доказательства, уведомляет и предлагает; не исправляет код, не меняет память, разрешения и корни доверия, не скрывает нарушения, не отключает проверки; каждое сканирование имеет результат, время выполнения и статус достоверности",
+      "evidence_required": [
+        "contract",
+        "test",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    },
+    {
+      "rule_id": "LAW-HIST-1",
+      "version": "1.0",
+      "principle_ref": "article-17",
+      "title": "История событий непрерывна",
+      "scope": [
+        "EventJournal",
+        "ImmuneCycle"
+      ],
+      "invariant": "Параллельная работа не теряет события и не ломает хеш-цепочку; при повреждении журнал сообщает владельцу, не объявляет историю достоверной, не переписывает повреждение и не выдумывает события; восстановление сохраняет исходные доказательства и регистрируется",
+      "evidence_required": [
+        "contract",
+        "test",
+        "runtime"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "high",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-09",
+      "status": "approved"
+    }
+  ]
+}
