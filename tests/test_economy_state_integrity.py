@@ -2,6 +2,7 @@ import json
 
 import pytest
 import symbiont_core as core
+import core.economy as economy_module
 
 from symbiont_core import Economy, EconomyStateError, EventJournal
 
@@ -148,7 +149,7 @@ def test_economy_rolls_back_memory_when_atomic_state_save_fails(tmp_path, monkey
     def fail_atomic_write(*_args, **_kwargs):
         raise OSError("simulated disk full")
 
-    monkeypatch.setattr(core, "atomic_write", fail_atomic_write)
+    monkeypatch.setattr(economy_module, "atomic_write", fail_atomic_write)
 
     with pytest.raises(OSError, match="simulated disk full"):
         economy.credit(5, "failed persistence")
