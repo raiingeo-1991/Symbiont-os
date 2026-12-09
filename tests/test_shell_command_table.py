@@ -40,6 +40,14 @@ class FakeSym:
         self.spoken.append(text)
         return {"response": "ok", "source": "fake"}
 
+    def converse(self, text):
+        # Mirrors Symbiont.converse(): the dialogue turn lives in the Core.
+        mem_id = self.remember(text, kind="dialog", importance=5)
+        links = self.mind.build_links(mem_id, text)
+        result = self.speak(text)
+        result["links"] = links
+        return result
+
 
 def test_command_table_matches_previous_command_set():
     assert set(Shell.COMMANDS) == EXPECTED_COMMANDS

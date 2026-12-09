@@ -1701,6 +1701,38 @@ class Symbiont:
 
     def speak(self, text): return self.mind.think(text)
 
+    def converse(self, text):
+        """One dialogue turn owned by the Core, identical for every interface.
+
+        The owner's words and the Symbiont's own reply both become long-term
+        memory, so the Symbiont remembers what it said, not only what it heard.
+        """
+        mem_id = self.remember(text, kind="dialog", importance=5)
+        links = self.mind.build_links(mem_id, text)
+        result = self.speak(text)
+        reply_id = None
+        reply = str(result.get("response") or "").strip()
+        if reply:
+            try:
+                reply_id = self.memory.remember(
+                    reply, kind="dialog", importance=5, source="symbiont",
+                    metadata={"in_reply_to": mem_id,
+                              "request_id": result.get("request_id")},
+                )
+                self.memory.link(mem_id, reply_id, "reply", 1.0)
+            except Exception as exc:
+                try:
+                    self.journal.append("memory.reply_store_failed", {
+                        "in_reply_to": mem_id,
+                        "error_type": type(exc).__name__,
+                    })
+                except Exception:
+                    pass
+        result["memory_id"] = mem_id
+        result["reply_memory_id"] = reply_id
+        result["links"] = links
+        return result
+
     def remember(self, text, kind="general", importance=5, tags=None):
         return self.memory.remember(text=text, kind=kind, importance=importance,
                                     tags=tags, source="human")
@@ -2606,9 +2638,8 @@ class Shell:
 
     def _cmd_say(self, arg):
         if not arg: print("Usage: say <text>"); return True
-        mem_id = self.sym.remember(arg, kind="dialog", importance=5)
-        links = self.sym.mind.build_links(mem_id, arg)
-        result = self.sym.speak(arg)
+        result = self.sym.converse(arg)
+        links = result["links"]
         print(); print(result["response"])
         if links and links[0]["strength"] >= 0.5:
             top = links[0]
@@ -2923,9 +2954,8 @@ class Shell:
 
     def _converse(self, raw):
         # Если не команда — как разговор
-        mem_id = self.sym.remember(raw, kind="dialog", importance=5)
-        links = self.sym.mind.build_links(mem_id, raw)
-        result = self.sym.speak(raw)
+        result = self.sym.converse(raw)
+        links = result["links"]
         print(); print(result["response"])
         if links and links[0]["strength"] >= 0.5:
             print(f"\n  [связь: «{links[0]['with'].text[:50]}»]")
