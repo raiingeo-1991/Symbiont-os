@@ -85,14 +85,57 @@ class MemoryV2Runtime:
         result = self.adapter.refresh(
             limit=limit
         )
+        graph_nodes = self.build_experience_graph(limit=limit or 100)
 
-        self.last_refresh = result
+        self.last_refresh = {
+            **result,
+            "graph_nodes": graph_nodes,
+        }
 
         return {
             "enabled": True,
             "indexed": result["indexed"],
             "links": result["links"],
+            "graph_nodes": graph_nodes,
         }
+
+    def index_record(self, record):
+        """Incrementally mirror one committed Vault record into the shadow index."""
+        if not self.enabled:
+            return None
+        item_id = self.adapter.index_record(record)
+        self.graph.add_node(
+            content=getattr(record, "text", ""),
+            node_type=getattr(record, "kind", "memory") or "memory",
+            metadata=self.adapter._metadata(record),
+            node_id=item_id,
+        )
+        return item_id
+
+    def index_link(self, link):
+        """Incrementally mirror one committed Vault link into both shadow indexes."""
+        if not self.enabled:
+            return False
+        if not isinstance(link, dict):
+            raise TypeError("link must be a mapping")
+        source = str(link.get("from_id", ""))
+        target = str(link.get("to_id", ""))
+        relation = str(link.get("kind", "related"))
+        strength = float(link.get("strength", 1.0))
+        if not source or not target or not relation:
+            raise ValueError("incomplete MemoryVault link")
+        associative_ok = self.associative.set_relation(
+            source, target, relation, strength
+        )
+        graph_ok = self.graph.set_edge(
+            source, target, relation, strength,
+            metadata={"source": "memory_vault"},
+        )
+        if not associative_ok or not graph_ok:
+            raise RuntimeError(
+                "MemoryVault link endpoints are not present in both shadow indexes"
+            )
+        return True
 
     def spread(
         self,
@@ -225,11 +268,14 @@ class MemoryV2Runtime:
                 item_id,
                 limit=50,
             ):
-                self.graph.add_edge(
+                # Rebuild is reconciliation, not accumulation: replace a
+                # stale higher edge weight with the canonical Vault value.
+                self.graph.set_edge(
                     item_id,
                     target.item_id,
                     relation=relation.relation,
                     weight=relation.strength,
+                    metadata={"source": "memory_vault"},
                 )
 
         return count

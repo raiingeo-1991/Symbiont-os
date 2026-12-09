@@ -156,6 +156,31 @@ class AssociativeMemory:
 
             return True
 
+    def set_relation(
+        self,
+        source: str,
+        target: str,
+        relation: str = "related",
+        strength: float = 1.0,
+    ) -> bool:
+        """Mirror the exact canonical Vault relation value (including decreases)."""
+        with self._lock:
+            if source not in self._items or target not in self._items:
+                return False
+            strength = max(0.0, min(float(strength), 1.0))
+            key = (source, target, relation)
+            existing = self._relations.get(key)
+            if existing is None:
+                self._relations[key] = Association(
+                    source=source,
+                    target=target,
+                    relation=relation,
+                    strength=strength,
+                )
+            else:
+                existing.strength = strength
+            return True
+
     def related(
         self,
         item_id: str,

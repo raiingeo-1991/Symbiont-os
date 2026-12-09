@@ -249,7 +249,77 @@ class MemoryVault:
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self._outbox_needs_reconcile = True
+        self._record_listeners = []
+        self._link_listeners = []
+        self.last_record_listener_errors = []
+        self.last_link_listener_errors = []
         self._initialize()
+
+    def add_record_listener(self, callback):
+        """Subscribe to committed canonical records; observers cannot veto writes."""
+        if not callable(callback):
+            raise TypeError("record listener must be callable")
+        with self.lock:
+            if callback not in self._record_listeners:
+                self._record_listeners.append(callback)
+        return callback
+
+    def remove_record_listener(self, callback):
+        with self.lock:
+            try:
+                self._record_listeners.remove(callback)
+                return True
+            except ValueError:
+                return False
+
+    def _notify_record_listeners(self, memory_id):
+        record = self.get_by_id(memory_id)
+        if record is None:
+            return
+        with self.lock:
+            listeners = tuple(self._record_listeners)
+        errors = []
+        for callback in listeners:
+            try:
+                callback(record)
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+        self.last_record_listener_errors = errors
+
+    def add_link_listener(self, callback):
+        """Subscribe to committed Vault links; observers cannot veto writes."""
+        if not callable(callback):
+            raise TypeError("link listener must be callable")
+        with self.lock:
+            if callback not in self._link_listeners:
+                self._link_listeners.append(callback)
+        return callback
+
+    def remove_link_listener(self, callback):
+        with self.lock:
+            try:
+                self._link_listeners.remove(callback)
+                return True
+            except ValueError:
+                return False
+
+    def _notify_link_listeners(self, from_id, to_id, kind):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM links WHERE from_id = ? AND to_id = ? AND kind = ?",
+                (from_id, to_id, kind),
+            ).fetchone()
+            listeners = tuple(self._link_listeners)
+        if row is None:
+            return
+        link = dict(row)
+        errors = []
+        for callback in listeners:
+            try:
+                callback(link)
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+        self.last_link_listener_errors = errors
 
     def _initialize(self):
         with self.lock:
@@ -421,6 +491,7 @@ class MemoryVault:
                 self.db.rollback()
                 raise
         self._flush_journal_outbox()
+        self._notify_record_listeners(mem_id)
         return mem_id
 
     def import_record(self, record):
@@ -529,6 +600,7 @@ class MemoryVault:
                 raise
 
         self._flush_journal_outbox()
+        self._notify_record_listeners(memory_id)
         return {"status": "inserted", "memory_id": memory_id}
 
     def get_by_id(self, memory_id):
@@ -555,6 +627,7 @@ class MemoryVault:
             self.db.execute("INSERT OR REPLACE INTO links (from_id, to_id, kind, strength, created_at) VALUES (?, ?, ?, ?, ?)",
                             (from_id, to_id, kind, float(strength), now_iso()))
             self.db.commit()
+        self._notify_link_listeners(from_id, to_id, kind)
 
     def links_of(self, mem_id):
         with self.lock:
@@ -801,6 +874,10 @@ class MemoryVault:
 # COGNITIVE STATE
 # ============================================================
 
+class CognitiveStateError(ValueError):
+    """Persisted cognitive state is malformed or outside its contract."""
+
+
 class CognitiveState:
     DEFAULT = {"confidence": 0.5, "trust": 0.6, "caution": 0.4, "stress": 0.1,
                "interest": 0.5, "satisfaction": 0.5, "urgency": 0.0, "attachment": 0.5}
@@ -808,13 +885,40 @@ class CognitiveState:
     def __init__(self, path):
         self.path = path; self.lock = threading.RLock(); self.data = self._load()
 
+    @classmethod
+    def _validated_values(cls, values):
+        if not isinstance(values, dict):
+            raise CognitiveStateError("CognitiveState must be a JSON object")
+
+        # Preserve fields owned by newer versions without interpreting them.
+        # Only fields in DEFAULT are part of this version's cognitive contract.
+        result = dict(values)
+        for key, default in cls.DEFAULT.items():
+            if key not in result:
+                result[key] = default
+            value = result[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise CognitiveStateError(
+                    f"CognitiveState field {key!r} must be a finite number"
+                )
+            value = float(value)
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise CognitiveStateError(
+                    f"CognitiveState field {key!r} must be between 0 and 1"
+                )
+            result[key] = value
+        return result
+
     def _load(self):
-        if self.path.exists():
-            try:
-                d = json.loads(self.path.read_text(encoding="utf-8"))
-                base = dict(self.DEFAULT); base.update(d); return base
-            except Exception: pass
-        return dict(self.DEFAULT)
+        if not self.path.exists():
+            return dict(self.DEFAULT)
+        try:
+            values = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise CognitiveStateError(
+                f"Unable to read persisted CognitiveState: {type(exc).__name__}: {exc}"
+            ) from exc
+        return self._validated_values(values)
 
     def save(self):
         with self.lock: atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=2))
@@ -822,18 +926,21 @@ class CognitiveState:
     def update(self, **changes):
         with self.lock:
             for k, v in changes.items():
-                if k in self.data: self.data[k] = clamp(v)
+                if k in self.DEFAULT: self.data[k] = clamp(v)
             self.save(); return dict(self.data)
 
     def adapt_from_text(self, text):
-        words = set(text.lower().split()); s = self.data
-        if words & {"устал", "тяжело", "проблема", "стресс", "бесит"}:
-            s["stress"] = clamp(s["stress"] + 0.15); s["urgency"] = clamp(s["urgency"] + 0.1)
-        if words & {"отлично", "круто", "работает", "успех"}:
-            s["satisfaction"] = clamp(s["satisfaction"] + 0.15); s["confidence"] = clamp(s["confidence"] + 0.05)
-        if words & {"интересно", "узнать", "почему"}:
-            s["interest"] = clamp(s["interest"] + 0.1)
-        self.save(); return dict(s)
+        words = set(str(text).lower().split())
+        with self.lock:
+            s = self.data
+            if words & {"устал", "тяжело", "проблема", "стресс", "бесит"}:
+                s["stress"] = clamp(s["stress"] + 0.15); s["urgency"] = clamp(s["urgency"] + 0.1)
+            if words & {"отлично", "круто", "работает", "успех"}:
+                s["satisfaction"] = clamp(s["satisfaction"] + 0.15); s["confidence"] = clamp(s["confidence"] + 0.05)
+            if words & {"интересно", "узнать", "почему"}:
+                s["interest"] = clamp(s["interest"] + 0.1)
+            self.save()
+            return dict(s)
 
 
 # ============================================================
@@ -4385,7 +4492,7 @@ class Symbiont:
             if self.memory_v2.enabled:
                 try:
                     refresh_result = self.memory_v2.refresh()
-                    graph_nodes = self.memory_v2.build_experience_graph()
+                    graph_nodes = refresh_result.get("graph_nodes", 0)
                     self.journal.append(
                         "memory.v2.shadow_index_ready",
                         {
@@ -4406,6 +4513,61 @@ class Symbiont:
                             "mode": "core_continues_without_shadow_index",
                         },
                     )
+
+        self._memory_v2_record_listener = None
+        self._memory_v2_link_listener = None
+        if self.memory_v2 is not None and self.memory_v2.enabled:
+            def _index_committed_memory(record):
+                # MemoryVault has already committed the canonical record.
+                # V2 is a disposable shadow index and cannot veto that write.
+                try:
+                    self.memory_v2.index_record(record)
+                    self.memory_v2_error = None
+                except Exception as exc:
+                    self.memory_v2_error = (
+                        f"live_index: {type(exc).__name__}: {exc}"
+                    )
+                    try:
+                        self.journal.append(
+                            "memory.v2.live_index_failed",
+                            {
+                                "memory_id": record.memory_id,
+                                "error_type": type(exc).__name__,
+                                "mode": "canonical_vault_write_preserved",
+                            },
+                        )
+                    except Exception:
+                        pass
+                    raise
+
+            def _index_committed_link(link):
+                # Link is already committed in MemoryVault. V2 remains a shadow.
+                try:
+                    self.memory_v2.index_link(link)
+                    self.memory_v2_error = None
+                except Exception as exc:
+                    self.memory_v2_error = (
+                        f"live_link_index: {type(exc).__name__}: {exc}"
+                    )
+                    try:
+                        self.journal.append(
+                            "memory.v2.live_link_index_failed",
+                            {
+                                "from_id": link.get("from_id"),
+                                "to_id": link.get("to_id"),
+                                "kind": link.get("kind"),
+                                "error_type": type(exc).__name__,
+                                "mode": "canonical_vault_link_preserved",
+                            },
+                        )
+                    except Exception:
+                        pass
+                    raise
+
+            self._memory_v2_record_listener = _index_committed_memory
+            self._memory_v2_link_listener = _index_committed_link
+            self.memory.add_record_listener(self._memory_v2_record_listener)
+            self.memory.add_link_listener(self._memory_v2_link_listener)
 
         self.context = ContextBus()
         self.mind = CognitiveEngine(

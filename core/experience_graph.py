@@ -143,6 +143,37 @@ class ExperienceGraph:
 
             return True
 
+    def set_edge(
+        self,
+        source: str,
+        target: str,
+        relation: str = "related",
+        weight: float = 1.0,
+        metadata: dict[str, Any] | None = None,
+    ) -> bool:
+        """Mirror the exact canonical Vault edge value (including decreases)."""
+        with self._lock:
+            if source not in self._nodes or target not in self._nodes:
+                return False
+            if not relation or not relation.strip():
+                raise ValueError("relation must not be empty")
+            weight = max(0.0, min(float(weight), 1.0))
+            key = (source, target, relation.strip())
+            existing = self._edges.get(key)
+            if existing is None:
+                self._edges[key] = ExperienceEdge(
+                    source=source,
+                    target=target,
+                    relation=relation.strip(),
+                    weight=weight,
+                    metadata=dict(metadata or {}),
+                )
+            else:
+                existing.weight = weight
+                if metadata is not None:
+                    existing.metadata = dict(metadata)
+            return True
+
     def related(
         self,
         node_id: str,

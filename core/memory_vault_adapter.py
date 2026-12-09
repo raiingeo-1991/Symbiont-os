@@ -277,12 +277,26 @@ class MemoryVaultAdapter:
 
                 seen.add(key)
 
-                if self.associative.relate(
-                    source,
-                    target,
-                    relation,
-                    strength,
-                ):
+                # MemoryVault is canonical: reconciliation must overwrite
+                # stale shadow weights, including decreases. Fall back only
+                # for compatible associative implementations without the
+                # exact-set API.
+                set_relation = getattr(
+                    self.associative,
+                    "set_relation",
+                    None,
+                )
+                indexed = (
+                    set_relation(source, target, relation, strength)
+                    if callable(set_relation)
+                    else self.associative.relate(
+                        source,
+                        target,
+                        relation,
+                        strength,
+                    )
+                )
+                if indexed:
                     count += 1
 
                 if (
