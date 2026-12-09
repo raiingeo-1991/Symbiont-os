@@ -1,0 +1,641 @@
+"""MemoryVault: canonical long-term memory (extracted from symbiont_core.py without behaviour changes)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+
+from core.constants import DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST
+from core.memory_record import MemoryRecord
+from core.utils import human_ago, now_iso, seconds_ago
+
+
+class MemoryVault:
+    def __init__(self, path, journal):
+        self.path = path; self.journal = journal; self.lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self._outbox_needs_reconcile = True
+        self._record_listeners = []
+        self._link_listeners = []
+        self.last_record_listener_errors = []
+        self.last_link_listener_errors = []
+        self._initialize()
+
+    def add_record_listener(self, callback):
+        """Subscribe to committed canonical records; observers cannot veto writes."""
+        if not callable(callback):
+            raise TypeError("record listener must be callable")
+        with self.lock:
+            if callback not in self._record_listeners:
+                self._record_listeners.append(callback)
+        return callback
+
+    def remove_record_listener(self, callback):
+        with self.lock:
+            try:
+                self._record_listeners.remove(callback)
+                return True
+            except ValueError:
+                return False
+
+    def _notify_record_listeners(self, memory_id):
+        record = self.get_by_id(memory_id)
+        if record is None:
+            return
+        with self.lock:
+            listeners = tuple(self._record_listeners)
+        errors = []
+        for callback in listeners:
+            try:
+                callback(record)
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+        self.last_record_listener_errors = errors
+
+    def add_link_listener(self, callback):
+        """Subscribe to committed Vault links; observers cannot veto writes."""
+        if not callable(callback):
+            raise TypeError("link listener must be callable")
+        with self.lock:
+            if callback not in self._link_listeners:
+                self._link_listeners.append(callback)
+        return callback
+
+    def remove_link_listener(self, callback):
+        with self.lock:
+            try:
+                self._link_listeners.remove(callback)
+                return True
+            except ValueError:
+                return False
+
+    def _notify_link_listeners(self, from_id, to_id, kind):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM links WHERE from_id = ? AND to_id = ? AND kind = ?",
+                (from_id, to_id, kind),
+            ).fetchone()
+            listeners = tuple(self._link_listeners)
+        if row is None:
+            return
+        link = dict(row)
+        errors = []
+        for callback in listeners:
+            try:
+                callback(link)
+            except Exception as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+        self.last_link_listener_errors = errors
+
+    def _initialize(self):
+        with self.lock:
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS memories (
+                    memory_id TEXT PRIMARY KEY, text TEXT NOT NULL, kind TEXT NOT NULL,
+                    importance INTEGER NOT NULL, created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL, source TEXT NOT NULL, project TEXT,
+                    tags TEXT NOT NULL, metadata TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_m_kind ON memories(kind);
+                CREATE INDEX IF NOT EXISTS idx_m_imp ON memories(importance);
+                CREATE INDEX IF NOT EXISTS idx_m_created ON memories(created_at);
+                CREATE TABLE IF NOT EXISTS links (
+                    from_id TEXT NOT NULL, to_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    strength REAL NOT NULL, created_at TEXT NOT NULL,
+                    PRIMARY KEY (from_id, to_id, kind)
+                );
+                CREATE TABLE IF NOT EXISTS conversations (
+                    message_id TEXT PRIMARY KEY, role TEXT NOT NULL,
+                    text TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS night_reports (
+                    report_id TEXT PRIMARY KEY, report_date TEXT NOT NULL,
+                    text TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS ambient_log (
+                    ambient_id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS journal_outbox (
+                    outbox_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,
+                    payload TEXT NOT NULL, created_at TEXT NOT NULL,
+                    delivered INTEGER NOT NULL DEFAULT 0
+                );
+            """)
+            self.db.commit(); self._migrate()
+
+    def _fts5_available(self):
+        """Return True when the bundled SQLite supports FTS5."""
+        try:
+            self.db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.symbiont_fts5_probe USING fts5(x)")
+            self.db.execute("DROP TABLE IF EXISTS temp.symbiont_fts5_probe")
+            return True
+        except Exception:
+            return False
+
+    def _fts_rebuild(self):
+        """Rebuild the FTS index from the canonical memories table."""
+        if not self.fts_available:
+            return
+        self.db.execute("DELETE FROM memory_fts")
+        self.db.execute(
+            "INSERT INTO memory_fts(memory_id, text, kind, project, tags, metadata) "
+            "SELECT memory_id, text, kind, COALESCE(project, ''), tags, metadata FROM memories"
+        )
+
+    def _migrate(self):
+        with self.lock:
+            try: cols = {r["name"] for r in self.db.execute("PRAGMA table_info(memories)").fetchall()}
+            except Exception: cols = set()
+            if "recall_count" not in cols:
+                try: self.db.execute("ALTER TABLE memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
+                except Exception: pass
+            if "last_recall" not in cols:
+                try: self.db.execute("ALTER TABLE memories ADD COLUMN last_recall TEXT")
+                except Exception: pass
+
+            self.fts_available = self._fts5_available()
+            if self.fts_available:
+                try:
+                    self.db.execute(
+                        "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5("
+                        "memory_id UNINDEXED, text, kind, project, tags, metadata, "
+                        "tokenize='unicode61 remove_diacritics 2'"
+                        ")"
+                    )
+                    memory_count = int(self.db.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+                    fts_count = int(self.db.execute("SELECT COUNT(*) FROM memory_fts").fetchone()[0])
+                    if memory_count != fts_count:
+                        self._fts_rebuild()
+                except Exception:
+                    self.fts_available = False
+            self.db.commit()
+        self._flush_journal_outbox()
+
+    def _flush_journal_outbox(self, reconcile=False):
+        """Deliver committed memory events; scan history only during recovery."""
+        self.last_outbox_error = None
+        with self.lock:
+            pending = self.db.execute(
+                "SELECT outbox_id, event_type, payload FROM journal_outbox "
+                "WHERE delivered = 0 ORDER BY created_at, outbox_id"
+            ).fetchall()
+        if not pending:
+            self._outbox_needs_reconcile = False
+            return
+        try:
+            existing_memory_ids = set()
+            if reconcile or self._outbox_needs_reconcile:
+                valid, _ = self.journal.verify()
+                if not valid:
+                    raise ValueError("EventJournal integrity check failed")
+                existing_memory_ids = {
+                    str(event.get("payload", {}).get("memory_id"))
+                    for event in self.journal.all_events()
+                    if event.get("type") == "memory.created"
+                    and isinstance(event.get("payload"), dict)
+                }
+            with self.lock:
+                for row in pending:
+                    payload = json.loads(row["payload"])
+                    memory_id = str(payload.get("memory_id", ""))
+                    if memory_id not in existing_memory_ids:
+                        self.journal.append(row["event_type"], payload)
+                        existing_memory_ids.add(memory_id)
+                    self.db.execute(
+                        "UPDATE journal_outbox SET delivered = 1 WHERE outbox_id = ?",
+                        (row["outbox_id"],),
+                    )
+                self.db.commit()
+            self._outbox_needs_reconcile = False
+        except Exception as exc:
+            self._outbox_needs_reconcile = True
+            self.last_outbox_error = f"{type(exc).__name__}: {exc}"
+
+    def journal_outbox_status(self):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT COUNT(*) AS pending FROM journal_outbox WHERE delivered = 0"
+            ).fetchone()
+        return {"pending": int(row["pending"]), "last_error": self.last_outbox_error}
+
+    def _decay(self, row):
+        try: imp = float(row["importance"]); rc = float(row["recall_count"] or 0) * RECALL_BOOST
+        except Exception: imp = float(row["importance"]); rc = 0.0
+        age = seconds_ago(row["created_at"]) / 86400.0
+        return max(0.0, imp + rc - age * DECAY_PER_DAY)
+
+    def remember(self, text, kind="general", importance=5, project=None,
+                 tags=None, source="internal", metadata=None):
+        if not text or not text.strip(): raise ValueError("Пустая память")
+        importance = max(1, min(10, int(importance)))
+        mem_id = "mem-" + uuid.uuid4().hex; ts = now_iso()
+        tags_json = json.dumps(list(tags or []), ensure_ascii=False)
+        metadata_json = json.dumps(dict(metadata or {}), ensure_ascii=False)
+        with self.lock:
+            try:
+                self.db.execute("BEGIN")
+                self.db.execute(
+                    "INSERT INTO memories (memory_id, text, kind, importance, created_at, updated_at, source, project, tags, metadata, recall_count) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    (mem_id, text.strip(), kind, importance, ts, ts, source, project, tags_json, metadata_json))
+                if self.fts_available:
+                    self.db.execute(
+                        "INSERT INTO memory_fts(memory_id, text, kind, project, tags, metadata) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (mem_id, text.strip(), kind, project or "", tags_json, metadata_json))
+                event_payload = {
+                    "memory_id": mem_id, "kind": kind, "importance": importance
+                }
+                self.db.execute(
+                    "INSERT INTO journal_outbox "
+                    "(outbox_id, event_type, payload, created_at, delivered) "
+                    "VALUES (?, ?, ?, ?, 0)",
+                    (mem_id, "memory.created", json.dumps(event_payload, ensure_ascii=False), ts),
+                )
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+        self._flush_journal_outbox()
+        self._notify_record_listeners(mem_id)
+        return mem_id
+
+    def import_record(self, record):
+        """Import one canonical memory while preserving its identity and fields.
+
+        Returns ``inserted``, ``already_exists`` or ``conflict``. Recall
+        counters are local usage statistics and are not part of conflict
+        identity; all other persisted memory fields must match on a retry.
+        """
+        if isinstance(record, MemoryRecord):
+            data = record.export()
+        elif isinstance(record, dict):
+            data = dict(record)
+        else:
+            raise TypeError("record must be MemoryRecord or dict")
+
+        required = ("memory_id", "text", "kind", "importance", "created_at", "updated_at", "source")
+        missing = [key for key in required if key not in data]
+        if missing:
+            raise ValueError("Missing memory fields: " + ", ".join(missing))
+
+        memory_id = data["memory_id"]
+        text_value = data["text"]
+        kind = data["kind"]
+        source = data["source"]
+        importance = data["importance"]
+        created_at = data["created_at"]
+        updated_at = data["updated_at"]
+        project = data.get("project")
+        tags = data.get("tags", [])
+        metadata = data.get("metadata", {})
+        recall_count = data.get("recall_count", 0)
+        last_recall = data.get("last_recall")
+
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise ValueError("Invalid memory_id")
+        if not isinstance(text_value, str) or not text_value.strip():
+            raise ValueError("Invalid memory text")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError("Invalid memory kind")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("Invalid memory source")
+        if isinstance(importance, bool) or not isinstance(importance, int) or not 1 <= importance <= 10:
+            raise ValueError("Invalid memory importance")
+        if not isinstance(created_at, str) or not created_at.strip():
+            raise ValueError("Invalid created_at")
+        if not isinstance(updated_at, str) or not updated_at.strip():
+            raise ValueError("Invalid updated_at")
+        if project is not None and not isinstance(project, str):
+            raise ValueError("Invalid memory project")
+        if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+            raise ValueError("Invalid memory tags")
+        if not isinstance(metadata, dict):
+            raise ValueError("Invalid memory metadata")
+        if isinstance(recall_count, bool) or not isinstance(recall_count, int) or recall_count < 0:
+            raise ValueError("Invalid recall_count")
+        if last_recall is not None and not isinstance(last_recall, str):
+            raise ValueError("Invalid last_recall")
+
+        tags_json = json.dumps(tags, ensure_ascii=False, sort_keys=True)
+        metadata_json = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+        values = (
+            memory_id, text_value, kind, importance, created_at,
+            updated_at, source, project, tags_json, metadata_json,
+        )
+
+        with self.lock:
+            try:
+                self.db.execute("BEGIN")
+                existing = self.db.execute(
+                    "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
+                ).fetchone()
+                if existing is not None:
+                    existing_values = (
+                        existing["memory_id"], existing["text"], existing["kind"],
+                        int(existing["importance"]), existing["created_at"],
+                        existing["updated_at"], existing["source"], existing["project"],
+                        json.dumps(json.loads(existing["tags"]), ensure_ascii=False, sort_keys=True),
+                        json.dumps(json.loads(existing["metadata"]), ensure_ascii=False, sort_keys=True),
+                    )
+                    self.db.commit()
+                    return {"status": "already_exists" if existing_values == values else "conflict",
+                            "memory_id": memory_id}
+
+                self.db.execute(
+                    "INSERT INTO memories (memory_id, text, kind, importance, created_at, updated_at, source, project, tags, metadata, recall_count, last_recall) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    values + (recall_count, last_recall),
+                )
+                if self.fts_available:
+                    self.db.execute(
+                        "INSERT INTO memory_fts(memory_id, text, kind, project, tags, metadata) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (memory_id, text_value, kind, project or "", tags_json, metadata_json),
+                    )
+                event_payload = {"memory_id": memory_id, "kind": kind, "importance": importance}
+                self.db.execute(
+                    "INSERT INTO journal_outbox (outbox_id, event_type, payload, created_at, delivered) "
+                    "VALUES (?, ?, ?, ?, 0)",
+                    ("memory-import-" + uuid.uuid4().hex, "memory.created",
+                     json.dumps(event_payload, ensure_ascii=False), now_iso()),
+                )
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+        self._flush_journal_outbox()
+        self._notify_record_listeners(memory_id)
+        return {"status": "inserted", "memory_id": memory_id}
+
+    def get_by_id(self, memory_id):
+        """Return one canonical memory without changing recall statistics."""
+        if not memory_id:
+            return None
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM memories WHERE memory_id = ?",
+                (str(memory_id),),
+            ).fetchone()
+        return self._to_record(row) if row is not None else None
+
+    def mark_recall(self, memory_id):
+        with self.lock:
+            try:
+                self.db.execute("UPDATE memories SET recall_count = recall_count + 1, last_recall = ? WHERE memory_id = ?",
+                                (now_iso(), memory_id))
+                self.db.commit()
+            except Exception: pass
+
+    def link(self, from_id, to_id, kind, strength):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO links (from_id, to_id, kind, strength, created_at) VALUES (?, ?, ?, ?, ?)",
+                            (from_id, to_id, kind, float(strength), now_iso()))
+            self.db.commit()
+        self._notify_link_listeners(from_id, to_id, kind)
+
+    def links_of(self, mem_id):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM links WHERE from_id = ? OR to_id = ?", (mem_id, mem_id)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _fts_query(self, query):
+        # FTS5 MATCH is deliberately built from simple prefix tokens so normal
+        # conversational text does not accidentally become FTS syntax.
+        import re
+        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower(), flags=re.UNICODE)
+        return " OR ".join(f'"{t}"*' for t in tokens[:12])
+
+    def _ranking_boost(self, row, exact_query=""):
+        kind = str(row["kind"] or "").lower()
+        boost = 0.0
+        if kind == "principle": boost += 4.0
+        elif kind == "preference": boost += 2.5
+        elif kind == "open_loop": boost += 3.0
+        if exact_query and exact_query.lower() in str(row["text"]).lower():
+            boost += 5.0
+        # A recently recalled memory is more useful, but this stays below the
+        # semantic-kind boosts so identity/open-loop memories remain visible.
+        boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, 3.0)
+        return boost
+
+    def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT):
+        fts_query = self._fts_query(query)
+
+        with self.lock:
+            if self.fts_available and fts_query:
+                rows = self.db.execute(
+                    "SELECT m.*, bm25(memory_fts, 0.0, 6.0, 2.5, 1.5, 0.5) AS fts_score "
+                    "FROM memory_fts JOIN memories m ON m.memory_id = memory_fts.memory_id "
+                    "WHERE memory_fts MATCH ? ORDER BY fts_score LIMIT 500",
+                    (fts_query,),
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT * FROM memories "
+                    "ORDER BY importance DESC, updated_at DESC LIMIT 500"
+                ).fetchall()
+
+        scored = []
+
+        if self.fts_available and fts_query:
+            # FTS remains the primary lexical retrieval path.
+            candidate_rows = {row["memory_id"]: row for row in rows}
+
+            # Persistent fallback candidates are added even when FTS returned
+            # something. This prevents a weak lexical hit from hiding a highly
+            # important memory whose wording differs from the query.
+            with self.lock:
+                fallback_rows = self.db.execute(
+                    "SELECT * FROM memories "
+                    "ORDER BY importance DESC, updated_at DESC LIMIT 80"
+                ).fetchall()
+
+            for row in fallback_rows:
+                candidate_rows.setdefault(row["memory_id"], row)
+
+            for row in candidate_rows.values():
+                w = self._decay(row)
+                if w < min_weight:
+                    continue
+
+                raw_bm25 = float(row["fts_score"] or 0.0) if "fts_score" in row.keys() else 0.0
+
+                # Fallback memories have no FTS score. They still participate
+                # through decay, importance, memory kind and recall history.
+                fts_score = max(
+                    0.0,
+                    min(10.0, (-raw_bm25) * 1_000_000.0),
+                )
+
+                score = fts_score + w + self._ranking_boost(row, query)
+                scored.append((score, row))
+
+        else:
+            for row in rows:
+                w = self._decay(row)
+                if w < min_weight:
+                    continue
+
+                hay = (
+                    str(row["text"]) + " "
+                    + str(row["kind"]) + " "
+                    + str(row["project"] or "") + " "
+                    + str(row["tags"])
+                ).lower()
+
+                fts_score = sum(
+                    2.0
+                    for word in str(query).lower().split()
+                    if len(word) >= 2 and word in hay
+                )
+
+                if fts_score <= 0:
+                    continue
+
+                score = fts_score + w + self._ranking_boost(row, query)
+                scored.append((score, row))
+
+        scored.sort(
+            key=lambda x: (x[0], x[1]["updated_at"]),
+            reverse=True,
+        )
+
+        out = []
+        for _, row in scored[:limit]:
+            self.mark_recall(row["memory_id"])
+            out.append(self._to_record(row))
+
+        return out
+
+    def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
+        kind = str(kind).strip().lower()
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM memories WHERE lower(kind) = ? ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                (kind, max(1, int(limit)) * 4)).fetchall()
+        weighted = [(self._decay(r) + self._ranking_boost(r), r) for r in rows if self._decay(r) >= min_weight]
+        weighted.sort(key=lambda x: (x[0], x[1]["updated_at"]), reverse=True)
+        return [self._to_record(r) for _, r in weighted[:limit]]
+
+    def principles(self, limit=10):
+        return self.by_kind("principle", limit=limit)
+
+    def preferences(self, limit=10):
+        return self.by_kind("preference", limit=limit)
+
+    def open_loops(self, limit=10):
+        return self.by_kind("open_loop", limit=limit)
+
+    def important(self, limit=10, min_weight=DECAY_MIN_WEIGHT):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM memories ORDER BY importance DESC, updated_at DESC LIMIT 100").fetchall()
+        weighted = [(self._decay(r), r) for r in rows if self._decay(r) >= min_weight]
+        weighted.sort(key=lambda x: x[0], reverse=True)
+        return [self._to_record(r) for _, r in weighted[:limit]]
+
+    def memories_today(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM memories WHERE created_at LIKE ? ORDER BY created_at ASC", (today + "%",)).fetchall()
+        return [self._to_record(r) for r in rows]
+
+    def all_memories(self, limit=500):
+        with self.lock:
+            if limit is None:
+                rows = self.db.execute(
+                    "SELECT * FROM memories ORDER BY created_at DESC"
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [self._to_record(r) for r in rows]
+
+    def recall_identity(self) -> str:
+        priority = {"principle": 4, "preference": 3, "open_loop": 2}
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM memories "
+                "WHERE kind IN ('principle','preference','open_loop','dialog','general','experience','ambient') "
+                "ORDER BY importance DESC, updated_at DESC LIMIT 80").fetchall()
+        if not rows: return "Пока нечего вспомнить о тебе."
+        ranked = []
+        for r in rows:
+            weight = self._decay(r) + priority.get(str(r["kind"]).lower(), 0) * 2.0
+            ranked.append((weight, r))
+        ranked.sort(key=lambda x: (x[0], x[1]["updated_at"]), reverse=True)
+        lines = ["Что я помню о тебе:"]
+        for i, (_, r) in enumerate(ranked[:20], 1):
+            sec = seconds_ago(r["created_at"])
+            kind = str(r["kind"])
+            lines.append(f"  [{i}] [{kind}] ({human_ago(sec)}) {r['text'][:160]}")
+        return "\n".join(lines)
+
+    def save_night_report(self, date, text):
+        rid = "night-" + uuid.uuid4().hex
+        with self.lock:
+            self.db.execute("INSERT INTO night_reports (report_id, report_date, text, created_at) VALUES (?, ?, ?, ?)",
+                            (rid, date, text, now_iso()))
+            self.db.commit()
+        return rid
+
+    def last_night_report(self):
+        with self.lock:
+            row = self.db.execute("SELECT * FROM night_reports ORDER BY created_at DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def night_report_for_date(self, date):
+        with self.lock:
+            row = self.db.execute("SELECT * FROM night_reports WHERE report_date = ? ORDER BY created_at DESC LIMIT 1", (date,)).fetchone()
+        return dict(row) if row else None
+
+    def archived_count(self):
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM memories").fetchall()
+        return sum(1 for r in rows if self._decay(r) < DECAY_MIN_WEIGHT)
+
+    def count(self):
+        with self.lock: return int(self.db.execute("SELECT COUNT(*) AS a FROM memories").fetchone()["a"])
+
+    def log_ambient(self, text):
+        with self.lock:
+            self.db.execute("INSERT INTO ambient_log (ambient_id, text, created_at) VALUES (?, ?, ?)",
+                            ("amb-" + uuid.uuid4().hex, text, now_iso()))
+            self.db.commit()
+
+    def record_message(self, role, text):
+        with self.lock:
+            self.db.execute("INSERT INTO conversations (message_id, role, text, created_at) VALUES (?, ?, ?, ?)",
+                            (uuid.uuid4().hex, role, text, now_iso()))
+            self.db.commit()
+
+    def recent_dialogue(self, limit=10):
+        with self.lock:
+            rows = self.db.execute("SELECT role, text, created_at FROM conversations ORDER BY rowid DESC LIMIT ?", (limit * 2,)).fetchall()
+        rows = list(reversed(rows)); lines = []
+        for r in rows:
+            if r["role"] == "human": lines.append(f"Оператор: {r['text'][:300]}")
+            elif r["role"] == "symbiont": lines.append(f"Симбионт: {r['text'][:300]}")
+        return "\n".join(lines)
+
+    def _to_record(self, row):
+        keys = row.keys()
+        return MemoryRecord(
+            memory_id=row["memory_id"], text=row["text"], kind=row["kind"],
+            importance=row["importance"], created_at=row["created_at"],
+            updated_at=row["updated_at"], source=row["source"],
+            project=row["project"], tags=json.loads(row["tags"]),
+            metadata=json.loads(row["metadata"]),
+            recall_count=int(row["recall_count"]) if "recall_count" in keys else 0,
+            last_recall=row["last_recall"] if "last_recall" in keys else None)
+
+    def close(self):
+        with self.lock: self.db.close()
