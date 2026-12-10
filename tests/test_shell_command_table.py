@@ -14,6 +14,7 @@ EXPECTED_COMMANDS = {
     "peers", "пиры", "quest", "квест", "tools", "decide", "sync", "food", "balance",
     "verify", "speak", "голос", "услышь", "notify", "sensor", "location", "vibrate",
     "body_info", "pgi", "tsk",
+    "знакомство", "onboarding", "обо", "owner", "закон", "law",
 }
 
 

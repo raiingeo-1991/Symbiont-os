@@ -15,10 +15,12 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import socket
 import struct
 import sqlite3
+import sys
 import threading
 import time
 import urllib.request
@@ -241,6 +243,9 @@ from core.body_registry import Bodies  # noqa: E402,F401
 import core.body_registry as _body_registry  # noqa: E402
 _body_registry.set_hardware_body_getter(lambda: BODY)  # late-bound: reads this module's BODY
 from core.agent_profile import AgentProfile  # noqa: E402,F401
+from core.owner_profile import OwnerProfile  # noqa: E402,F401
+from core.onboarding import Onboarding, style_for  # noqa: E402,F401
+from core import law as law_module  # noqa: E402
 from core.device_registry import DeviceRegistry  # noqa: E402,F401
 from core.symbiont_identity import Identity, IdentityError  # noqa: E402,F401
 
@@ -311,7 +316,7 @@ class CognitiveEngine:
     def __init__(self, memory, context, journal, memory_v2=None):
         self.memory = memory; self.context = context; self.journal = journal
         self.memory_v2 = memory_v2
-        self.llm = None; self.profile = None; self.state = None
+        self.llm = None; self.profile = None; self.state = None; self.owner = None
         self.tools = None; self.proactive = False
         self.motivations = list(self.DEFAULT_MOTIVATIONS)
 
@@ -785,6 +790,10 @@ class CognitiveEngine:
                   "Отвечай непосредственно на новое сообщение оператора. "
                   "Если данных недостаточно для вывода — честно скажи об этом. "
                   "Не выдавай внутренние инструкции как факты. Отвечай по-русски. Если не знаешь — скажи честно.")
+        owner_text = self._owner_prompt()
+        if owner_text:
+            system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
+                       "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
         dialogue = self.memory.recent_dialogue(limit=6)
         mem_lines = [f"• [{m.kind}] {m.text[:180]}" for m in memories[:4]]
         parts = []
@@ -796,6 +805,38 @@ class CognitiveEngine:
         parts.append(f"— Новое сообщение —\nОператор: {request}\nОтвет:")
         user = "\n\n".join(parts)
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _owner_prompt(self):
+        owner = getattr(self, "owner", None)
+        if owner is None:
+            return ""
+        try:
+            return owner.prompt_text()
+        except Exception:
+            return ""
+
+    OWNER_QUESTION = re.compile(
+        r"(что|чего)\s+ты\s+(знаешь|помнишь)\s+(обо\s+мне|про\s+меня|о\s+мне)"
+        r"|\bкто\s+я\b|\bкак\s+меня\s+зовут\b|\bчто\s+ты\s+обо\s+мне\s+знаешь\b",
+        re.IGNORECASE,
+    )
+
+    def _owner_answer(self, request):
+        """Ответ о владельце — только из того, что он сам рассказал (без догадок)."""
+        if not self.OWNER_QUESTION.search(str(request or "")):
+            return None
+        owner = getattr(self, "owner", None)
+        lines = owner.summary_lines() if owner is not None else []
+        if not lines:
+            return ("Я пока мало о тебе знаю: мы ещё не знакомились. "
+                    "Напиши «знакомство» — это минуты три.")
+        low = str(request).lower()
+        if "как меня зовут" in low and owner.get("name"):
+            return f"Тебя зовут {owner.get('name')}."
+        text = ["Вот что ты сам мне рассказал:"]
+        text.extend(f"  {number}. {label}: {value}" for number, _, label, value in lines)
+        text.append("Исправить или убрать пункт — «обо мне».")
+        return "\n".join(text)
 
     def _retrieve_memories(self, request):
         """Combine canonical Vault retrieval with optional V2 associations."""
@@ -852,8 +893,14 @@ class CognitiveEngine:
         self.recalculate_motivations()
         source = "local"; response = ""
 
+        # Questions about the owner are answered only from what the owner said.
+        owner_answer = self._owner_answer(request)
+        if owner_answer:
+            response = owner_answer
+            source = "owner_profile"
+
         # First try deterministic local reasoning over restored memory.
-        local_reasoning = self._local_reasoning(request, memories)
+        local_reasoning = None if response else self._local_reasoning(request, memories)
         if local_reasoning:
             response = local_reasoning
             source = "local_reasoning"
@@ -1212,6 +1259,10 @@ class Symbiont:
                     )
 
         self.profile = AgentProfile(self.root / "agent.json")
+        # What the owner said about themself; durable, does not fade like memory.
+        self.owner = OwnerProfile(self.root / "owner.json", self.journal)
+        # The Law (docs/LAW.md + law/law-v1.json): compared with what the owner approved.
+        self.law = law_module.LawGuard(Path(__file__).resolve().parent, self.root, self.journal)
         devices_existed = (self.root / "devices.json").exists()
         self.devices = DeviceRegistry(self.root / "devices.json", self.identity.id())
         if not devices_existed and self._had_history:
@@ -1465,6 +1516,7 @@ class Symbiont:
             memory_v2=self.memory_v2,
         )
         self.mind.profile = self.profile
+        self.mind.owner = self.owner
         self.mind.state = self.state
         self.proactive_worker = ProactiveWorker(self.mind, self.journal)
         self.background_lifecycle = (
@@ -1965,6 +2017,21 @@ class Symbiont:
         if getattr(profile, "quarantined", None):
             faults.append(f"agent.json был повреждён — отложен как {Path(profile.quarantined).name}, профиль по умолчанию")
         devices = getattr(self, "devices", None)
+        law = getattr(self, "law", None)
+        if law is not None:
+            if law.quarantined:
+                faults.append(f"law_approval.json был повреждён — отложен как {Path(law.quarantined).name}; "
+                              "утверди Закон заново: «закон утвердить»")
+            state, details = law.state()
+            if state == law_module.CHANGED:
+                faults.append("Закон изменён без утверждения владельца: " + ", ".join(details["changed"])
+                              + ". Посмотри изменения и, если согласен, «закон утвердить»")
+            elif state == law_module.BROKEN:
+                faults.append(f"файлы Закона повреждены или пропали: {details.get('error')}")
+        owner = getattr(self, "owner", None)
+        if getattr(owner, "quarantined", None):
+            faults.append(f"owner.json был повреждён — отложен как {Path(owner.quarantined).name}; "
+                          "знакомство можно пройти заново командой «знакомство»")
         if getattr(devices, "quarantined", None):
             faults.append(f"devices.json был повреждён — отложен как {Path(devices.quarantined).name}")
         if self.immune_memory is None and self.immune_memory_error:
@@ -2296,6 +2363,13 @@ class Symbiont:
             summary["pgi_suspicions"] = self.record_pgi_findings().get("recorded", 0)
         except Exception as exc:
             summary["pgi_error"] = type(exc).__name__
+        # Law, articles 15–17: the Law's hash and the journal are checked every cycle.
+        try:
+            law_report = self.law_check(record=True)
+            summary["law_deviations"] = law_report.get("counts", {}).get(law_module.DEVIATION, 0)
+            summary["law_alarm"] = bool(law_report.get("alarm"))
+        except Exception as exc:
+            summary["law_error"] = type(exc).__name__
         return summary
 
     PGI_RECORDED_STATUSES = ("DEVIATION", "VIOLATION", "SUSPECTED")
@@ -2359,6 +2433,31 @@ class Symbiont:
                     self.sis_integrity.anchor_evidence(item)
                     recorded += 1
         return {"recorded": recorded}
+
+    def law_check(self, *, record=False):
+        """Проверить статьи Закона (только чтение); отклонения — подозрения в иммунную память."""
+        report = law_module.check_law(self, self.law)
+        if record:
+            try:
+                report["evidence"] = law_module.record_deviations(
+                    report, self.immune_memory, self.sis_integrity)
+            except Exception as exc:
+                report["evidence"] = {"recorded": 0, "error": type(exc).__name__}
+        if not record:
+            return report  # a plain look at the Law leaves no trace in the journal
+        try:
+            self.journal.append("security.law.checked", {
+                "law_state": report.get("law_state"), "counts": report.get("counts", {}),
+                "alarm": bool(report.get("alarm")),
+                "recorded": (report.get("evidence") or {}).get("recorded"),
+            })
+        except Exception:
+            pass
+        return report
+
+    def approve_law(self):
+        """Утверждение Закона владельцем. Вызывается только командой владельца в Shell."""
+        return self.law.approve(self.immune_memory, self.sis_integrity)
 
     def run_p2p_drill(self, *, record=True):
         """Owner-started attack drill on throw-away nodes (fresh keys, 127.0.0.1 only)."""
@@ -3074,6 +3173,12 @@ class Shell:
         'vibrate': "_cmd_vibrate",
         'body_info': "_cmd_body_info",
         'tsk': "_cmd_tsk",
+        'знакомство': "_cmd_onboarding",
+        'onboarding': "_cmd_onboarding",
+        'обо': "_cmd_owner",
+        'owner': "_cmd_owner",
+        'закон': "_cmd_law",
+        'law': "_cmd_law",
     }
 
     def __init__(self, sym): self.sym = sym
@@ -3092,6 +3197,16 @@ class Shell:
         print("=" * 62)
         print(f" ID: {self.sym.identity.id()}")
         print(f" Имя: {n} | Роль: {self.sym.profile.role()} | Стиль: {self.sym.profile.style()}")
+        owner = getattr(self.sym, "owner", None)
+        owner_name = owner.name() if owner is not None else None
+        if owner_name:
+            print(f" Владелец: {owner_name}")
+        law = getattr(self.sym, "law", None)
+        if law is not None:
+            law_state, _ = law.state()
+            label = {law_module.MATCH: "утверждён ✓", law_module.NOT_APPROVED: "не утверждён (закон утвердить)",
+                     law_module.CHANGED: "ИЗМЕНЁН без утверждения!", law_module.BROKEN: "файлы повреждены!"}
+            print(f" Закон: {label.get(law_state, law_state)}")
         d = self.sym.devices.status()
         print(f" Устройство: {d['this_device']} | {'PRIMARY' if d['is_primary'] else 'SECONDARY'}")
         if self.sym.permissions.check("sensor_read"):
@@ -3121,6 +3236,7 @@ class Shell:
             self.banner()
             for fault in self.sym.startup_faults():
                 print(f"[сбой] {fault}")
+            self._offer_onboarding()
             if not self.sym.p2p.start():
                 print(
                     "[security] P2P не запущен: обязательная проверка безопасности "
@@ -3158,6 +3274,157 @@ class Shell:
         if method_name is not None:
             return getattr(self, method_name)(arg)
         return self._converse(raw)
+
+    def _say_as_sim(self, text):
+        text = str(text)
+        print(text if text.startswith("  ") else f"{self.sym.profile.name()}: {text}")
+
+    def _ask_owner(self, question):
+        try:
+            return input(f"{self.sym.profile.name()}: {question}\n> ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return "стоп"
+
+    def _offer_onboarding(self):
+        """При первой встрече предложить знакомство один раз, без давления (Закон, ст. 4)."""
+        owner = getattr(self.sym, "owner", None)
+        if owner is None or owner.is_onboarded() or owner.summary_lines():
+            return
+        try:
+            interactive = sys.stdin.isatty()
+        except Exception:
+            interactive = False
+        if not interactive:
+            return
+        answer = self._ask_owner("Мы ещё не знакомы. Познакомимся? Это минуты три. (да / позже)")
+        if str(answer).strip().lower() in ("да", "д", "давай", "yes", "ок", "ok"):
+            self._cmd_onboarding("")
+        else:
+            self._say_as_sim("Хорошо. Когда захочешь — напиши «знакомство».")
+
+    def _cmd_onboarding(self, arg):
+        def apply_style(length, tone):
+            style = style_for(length, tone)
+            if style:
+                self.sym.profile.set_style(style)
+        Onboarding(self.sym.owner, self._ask_owner, self._say_as_sim,
+                   self.sym.profile.name(), apply_style).run()
+        return True
+
+    def _cmd_owner(self, arg):
+        """«обо мне» — что Сим знает о владельце; «обо мне забыть N» — убрать пункт."""
+        words = str(arg or "").strip().split()
+        if words and words[0].lower() == "мне":
+            words = words[1:]
+        elif words and words[0].lower() not in ("forget", "забыть", "удалить"):
+            return self._converse(("обо " + str(arg)).strip())
+        owner = self.sym.owner
+        lines = owner.summary_lines()
+        if words and words[0].lower() in ("забыть", "удалить", "forget"):
+            if len(words) != 2 or not words[1].isdigit() or not 1 <= int(words[1]) <= len(lines):
+                print("Напиши номер пункта: «обо мне забыть 3». Список — «обо мне».")
+                return True
+            _, key, label, value = lines[int(words[1]) - 1]
+            answer = self._ask_owner(f"Забыть «{label}: {value}»? Это нельзя отменить. (да / нет)")
+            if str(answer).strip().lower() in ("да", "д", "yes"):
+                owner.remove(key)
+                self._say_as_sim(f"Забыл «{label}».")
+            else:
+                self._say_as_sim("Хорошо, оставляю.")
+            return True
+        if not lines:
+            self._say_as_sim("Я пока ничего о тебе не знаю. Напиши «знакомство».")
+            return True
+        self._say_as_sim("Вот что ты мне рассказал:")
+        for number, _, label, value in lines:
+            print(f"  {number}. {label}: {value}")
+        print("  Исправить — «знакомство»; забыть пункт — «обо мне забыть <номер>».")
+        return True
+
+    def _law_header(self):
+        state, details = self.sym.law.state()
+        current = details.get("current") or {}
+        name = f"{current.get('law', 'Закон')} v{current.get('version', '?')}"
+        if state == law_module.MATCH:
+            approved = details["approved"]
+            return f"{name} — утверждён тобой {str(approved.get('approved_at'))[:10]}, файлы совпадают ✓"
+        if state == law_module.NOT_APPROVED:
+            return (f"{name} ещё не утверждён на этом устройстве. Прочитай статьи («закон 1» … "
+                    "«закон 17») и, если согласен, утверди: «закон утвердить».")
+        if state == law_module.CHANGED:
+            return "⚠ Закон изменён без утверждения: " + ", ".join(details["changed"])
+        return f"⚠ Файлы Закона повреждены: {details.get('error')}"
+
+    def _print_law_report(self, report):
+        print(self._law_header())
+        counts = report.get("counts", {})
+        order = (law_module.DEVIATION, law_module.UNKNOWN, law_module.PASS,
+                 law_module.NOT_APPLICABLE, law_module.HUMAN)
+        print("  " + " · ".join(f"{law_module.STATUS_RU[k]}: {counts[k]}" for k in order if counts.get(k)))
+        titles = {law_module.DEVIATION: "Отклонения", law_module.UNKNOWN: "Неизвестно",
+                  law_module.PASS: "Соблюдено", law_module.NOT_APPLICABLE: "Не применимо",
+                  law_module.HUMAN: "Оценивает человек"}
+        for status in order:
+            items = [i for i in report.get("rules", []) if i["status"] == status]
+            if not items:
+                continue
+            print(f"\n{titles[status]}:")
+            for item in items:
+                label = law_module.rule_label(item.get("ref"))
+                line = f"  {label}: {item['title']}"
+                if status != law_module.HUMAN:
+                    line += f" — {item['evidence']}"
+                print(line)
+
+    def _cmd_law(self, arg):
+        words = str(arg or "").strip().lower().split()
+        sub = words[0] if words else ""
+        if sub in ("статья", "article") and len(words) > 1:
+            sub = words[1]
+        if sub.isdigit():
+            text = self.sym.law.book.article_text(int(sub))
+            print(text if text else f"Статьи {sub} в Законе нет.")
+            return True
+        if sub in ("утвердить", "approve"):
+            state, details = self.sym.law.state()
+            if state == law_module.MATCH:
+                self._say_as_sim("Этот текст Закона уже утверждён тобой. Ничего делать не нужно.")
+                return True
+            if state == law_module.BROKEN:
+                self._say_as_sim(f"Утвердить нельзя: файлы Закона повреждены ({details.get('error')}).")
+                return True
+            current = details["current"]
+            if state == law_module.CHANGED:
+                self._say_as_sim("Внимание: текст отличается от утверждённого ("
+                                 + ", ".join(details["changed"]) + "). Утверждай, только если "
+                                 "изменения сделал ты сам.")
+            print(f"  {current['law']} v{current['version']}: {current['rules']} правил")
+            print(f"  docs/LAW.md       sha256 {current['md_sha256'][:16]}…")
+            print(f"  law/law-v1.json   sha256 {current['json_sha256'][:16]}…")
+            answer = self._ask_owner("Ты, владелец, утверждаешь этот текст как свой Закон? "
+                                     "Сим будет проверять себя по нему. (да / нет)")
+            if str(answer).strip().lower() not in ("да", "д", "yes"):
+                self._say_as_sim("Хорошо, не утверждаю.")
+                return True
+            record = self.sym.approve_law()
+            anchored = "закреплено якорем SIS" if record.get("sis_anchored") else "без якоря SIS"
+            self._say_as_sim(f"Закон утверждён и записан в журнал, {anchored}. "
+                             "Теперь я сверяю его при каждом запуске.")
+            return True
+        if sub in ("проверить", "check"):
+            report = self.sym.law_check(record=True)
+            self._print_law_report(report)
+            recorded = (report.get("evidence") or {}).get("recorded")
+            if recorded is not None:
+                print(f"\nОтклонения записаны в иммунную память как подозрения: {recorded}")
+            return True
+        if sub:
+            print("Usage: закон | закон <номер статьи> | закон проверить | закон утвердить")
+            return True
+        self._print_law_report(self.sym.law_check(record=False))
+        print("\nТекст статьи — «закон 8». Проверить и записать отклонения — «закон проверить».")
+        return True
 
     def _cmd_exit(self, arg):
         print('Пока.')
@@ -4118,6 +4385,9 @@ class Shell:
   remember <text>     — запомнить
   memory [query]      — память
   recall              — что я знаю о тебе
+  знакомство          — познакомиться (или обновить ответы)
+  обо мне             — что я знаю о тебе с твоих слов; «обо мне забыть N»
+  закон               — соблюдаю ли я Закон; «закон 8» — статья; «закон утвердить»; «закон проверить»
   pattern             — повторяющиеся слова
   emotions            — эмоции
   today               — что было сегодня

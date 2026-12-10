@@ -10,6 +10,7 @@ to fix.
 from __future__ import annotations
 
 import threading
+import time
 
 from core.utils import now_iso
 
@@ -29,6 +30,7 @@ class ImmunityWorker:
         self._last_run = None
         self._last_error = None
         self._last_summary = None
+        self._last_duration = None
         self._previous_candidates = None
         self._runs = 0
         self._alerts = []
@@ -65,20 +67,26 @@ class ImmunityWorker:
 
     def run_once(self):
         """One autonomous cycle; never raises into the background thread."""
+        started = time.monotonic()
         try:
             summary = self.run_scan()
         except Exception as exc:
             with self._lock:
                 self._last_error = f"{type(exc).__name__}: {exc}"
                 self._last_run = now_iso()
+                self._last_duration = round(time.monotonic() - started, 3)
             self._alert("scan_failed", {"error_type": type(exc).__name__})
             return None
+        # Law, article 16: every scan has a verifiable result, time and duration.
+        duration = round(time.monotonic() - started, 3)
 
         reasons = []
         if summary.get("errors"):
             reasons.append("errors")
         if summary.get("integrity_fail", 0) > 0:
             reasons.append("integrity_fail")
+        if summary.get("law_alarm"):
+            reasons.append("law")
         candidates = int(summary.get("candidate_count", 0))
         with self._lock:
             previous = self._previous_candidates
@@ -86,6 +94,7 @@ class ImmunityWorker:
             self._last_summary = dict(summary)
             self._last_error = None
             self._last_run = now_iso()
+            self._last_duration = duration
             self._runs += 1
         if previous is not None and candidates > previous:
             reasons.append("new_candidates")
@@ -95,6 +104,8 @@ class ImmunityWorker:
                 "candidate_count": candidates,
                 "integrity_fail": summary.get("integrity_fail", 0),
                 "error_count": len(summary.get("errors") or []),
+                "duration_seconds": duration,
+                "law_deviations": summary.get("law_deviations"),
             })
         except Exception:
             pass
@@ -150,6 +161,7 @@ class ImmunityWorker:
                 "runs": self._runs,
                 "last_run": self._last_run,
                 "last_error": self._last_error,
+                "last_duration_seconds": self._last_duration,
                 "last_summary": self._last_summary,
                 "unread_alerts": len(self._alerts),
             }
