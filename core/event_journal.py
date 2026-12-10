@@ -13,7 +13,15 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None
 
-from core.utils import canonical_json, digest, now_iso
+from core.utils import atomic_write, canonical_json, digest, now_iso
+
+
+class JournalIntegrityError(ValueError):
+    """The journal's verified history is broken, cut or rolled back.
+
+    A protective refusal: nothing is appended over a damaged history. Subclass
+    of ValueError so existing callers keep working.
+    """
 
 
 class EventJournal:
@@ -25,8 +33,15 @@ class EventJournal:
 
     GENESIS_HASH = "0" * 64
 
+    HIGH_WATER_VERSION = 1
+
     def __init__(self, path: Path):
         self.path = Path(path)
+        # Remembers how long the verified history was. A journal that is later
+        # missing, emptied or cut back at a line boundary is a rollback, not a
+        # fresh start (Law, article 17: the history of events is continuous).
+        self.high_water_path = self.path.with_name(self.path.name + ".highwater")
+        self.high_water_created = False
         self.lock = threading.RLock()
         self._listeners = []
         self._listener_error_count = 0
@@ -42,7 +57,7 @@ class EventJournal:
             if replay_existing:
                 valid, _ = self.verify()
                 if not valid:
-                    raise ValueError(
+                    raise JournalIntegrityError(
                         "Core EventJournal integrity check failed; refusing replay"
                     )
                 for event in self.all_events():
@@ -65,6 +80,7 @@ class EventJournal:
         events = []
         previous = self.GENESIS_HASH
         if not self.path.exists():
+            self._check_high_water(events)
             return events
         with self.path.open("r", encoding="utf-8") as stream:
             for line_number, line in enumerate(stream, 1):
@@ -73,21 +89,54 @@ class EventJournal:
                 try:
                     event = json.loads(line)
                 except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                    raise ValueError(
+                    raise JournalIntegrityError(
                         f"Malformed EventJournal line {line_number}"
                     ) from exc
                 if not isinstance(event, dict):
-                    raise ValueError(f"Invalid EventJournal record at line {line_number}")
+                    raise JournalIntegrityError(f"Invalid EventJournal record at line {line_number}")
                 if event.get("previous") != previous:
-                    raise ValueError(f"EventJournal chain break at line {line_number}")
+                    raise JournalIntegrityError(f"EventJournal chain break at line {line_number}")
                 saved_hash = event.get("hash")
                 unsigned = dict(event)
                 unsigned.pop("hash", None)
                 if not isinstance(saved_hash, str) or digest(unsigned) != saved_hash:
-                    raise ValueError(f"EventJournal hash mismatch at line {line_number}")
+                    raise JournalIntegrityError(f"EventJournal hash mismatch at line {line_number}")
                 previous = saved_hash
                 events.append(event)
+        self._check_high_water(events)
         return events
+
+    def _read_high_water(self):
+        if not self.high_water_path.exists():
+            return None
+        try:
+            data = json.loads(self.high_water_path.read_text(encoding="utf-8"))
+            count = int(data["count"])
+            last_hash = str(data["last_hash"])
+        except Exception as exc:
+            raise JournalIntegrityError("EventJournal high-water anchor is invalid") from exc
+        if count < 0 or (count > 0 and len(last_hash) != 64):
+            raise JournalIntegrityError("EventJournal high-water anchor is invalid")
+        return count, last_hash
+
+    def _check_high_water(self, events):
+        mark = self._read_high_water()
+        if mark is None:
+            return
+        count, last_hash = mark
+        if len(events) < count:
+            raise JournalIntegrityError(
+                f"EventJournal holds {len(events)} events but {count} were recorded: "
+                "history was deleted or rolled back"
+            )
+        if count and events[count - 1].get("hash") != last_hash:
+            raise JournalIntegrityError("EventJournal history differs from its high-water anchor")
+
+    def _write_high_water(self, count, last_hash):
+        atomic_write(self.high_water_path, json.dumps(
+            {"version": self.HIGH_WATER_VERSION, "count": count, "last_hash": last_hash},
+            sort_keys=True,
+        ))
 
     def _last_hash(self):
         try:
@@ -102,6 +151,16 @@ class EventJournal:
         except (OSError, ValueError) as exc:
             self._integrity_error = f"{type(exc).__name__}: {exc}"
             return self.GENESIS_HASH
+        if events and not self.high_water_path.exists():
+            # Existing journal from before the anchor existed: anchor what is
+            # verified now (first use), so later rollbacks become visible.
+            try:
+                with self._process_lock(exclusive=True):
+                    if not self.high_water_path.exists():
+                        self._write_high_water(len(events), events[-1]["hash"])
+                        self.high_water_created = True
+            except OSError:
+                pass
         return events[-1].get("hash", self.GENESIS_HASH) if events else self.GENESIS_HASH
 
     def _stat_signature(self):
@@ -154,7 +213,7 @@ class EventJournal:
                     self._integrity_error = None
                 except (OSError, ValueError) as exc:
                     self._integrity_error = f"{type(exc).__name__}: {exc}"
-                    raise ValueError(
+                    raise JournalIntegrityError(
                         "EventJournal is corrupt; append disabled: " + self._integrity_error
                     ) from exc
             event = {
@@ -174,6 +233,9 @@ class EventJournal:
             self._last_event_hash = event["hash"]
             self._event_count += 1
             self._verified_stat = self._stat_signature()
+            # The line is durable first; a crash before this leaves the anchor
+            # one event behind, which is accepted (journal longer than anchor).
+            self._write_high_water(self._event_count, event["hash"])
             for listener in tuple(self._listeners):
                 try:
                     listener(event)
@@ -213,7 +275,7 @@ class EventJournal:
                 events = self._read_verified_events()
             except (OSError, ValueError) as exc:
                 self._integrity_error = f"{type(exc).__name__}: {exc}"
-                raise ValueError(
+                raise JournalIntegrityError(
                     "EventJournal integrity check failed; refusing partial history"
                 ) from exc
             self._integrity_error = None

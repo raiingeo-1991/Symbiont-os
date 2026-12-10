@@ -6,7 +6,7 @@ from pathlib import Path
 import json
 import threading
 
-from core.utils import atomic_write, clamp
+from core.utils import atomic_write, clamp, quarantine_file
 
 
 class AgentProfile:
@@ -26,7 +26,8 @@ class AgentProfile:
     }
 
     def __init__(self, path: Path):
-        self.path = path; self.lock = threading.RLock(); self.data = self._load()
+        self.path = path; self.lock = threading.RLock(); self.quarantined = None
+        self.data = self._load()
 
     def _default(self):
         return {"name": "Сим", "aliases": ["сим", "symb", "sym", "часы", "очки"],
@@ -37,8 +38,12 @@ class AgentProfile:
             if self.path.exists():
                 try:
                     raw = json.loads(self.path.read_text(encoding="utf-8"))
+                    if not isinstance(raw, dict):
+                        raise ValueError("agent profile must be a JSON object")
                     base = self._default(); base.update(raw); return base
-                except Exception: pass
+                except Exception:
+                    # Keep the owner's damaged profile; never overwrite it silently.
+                    self.quarantined = str(quarantine_file(self.path))
             default = self._default()
             atomic_write(self.path, json.dumps(default, ensure_ascii=False, indent=2))
             return default

@@ -6,7 +6,7 @@ import json
 import threading
 import uuid
 
-from core.utils import atomic_write, now_iso, unix_time
+from core.utils import atomic_write, now_iso, quarantine_file, unix_time
 
 
 class DeviceRegistry:
@@ -22,16 +22,27 @@ class DeviceRegistry:
                 "last_owner_activity": unix_time(), "auto_handover_enabled": True}
 
     def _load(self):
+        self.quarantined = None
         if self.path.exists():
             try:
                 d = json.loads(self.path.read_text(encoding="utf-8"))
+                if not isinstance(d, dict):
+                    raise ValueError("device registry must be a JSON object")
                 base = self._default(); base.update(d)
                 if base["this_device_id"] not in base.get("devices", {}):
                     base.setdefault("devices", {})[base["this_device_id"]] = {
                         "label": "restored", "first_seen": now_iso(), "last_seen": now_iso()}
                 return base
-            except Exception: pass
-        return self._default()
+            except Exception:
+                self.quarantined = str(quarantine_file(self.path))
+        # Persist the new device id at once: an id that lives only in memory
+        # changes on every start and PRIMARY becomes unreliable.
+        data = self._default()
+        try:
+            atomic_write(self.path, json.dumps(data, ensure_ascii=False, indent=2))
+        except OSError:
+            pass
+        return data
 
     def save(self):
         with self.lock: atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=2))

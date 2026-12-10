@@ -74,3 +74,37 @@ def broadcast_targets() -> List[str]:
         if len(parts) == 4: out.add(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
     except Exception: pass
     return list(out)
+
+
+def quarantine_file(path: Path) -> Path:
+    """Move a damaged file aside instead of overwriting it; return its new path.
+
+    The original bytes are kept next to the file as <name>.corrupt-<UTC time>,
+    so nothing the owner had is silently destroyed.
+    """
+    path = Path(path)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    os.replace(path, target)
+    return target
+
+
+def sqlite_quick_check(path: Path):
+    """Return None if an existing SQLite file passes quick_check, else a short reason.
+
+    Opens the database read-only; never creates or changes it.
+    """
+    import sqlite3
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            rows = connection.execute("PRAGMA quick_check").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.DatabaseError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    result = [str(row[0]) for row in rows]
+    return None if result == ["ok"] else "; ".join(result[:3])

@@ -198,6 +198,14 @@ except Exception:
 class TSKPinError(Exception):
     """TSK state is not the one the owner enabled (missing or mismatched journal pin)."""
 
+
+class StartupIntegrityError(RuntimeError):
+    """Persistent data is missing or damaged in a way that must not be papered over.
+
+    Raised before anything is created or overwritten, so the owner can restore
+    the data folder from a backup.
+    """
+
 try:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -223,9 +231,10 @@ from core.recovery_phrase import (  # noqa: E402,F401
 )
 from core.utils import (  # noqa: E402,F401
     atomic_write, broadcast_targets, canonical_json, clamp, clean_input, digest,
-    human_ago, now_iso, parse_iso, seconds_ago, unix_time,
+    human_ago, now_iso, parse_iso, quarantine_file, seconds_ago, sqlite_quick_check,
+    unix_time,
 )
-from core.event_journal import EventJournal  # noqa: E402,F401
+from core.event_journal import EventJournal, JournalIntegrityError  # noqa: E402,F401
 from core.context_bus import ContextBus  # noqa: E402,F401
 from core.permission_gate import PermissionGate  # noqa: E402,F401
 from core.body_registry import Bodies  # noqa: E402,F401
@@ -1097,7 +1106,21 @@ class Symbiont:
         self._shutdown_closed_components = set()
         self._shutdown_listeners_removed = False
         self._journal_subscriptions = []
+        self._startup_quarantined = []
+        self._startup_notes = []
+        self.immune_cross_check = None
+        self.immune_cross_check_error = None
         self.journal = EventJournal(self.root / "events.log")
+        try:
+            self._had_history = self.journal.verify()[1] > 0
+        except Exception:
+            self._had_history = True
+        if getattr(self.journal, "high_water_created", False):
+            # First anchoring of an existing journal (upgrade, or the anchor was
+            # removed): leave a visible trace instead of re-anchoring silently.
+            self.journal.append("security.journal_anchor_created", {
+                "events_anchored": self.journal.verify()[1],
+            })
 
         # SSS stores evidence; SIS anchors it. Neither authorizes actions.
         self.immune_memory = None
@@ -1107,12 +1130,24 @@ class Symbiont:
 
         if ImmuneMemory is not None:
             try:
+                problem = sqlite_quick_check(self.root / "immune_memory.sqlite3")
+                if problem:
+                    raise StartupIntegrityError(
+                        "immune_memory.sqlite3 failed SQLite integrity check: " + problem
+                    )
                 self.immune_memory = ImmuneMemory(
                     self.root / "immune_memory.sqlite3"
                 )
 
                 if SISIntegrity is not None:
                     try:
+                        problem = sqlite_quick_check(
+                            self.root / "sis_integrity" / "anchors.sqlite3"
+                        )
+                        if problem:
+                            raise StartupIntegrityError(
+                                "SIS anchors.sqlite3 failed SQLite integrity check: " + problem
+                            )
                         self.sis_integrity = SISIntegrity(
                             self.root / "sis_integrity"
                         )
@@ -1126,6 +1161,7 @@ class Symbiont:
                     replay_existing=True,
                 )
                 self._journal_subscriptions.append(listener)
+                self._startup_immune_cross_check()
             except Exception as exc:
                 self.immune_memory_error = (
                     f"{type(exc).__name__}: {exc}"
@@ -1135,6 +1171,12 @@ class Symbiont:
                         self.sis_integrity.close()
                     except Exception:
                         pass
+                if self.sis_integrity_error is None:
+                    # Found by the fault drill: SIS was switched off with Immune
+                    # Memory and nothing said why.
+                    self.sis_integrity_error = (
+                        "disabled because Immune Memory is unavailable"
+                    )
                 self.sis_integrity = None
                 if self.immune_memory is not None:
                     try:
@@ -1207,8 +1249,23 @@ class Symbiont:
                     )
 
         self.profile = AgentProfile(self.root / "agent.json")
+        devices_existed = (self.root / "devices.json").exists()
         self.devices = DeviceRegistry(self.root / "devices.json", self.identity.id())
-        self.state = CognitiveState(self.root / "cognitive_state.json")
+        if not devices_existed and self._had_history:
+            # Found by the fault drill: a lost devices.json silently gave this
+            # device a new code. The old code cannot be recovered; say so.
+            self._startup_notes.append(
+                "devices.json отсутствовал — устройству выдан новый код "
+                f"{self.devices.this_device()}; прежний код восстановить нельзя"
+            )
+        try:
+            self.state = CognitiveState(self.root / "cognitive_state.json")
+        except CognitiveStateError as exc:
+            # Not security data: keep the damaged file aside, start from defaults,
+            # and say so; never replace it silently.
+            moved = quarantine_file(self.root / "cognitive_state.json")
+            self._startup_quarantined.append(("cognitive_state.json", moved, str(exc)))
+            self.state = CognitiveState(self.root / "cognitive_state.json")
         # One authoritative gate is created before Body/SCA-1 lifecycle wiring.
         self.permissions = PermissionGate()
         # Keep the authoritative Core capability transitions auditable even
@@ -1293,6 +1350,7 @@ class Symbiont:
                 self.continuity_shadow_error = (
                     f"Body manager authorization setup failed: {type(exc).__name__}: {exc}"
                 )
+        self._guard_memory_store(self.root / "memory.sqlite3")
         self.memory = MemoryVault(self.root / "memory.sqlite3", self.journal)
 
         # Memory Integrity: read-only контроль целостности MemoryVault.
@@ -1572,6 +1630,21 @@ class Symbiont:
                         "mode": "non_destructive",
                     },
                 )
+            if self.tsk is None and self.tsk_initialization_error is None:
+                # The owner enabled TSK (pin in the journal) but its state is gone:
+                # that is a loss to report, not a TSK that was never enabled.
+                try:
+                    if (
+                        not (self.root / "tsk_state.json").exists()
+                        and self._tsk_pin_from_journal() is not None
+                    ):
+                        self.tsk_initialization_error = "TSKStateMissing"
+                        last_tsk = next((e.get("type") for e in reversed(self.journal.all_events())
+                                         if str(e.get("type", "")).startswith("tsk.")), None)
+                        if last_tsk != "tsk.state_missing":
+                            self.journal.append("tsk.state_missing", {"mode": "non_destructive"})
+                except Exception:
+                    pass
 
         # P2PNetwork receives a narrow context instead of the whole Core.
         # Lambdas keep late binding (tsk, quests, permissions may change).
@@ -1763,6 +1836,8 @@ class Symbiont:
             provider = d.get("provider", "")
             url = d.get("url", DEFAULT_LLM_URL)
             model = d.get("model", DEFAULT_LLM_MODEL)
+            if provider and self.llm_url_problem(url):
+                return
             if provider == "openai":
                 self.llm_provider = OpenAIProvider(url=url, model=model)
                 self._tool_llm_adapter.set_provider(self.llm_provider)
@@ -1774,7 +1849,31 @@ class Symbiont:
         except Exception:
             pass
 
+    @staticmethod
+    def llm_url_problem(url):
+        """None if the LLM address is acceptable, else a reason in plain words.
+
+        Conversations go to this address, so plain http is allowed only to this
+        device; anything else must be https. Other schemes (file:, ftp:) are refused.
+        """
+        from urllib.parse import urlparse
+        try:
+            parsed = urlparse(str(url).strip())
+        except ValueError:
+            return "адрес не разобран"
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and host:
+            return None
+        if parsed.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+            return None
+        if parsed.scheme == "http":
+            return "незашифрованный http разрешён только для localhost — используй https"
+        return f"схема «{parsed.scheme or 'нет'}» не поддерживается — нужен https"
+
     def llm_enable(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL):
+        problem = self.llm_url_problem(url)
+        if problem:
+            return False, f"LLM не подключён: {problem}"
         if OpenAIProvider is not None:
             p = OpenAIProvider(url=url, model=model)
             if p.is_available():
@@ -1844,6 +1943,88 @@ class Symbiont:
         result["links"] = links
         return result
 
+    # ---------- start-up integrity: no silent fresh starts ----------
+
+    def _guard_memory_store(self, path):
+        """Refuse to start with an empty memory the journal says once existed."""
+        path = Path(path)
+        if not path.exists() or path.stat().st_size == 0:
+            if any(e.get("type") == "memory.created" for e in self.journal.all_events()):
+                raise StartupIntegrityError(
+                    "memory.sqlite3 is missing or empty, but EventJournal records "
+                    "saved memories; refusing to start with an empty memory"
+                )
+            return
+        problem = sqlite_quick_check(path)
+        if problem:
+            raise StartupIntegrityError(
+                "memory.sqlite3 failed SQLite integrity check: " + problem
+            )
+
+    def _startup_immune_cross_check(self):
+        """Compare keyed SIS anchors with Immune Memory right at start.
+
+        Immune Memory refills its facts from the journal at start, so a deleted
+        database looks healthy on its own; only the keyed anchors show what is
+        gone (for example scan evidence that is not in the journal).
+        """
+        if self.immune_memory is None or self.sis_integrity is None:
+            return
+        try:
+            check = self.sis_integrity.cross_check(self.immune_memory)
+        except Exception as exc:
+            self.immune_cross_check = {"valid": None, "error_type": type(exc).__name__}
+            return
+        self.immune_cross_check = check
+        if check.get("valid") is not False:
+            return
+        summary = {
+            "anchors_without_evidence": len(check.get("anchors_without_evidence") or []),
+            "mismatched": len(check.get("mismatched") or []),
+            "unanchored_evidence": len(check.get("unanchored_evidence") or []),
+        }
+        # Kept apart from immune_memory_error, which successful recordings reset.
+        self.immune_cross_check_error = (
+            "SIS cross-check failed at start: "
+            + ", ".join(f"{k}={v}" for k, v in summary.items())
+        )
+        try:
+            self.journal.append("security.immune_cross_check_failed", summary)
+        except Exception:
+            pass
+
+    def startup_faults(self):
+        """What is degraded or was set aside at start, in plain words, for the owner."""
+        faults = list(self._startup_notes)
+        for name, moved, reason in self._startup_quarantined:
+            faults.append(f"{name} был повреждён — отложен как {Path(moved).name}, используются значения по умолчанию")
+        profile = getattr(self, "profile", None)
+        if getattr(profile, "quarantined", None):
+            faults.append(f"agent.json был повреждён — отложен как {Path(profile.quarantined).name}, профиль по умолчанию")
+        devices = getattr(self, "devices", None)
+        if getattr(devices, "quarantined", None):
+            faults.append(f"devices.json был повреждён — отложен как {Path(devices.quarantined).name}")
+        if self.immune_memory is None and self.immune_memory_error:
+            faults.append(f"иммунная память выключена: {self.immune_memory_error}")
+        elif self.immune_memory_error:
+            faults.append(f"иммунная память: {self.immune_memory_error}")
+        if self.immune_cross_check_error:
+            faults.append(
+                "иммунная память не сходится с якорями SIS — часть свидетельств утрачена "
+                f"или изменена ({self.immune_cross_check_error.split(': ', 1)[-1]})"
+            )
+        if self.sis_integrity is None and self.sis_integrity_error:
+            faults.append(f"SIS выключен: {self.sis_integrity_error}")
+        if self.scp_identity is None:
+            faults.append("ключ узла (NodeIdentity) не загружен — подписи SCA-1 и P2P недоступны")
+        if self.continuity_shadow is None and self.continuity_shadow_error:
+            faults.append(f"SCA-1 Shadow выключен: {self.continuity_shadow_error}")
+        if self.tsk is None and self.tsk_initialization_error:
+            hint = " — восстанови: tsk enable" if self.tsk_initialization_error in (
+                "TSKStateMissing", "TSKError", "TSKIntegrityError") else ""
+            faults.append(f"TSK не загружен: {self.tsk_initialization_error}{hint}")
+        return faults
+
     # ---------- TSK: owner-enabled root of trust ----------
 
     TSK_PIN_EVENT = "tsk.enabled"
@@ -1899,8 +2080,6 @@ class Symbiont:
         """
         if TrustedSecurityKernel is None:
             raise TSKError("TSK module is unavailable")
-        if (self.root / "tsk_state.json").exists():
-            raise TSKError("TSK state already exists; enabling twice is refused")
         core_secret = self.identity.secret_key()
         if phrase is not None:
             normalized = " ".join((phrase or "").strip().lower().split())
@@ -1920,6 +2099,33 @@ class Symbiont:
             raise TSKError("Core secret is missing")
 
         expected = TrustedSecurityKernel.expected_root_from_core_secret(core_secret)
+        state_path = self.root / "tsk_state.json"
+        if self.tsk is not None:
+            raise TSKError("TSK state already exists; enabling twice is refused")
+        if state_path.exists():
+            pin = self._tsk_pin_from_journal()
+            if (
+                pin is None
+                or pin.get("node_id") != expected["node_id"]
+                or pin.get("public_key_fingerprint") != expected["public_key_fingerprint"]
+            ):
+                raise TSKError("TSK state already exists; enabling twice is refused")
+            # A state for the pinned key that cannot be loaded (damaged, cut,
+            # or replaced by a foreign one) is set aside and rebuilt from the
+            # same secret: the key comes out identical and matches the pin.
+            moved = [quarantine_file(state_path).name]
+            marker_path = self.root / "tsk_recovery_marker.json"
+            if marker_path.exists():
+                try:
+                    marker_ok = json.loads(marker_path.read_text(encoding="utf-8")).get(
+                        "node_id") == expected["node_id"]
+                except Exception:
+                    marker_ok = False
+                if not marker_ok:
+                    moved.append(quarantine_file(marker_path).name)
+            self.journal.append("tsk.state_repaired", {
+                "node_id": expected["node_id"], "set_aside": moved, "actor": "owner_shell",
+            })
         # Pin first: if creation is interrupted, retrying derives the same key.
         pin = self._tsk_pin_from_journal()
         if pin is None or pin.get("node_id") != expected["node_id"]:
@@ -2115,13 +2321,97 @@ class Symbiont:
         report = self.run_immunity_scan()
         checks = report.get("integrity_diagnostics", {}).get("checks", [])
         scan_evidence = report.get("scan_evidence") or {}
-        return {
+        summary = {
             "ok": report.get("ok"),
             "errors": list(report.get("errors") or []),
             "integrity_fail": sum(item.get("status") == "FAIL" for item in checks),
             "candidate_count": int(scan_evidence.get("candidate_count", 0)),
             "result": report.get("result"),
         }
+        # One cycle: the scan, then PGI's contract checks recorded as suspicions.
+        try:
+            summary["pgi_suspicions"] = self.record_pgi_findings().get("recorded", 0)
+        except Exception as exc:
+            summary["pgi_error"] = type(exc).__name__
+        return summary
+
+    PGI_RECORDED_STATUSES = ("DEVIATION", "VIOLATION", "SUSPECTED")
+
+    def pgi_chain_reports(self):
+        """Read-only: every PGI chain check this installation can run."""
+        reports = []
+        try:
+            from pgi.contracts import (
+                MemoryJournalProbe, ImmuneChainProbe, ContinuityChainProbe,
+                PermissionChainProbe, default_contract, baseline_threshold,
+            )
+        except Exception:
+            return reports
+        probe = MemoryJournalProbe(self.memory, self.journal)
+        try:
+            window = baseline_threshold(
+                probe.observed_delays(), unit="seconds",
+                multiplier=PGI_TRANSITION_BASELINE_MULTIPLIER,
+                floor=PGI_TRANSITION_BASELINE_FLOOR_SECONDS,
+                min_samples=PGI_TRANSITION_BASELINE_MIN_SAMPLES,
+            )
+        except ValueError:
+            window = None
+        reports.append(MemoryJournalProbe(self.memory, self.journal, default_contract(window)).check())
+        if self.immune_memory is not None:
+            reports.append(ImmuneChainProbe(self.journal, self.immune_memory, self.sis_integrity).check())
+        reports.append(ContinuityChainProbe(
+            self.journal, self.continuity_shadow, self.root / "continuity" / "ledger.jsonl").check())
+        reports.append(PermissionChainProbe(
+            self.permissions, self.journal, smsa=self.smsa, smsa_requested=self.smsa_requested,
+            permission_map=self.smsa_permission_map, policy_path=self.root / "security_policy.json",
+        ).check())
+        return reports
+
+    def record_pgi_findings(self):
+        """Record PGI contract findings as anchored suspicions (hypotheses, never facts)."""
+        if self.immune_memory is None or self.sis_integrity is None:
+            return {"recorded": 0, "reason": "immune memory or SIS unavailable"}
+        recorded = 0
+        for report in self.pgi_chain_reports():
+            contract = (report.get("contract") or {}).get("contract_id")
+            for finding in report.get("findings") or []:
+                if finding.get("status") not in self.PGI_RECORDED_STATUSES:
+                    continue
+                key = {"contract": finding.get("transition") or contract,
+                       "record": finding.get("record_id"), "reason": finding.get("reason")}
+                identity = hashlib.sha256(canonical_json(key).encode("utf-8")).hexdigest()
+                evidence_id = self.immune_memory.record_evidence(
+                    source_event_id="pgi-finding-" + identity,
+                    source_event_type="immune.pgi.finding.candidate",
+                    source_event_hash=identity,
+                    evidence_kind="suspicion",
+                    summary=f"PGI {finding.get('status')}: {key['contract']} {key['reason']}",
+                    incident_id=identity,
+                    details={**key, "status": finding.get("status"), "pgi_version": report.get("version")},
+                )
+                item = next((i for i in self.immune_memory.list_evidence(incident_id=identity)
+                             if i.get("evidence_id") == evidence_id), None)
+                if item is not None:
+                    self.sis_integrity.anchor_evidence(item)
+                    recorded += 1
+        return {"recorded": recorded}
+
+    def run_fault_drill(self, *, record=True, timeout_seconds=120):
+        """Owner-started drill on temporary copies of the data folder; live data stays untouched."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "active_immunity"))
+        from fault_drill import FaultDrill
+        report = FaultDrill(Path(__file__).resolve().parent, self.root,
+                            timeout_seconds=timeout_seconds).run()
+        reports = self.root / "immune_reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        path = reports / f"fault-drill-{stamp}.json"
+        atomic_write(path, json.dumps(report, ensure_ascii=False, indent=2))
+        report["report_path"] = str(path)
+        if record and self.immune_memory is not None and self.sis_integrity is not None:
+            report["evidence"] = FaultDrill.record(report, self.immune_memory, self.sis_integrity)
+        return report
 
     def start_autonomous_immunity(self):
         """Start the autonomous immunity loop unless the owner turned it off."""
@@ -2851,6 +3141,8 @@ class Shell:
     def run(self):
         try:
             self.banner()
+            for fault in self.sym.startup_faults():
+                print(f"[сбой] {fault}")
             if not self.sym.p2p.start():
                 print(
                     "[security] P2P не запущен: обязательная проверка безопасности "
@@ -3151,9 +3443,14 @@ class Shell:
 
     def _cmd_tsk_enable(self):
         status = self.sym.tsk_status()
-        if status["enabled"] or status.get("state_file"):
+        if status["enabled"]:
             print("[TSK] TSK уже создан. Повторное включение запрещено. Смотри: tsk status")
             return True
+        if status.get("state_file") or status.get("pinned"):
+            print("[TSK] Восстановление корня доверия")
+            print("  TSK был включён, но его файл не загружается или пропал.")
+            print("  Ключ будет выведен заново из secret.key — он совпадёт с отпечатком в журнале.")
+            print("  Повреждённые файлы не удаляются, а откладываются рядом (.corrupt-…).")
         print("[TSK] Включение корня доверия")
         print("  Ключ TSK выводится из secret.key Ядра — тот же файл, что хранит личность Сима.")
         print("  Восстановить TSK можно из резервной копии symbiont_data или из фразы восстановления.")
@@ -3430,14 +3727,50 @@ class Shell:
             stopped = self.sym.immunity_worker.stop()
             print("Автономный иммунитет выключен." if stopped else "Не удалось остановить, повтори.")
             return True
+        if action == "pgi":
+            result = self.sym.record_pgi_findings()
+            print(f"[иммунитет] Находки PGI записаны как подозрения: {result.get('recorded', 0)}"
+                  + (f" ({result['reason']})" if result.get("reason") else ""))
+            return True
+        if action == "drill":
+            return self._cmd_immunity_drill()
         if action != "scan":
-            print("Usage: immunity scan | immunity auto [on|off]")
+            print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill")
             return True
         print(json.dumps(
             self.sym.run_immunity_scan(),
             ensure_ascii=False,
             indent=2,
         ))
+        return True
+
+    def _cmd_immunity_drill(self):
+        print("[иммунитет] Учебный полигон: Сим ломает КОПИИ своих данных и смотрит, как запускается.")
+        print("  Живые данные не трогаются. Займёт несколько минут.")
+        if input("  Запустить? Напиши «да»: ").strip().lower() != "да":
+            print("  Отменено.")
+            return True
+        try:
+            report = self.sym.run_fault_drill()
+        except Exception as exc:
+            print(f"[иммунитет] Полигон не выполнен: {type(exc).__name__}: {exc}")
+            return True
+        print(f"  Файлов: {report.get('files')}, сценариев: {report.get('cases')}")
+        findings = report.get("findings") or []
+        print(f"  Находок: {len(findings)} (это подозрения, не доказанные нарушения)")
+        rules = {}
+        for item in findings:
+            rules.setdefault(item["rule_id"], []).append(item)
+        for rule, items in sorted(rules.items()):
+            print(f"  {rule}: {len(items)}")
+            for item in items[:6]:
+                where = f"{item['file']} ({item['fault']})" if item.get("file") else "без поломки"
+                print(f"    - {where}: {item['detail']}")
+            if len(items) > 6:
+                print(f"    ... и ещё {len(items) - 6}")
+        if report.get("evidence"):
+            print(f"  Записано в иммунную память и SIS: {report['evidence']['findings_recorded']}")
+        print(f"  Отчёт: {report.get('report_path')}")
         return True
 
     def _cmd_say(self, arg):
@@ -3804,6 +4137,8 @@ class Shell:
   tsk enable          — включить TSK (из secret.key, фраза — по желанию; один раз)
   memory-integrity baseline confirm — создать исходный манифест (однократно)
   immunity scan       — сканирование активной защиты
+  immunity pgi        — записать находки PGI в иммунную память (как подозрения)
+  immunity drill      — учебный полигон: сбои на копиях данных (по подтверждению)
   food / balance / status / verify / exit
 """)
 
@@ -3901,6 +4236,32 @@ def self_test():
 # MAIN
 # ============================================================
 
+def startup_failure_message(exc, root):
+    """Plain-words explanation when Symbiont refuses to start on damaged data."""
+    text = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, IdentityError) or "Identity" in type(exc).__name__:
+        what = "личность Сима (identity.json / secret.key) повреждена или неполна"
+    elif "EventJournal" in str(exc):
+        what = "журнал событий (events.log) повреждён, обрезан или удалён"
+    elif "memory.sqlite3" in str(exc):
+        what = "память Сима (memory.sqlite3) пропала или повреждена"
+    elif "malformed" in str(exc) or "DatabaseError" in text:
+        what = "одна из баз данных повреждена"
+    else:
+        what = "данные Сима не прошли проверку при запуске"
+    return "\n".join([
+        "",
+        "[СТОП] Сим не запущен: " + what + ".",
+        "  Ничего не перезаписано и не создано заново — так задумано,",
+        "  чтобы история и личность не подменились пустыми.",
+        f"  Папка данных: {root}",
+        f"  Подробности: {text[:300]}",
+        "  Что делать: восстанови папку данных из резервной копии,",
+        "  а повреждённую сохрани отдельно — она может понадобиться для разбора.",
+        "",
+    ])
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -3925,7 +4286,11 @@ def main():
         print("Неверная recovery phrase.")
         return
 
-    sym = Symbiont(Path(args.root))
+    try:
+        sym = Symbiont(Path(args.root))
+    except Exception as exc:
+        print(startup_failure_message(exc, Path(args.root)))
+        raise SystemExit(2)
     Shell(sym).run()
 
 

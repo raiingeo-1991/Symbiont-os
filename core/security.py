@@ -110,10 +110,16 @@ class MessageSigner:
 
     def _load_or_create(self):
         with self._lock:
+            self.quarantined = None
             if self.key_path.exists():
                 data = self.key_path.read_bytes()
                 if len(data) >= 32:
                     return data
+                # Too short to be a key: keep it aside, never overwrite it.
+                stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                target = self.key_path.with_name(f"{self.key_path.name}.corrupt-{stamp}")
+                os.replace(self.key_path, target)
+                self.quarantined = str(target)
 
             key = secrets.token_bytes(32)
             self.key_path.write_bytes(key)
