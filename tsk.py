@@ -383,6 +383,17 @@ class TrustedSecurityKernel:
         node_id = raw.get("node_id")
         self._validate_key_material(private_pem, public_pem, node_id)
 
+        # A state written for a different root must not replace a recovery-bound
+        # identity: a self-signed file proves internal consistency, not origin.
+        marker_path = self.root / "tsk_recovery_marker.json"
+        if marker_path.exists():
+            try:
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise TSKIntegrityError("TSK recovery marker is invalid") from exc
+            if not isinstance(marker, dict) or marker.get("node_id") != node_id:
+                raise TSKIntegrityError("TSK state does not match the recovery marker")
+
         # A persisted state without a signature is not trusted.
         signature = raw.get("signature", "")
         if not signature:
@@ -517,6 +528,21 @@ class TrustedSecurityKernel:
 
     def public_key_b64(self) -> str:
         return base64.b64encode(self.public_key_pem()).decode("ascii")
+
+    def public_key_fingerprint(self) -> str:
+        return hashlib.sha256(self.public_key_pem()).hexdigest()
+
+    @staticmethod
+    def expected_root_from_phrase(phrase: str) -> Dict[str, str]:
+        """Node ID and public-key fingerprint a phrase would produce; writes nothing."""
+        normalized = " ".join((phrase or "").strip().lower().split())
+        if len(normalized.split()) < 8:
+            raise TSKRecoveryError("Recovery phrase too short")
+        _, public = _Ed25519.from_seed(derive_seed_from_phrase(normalized))
+        return {
+            "node_id": _Ed25519.node_id_from_public(public),
+            "public_key_fingerprint": hashlib.sha256(public).hexdigest(),
+        }
 
     def sign(self, data: Any) -> str:
         """Sign arbitrary data (dict or bytes)."""
@@ -969,13 +995,54 @@ class TrustedSecurityKernel:
         instance.recover_from_phrase(phrase)
         return instance
 
+    @classmethod
+    def from_core_secret(
+        cls, core_secret_hex: str, root: str | Path = "symbiont_data"
+    ) -> "TrustedSecurityKernel":
+        """Restore a TSK identity from the Core secret (secret.key), never a random key.
+
+        The Core secret is itself derived from the owner's recovery phrase, so the
+        phrase and a backup of secret.key lead to the same TSK root.
+        """
+        instance = cls(root=root, auto_create=False)
+        if instance.state_path.exists():
+            instance._load_state()
+            instance._loaded = True
+        instance.recover_from_core_secret(core_secret_hex)
+        return instance
+
+    @staticmethod
+    def seed_from_core_secret(core_secret_hex: str) -> bytes:
+        value = str(core_secret_hex or "").strip().lower()
+        if len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
+            raise TSKRecoveryError("Core secret must be 64 hex characters")
+        return hmac.new(
+            bytes.fromhex(value), b"Symbiont/TSK/root-from-core-secret/v1", hashlib.sha256
+        ).digest()
+
+    @staticmethod
+    def expected_root_from_core_secret(core_secret_hex: str) -> Dict[str, str]:
+        """Node ID and public-key fingerprint the Core secret would produce; writes nothing."""
+        seed = TrustedSecurityKernel.seed_from_core_secret(core_secret_hex)
+        _, public = _Ed25519.from_seed(seed)
+        return {
+            "node_id": _Ed25519.node_id_from_public(public),
+            "public_key_fingerprint": hashlib.sha256(public).hexdigest(),
+        }
+
+    def recover_from_core_secret(self, core_secret_hex: str, *, allow_rekey: bool = False) -> bool:
+        seed = self.seed_from_core_secret(core_secret_hex)
+        return self._recover_from_seed(seed, allow_rekey=allow_rekey, method="core_secret")
+
     def recover_from_phrase(self, phrase: str, *, allow_rekey: bool = False) -> bool:
         """Restore a TSK identity, safely resuming an interrupted recovery."""
         normalized = " ".join((phrase or "").strip().lower().split())
         if len(normalized.split()) < 8:
             raise TSKRecoveryError("Recovery phrase too short")
-
         seed = derive_seed_from_phrase(normalized)
+        return self._recover_from_seed(seed, allow_rekey=allow_rekey, method="recovery_phrase")
+
+    def _recover_from_seed(self, seed: bytes, *, allow_rekey: bool, method: str) -> bool:
         binding = _sha256(seed + b"|tsk-binding")
         private, public = _Ed25519.from_seed(seed)
         expected_id = _Ed25519.node_id_from_public(public)
@@ -986,6 +1053,7 @@ class TrustedSecurityKernel:
                 "version": 1,
                 "node_id": expected_id,
                 "binding": binding,
+                "method": method,
                 "algorithm": "Ed25519",
                 "recovered_at": _now_iso(),
             }, indent=2)
@@ -1006,7 +1074,7 @@ class TrustedSecurityKernel:
                     str(marker.get("binding", "")), binding
                 ):
                     raise TSKRecoveryError(
-                        "Recovery phrase does not match the bound TSK identity"
+                        "Recovery material does not match the bound TSK identity"
                     )
 
             has_identity = bool(
@@ -1110,7 +1178,7 @@ class TrustedSecurityKernel:
             self._capabilities = dict(self.DEFAULT_CAPABILITIES)
             self._experience = ExperienceDigest()
             self._experience.add_event(
-                "tsk.recovered_from_phrase",
+                "tsk.recovered_from_phrase" if method == "recovery_phrase" else "tsk.recovered_from_core_secret",
                 {"binding": binding[:16], "node_id": self._node_id},
             )
             self._save_state()

@@ -117,10 +117,13 @@ def test_symbiont_core_loads_tsk_with_encrypted_node_identity(tmp_path):
     from symbiont_core import Symbiont
 
     root = tmp_path / "runtime"
-    TrustedSecurityKernel(root=root)
 
     first = Symbiont(root=root, show_recovery_phrase=False)
     try:
+        # TSK is enabled only by the owner, from the Core recovery phrase,
+        # and pinned in the journal; a planted state file is never loaded.
+        assert first.tsk is None
+        first.enable_tsk_from_phrase(first.identity.recovery_phrase)
         assert first.tsk is not None
         assert first.tsk_initialization_error is None
         assert first.scp_identity is not None

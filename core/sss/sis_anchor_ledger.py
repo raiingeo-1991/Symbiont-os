@@ -321,5 +321,14 @@ class AnchorLedger:
             self._verify_or_raise_unlocked()
             return record_hash
 
+    def entries(self) -> list[tuple[str, str]]:
+        """Verified (event_id, summary) pairs in ledger order."""
+        with self.lock, _exclusive_file_lock(self.lock_path):
+            self._verify_or_raise_unlocked()
+            rows = self.db.execute(
+                "SELECT event_id, summary FROM evidence ORDER BY sequence"
+            ).fetchall()
+        return [(row["event_id"], row["summary"]) for row in rows]
+
     def close(self) -> None:
         self.db.close()

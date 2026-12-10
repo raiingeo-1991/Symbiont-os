@@ -224,10 +224,48 @@ class ImmuneCycle:
         sis_integrity.anchor_evidence(item)
         return {"evidence_id": evidence_id, "incident_id": identity}
 
+    # Economy moved out of symbiont_core.py during decomposition (2026-12-09).
+    # Look where it lives now, then fall back to the old monolith.
+    ECONOMY_SOURCE_CANDIDATES = ("core/economy.py", "symbiont_core.py")
+
+    def _locate_class_source(self, class_name: str, candidates) -> str | None:
+        for relative in candidates:
+            path = (self.root / relative).resolve()
+            if not path.is_relative_to(self.root) or not path.is_file():
+                continue
+            try:
+                tree = ast.parse(path.read_bytes(), filename=str(path))
+            except SyntaxError:
+                continue
+            if any(
+                isinstance(node, ast.ClassDef) and node.name == class_name
+                for node in ast.walk(tree)
+            ):
+                return relative
+        return None
+
     def discover_economy_write_order(
-        self, relative_path: str = "symbiont_core.py"
+        self, relative_path: str | None = None
     ) -> dict[str, Any]:
-        """Find Economy methods that save state before appending an event."""
+        """Find Economy methods that save state before appending an event.
+
+        Without an explicit path, the file that actually defines Economy is
+        located. If none does, the report says so instead of silently
+        returning zero findings for a file that no longer holds the class.
+        """
+        if relative_path is None:
+            relative_path = self._locate_class_source(
+                "Economy", self.ECONOMY_SOURCE_CANDIDATES
+            )
+            if relative_path is None:
+                return {
+                    "rule_id": "ECONOMY-SAVE-BEFORE-JOURNAL",
+                    "status": "class_not_found",
+                    "source": None,
+                    "source_sha256": "",
+                    "findings": [],
+                    "finding_count": 0,
+                }
         path = (self.root / relative_path).resolve()
         if not path.is_relative_to(self.root):
             raise ValueError("Source path must remain inside project root")
@@ -284,6 +322,7 @@ class ImmuneCycle:
 
         return {
             "rule_id": "ECONOMY-SAVE-BEFORE-JOURNAL",
+            "status": "scanned",
             "source": str(path.relative_to(self.root)),
             "source_sha256": self._sha256(raw),
             "findings": findings,
@@ -327,6 +366,22 @@ class ImmuneCycle:
                         "reason": "baseline_manifest_missing",
                         "baseline_created": False,
                     })
+                elif callable(getattr(memory_integrity, "baseline_status", None)):
+                    # Memory Integrity v2 reports its own owner-facing states.
+                    state = memory_integrity.baseline_status()
+                    status_name = str(state.get("status", ""))
+                    if status_name == "BASELINE_OUTDATED":
+                        add("memory_integrity", "UNKNOWN", {
+                            "reason": "baseline_outdated",
+                            "baseline_created": True,
+                        })
+                    elif status_name in {"VALID", "PENDING_CONFIRMATION"}:
+                        # Records waiting for the owner are not a violation.
+                        add("memory_integrity", "PASS", state)
+                    elif state.get("valid") is False:
+                        add("memory_integrity", "FAIL", state)
+                    else:
+                        add("memory_integrity", "UNKNOWN", state)
                 else:
                     result = memory_integrity.verify()
                     if result.get("valid") is True:
@@ -398,6 +453,22 @@ class ImmuneCycle:
                     "error": str(exc),
                 })
 
+        # SSS is one chain: events -> Immune Memory -> SIS anchors. The keyed
+        # anchors only protect evidence when compared with Immune Memory.
+        cross_check = getattr(sis_integrity, "cross_check", None)
+        if immune_memory is not None and callable(cross_check):
+            try:
+                result = cross_check(immune_memory)
+                add(
+                    "sss_anchor_cross_check",
+                    "PASS" if result.get("valid") is True else "FAIL",
+                    result,
+                )
+            except Exception as exc:
+                add("sss_anchor_cross_check", "ERROR", {
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
         summary = {
             "pass": sum(item["status"] == "PASS" for item in checks),
             "fail": sum(item["status"] == "FAIL" for item in checks),

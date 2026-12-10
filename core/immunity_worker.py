@@ -1,0 +1,155 @@
+"""Autonomous active-immunity loop.
+
+Owner's design: the immune system works on its own, not only on command.
+It stays within the PGI/SLCA boundaries: discovery and diagnostics are
+read-only, candidate patches are never evaluated or applied here, and the
+owner is told when something new appears. Detection never grants the right
+to fix.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from core.utils import now_iso
+
+
+class ImmunityWorker:
+    """Runs the read-only immunity scan periodically and raises owner alerts."""
+
+    def __init__(self, run_scan, journal, interval_seconds=6 * 3600.0,
+                 first_delay_seconds=120.0):
+        self.run_scan = run_scan
+        self.journal = journal
+        self.interval_seconds = max(0.01, float(interval_seconds))
+        self.first_delay_seconds = max(0.0, float(first_delay_seconds))
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread = None
+        self._last_run = None
+        self._last_error = None
+        self._last_summary = None
+        self._previous_candidates = None
+        self._runs = 0
+        self._alerts = []
+
+    # ------------------------------------------------------------------
+
+    def start(self):
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return True
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                name="SymbiontImmunityWorker",
+                daemon=True,
+            )
+            self._thread.start()
+        try:
+            self.journal.append("immunity.worker.started", {
+                "interval_seconds": self.interval_seconds,
+                "first_delay_seconds": self.first_delay_seconds,
+            })
+        except Exception:
+            pass
+        return True
+
+    def _run(self):
+        if self._stop_event.wait(self.first_delay_seconds):
+            return
+        while True:
+            self.run_once()
+            if self._stop_event.wait(self.interval_seconds):
+                return
+
+    def run_once(self):
+        """One autonomous cycle; never raises into the background thread."""
+        try:
+            summary = self.run_scan()
+        except Exception as exc:
+            with self._lock:
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                self._last_run = now_iso()
+            self._alert("scan_failed", {"error_type": type(exc).__name__})
+            return None
+
+        reasons = []
+        if summary.get("errors"):
+            reasons.append("errors")
+        if summary.get("integrity_fail", 0) > 0:
+            reasons.append("integrity_fail")
+        candidates = int(summary.get("candidate_count", 0))
+        with self._lock:
+            previous = self._previous_candidates
+            self._previous_candidates = candidates
+            self._last_summary = dict(summary)
+            self._last_error = None
+            self._last_run = now_iso()
+            self._runs += 1
+        if previous is not None and candidates > previous:
+            reasons.append("new_candidates")
+
+        try:
+            self.journal.append("immunity.cycle.completed", {
+                "candidate_count": candidates,
+                "integrity_fail": summary.get("integrity_fail", 0),
+                "error_count": len(summary.get("errors") or []),
+            })
+        except Exception:
+            pass
+        if reasons:
+            self._alert(",".join(reasons), {
+                "candidate_count": candidates,
+                "previous_candidate_count": previous,
+                "integrity_fail": summary.get("integrity_fail", 0),
+                "errors": list(summary.get("errors") or [])[:5],
+            })
+        return summary
+
+    def _alert(self, reason, details):
+        alert = {"at": now_iso(), "reason": reason, **details}
+        with self._lock:
+            self._alerts.append(alert)
+            del self._alerts[:-20]
+        try:
+            self.journal.append("security.immunity.alert", alert)
+        except Exception:
+            pass
+
+    def pop_alerts(self):
+        """Alerts not yet shown to the owner."""
+        with self._lock:
+            alerts, self._alerts = self._alerts, []
+        return alerts
+
+    def stop(self, timeout=10.0):
+        with self._lock:
+            thread = self._thread
+            if thread is None:
+                return True
+            self._stop_event.set()
+        if thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, float(timeout)))
+        stopped = not thread.is_alive()
+        if stopped:
+            with self._lock:
+                if self._thread is thread:
+                    self._thread = None
+            try:
+                self.journal.append("immunity.worker.stopped", {})
+            except Exception:
+                pass
+        return stopped
+
+    def status(self):
+        with self._lock:
+            return {
+                "running": self._thread is not None and self._thread.is_alive(),
+                "interval_seconds": self.interval_seconds,
+                "runs": self._runs,
+                "last_run": self._last_run,
+                "last_error": self._last_error,
+                "last_summary": self._last_summary,
+                "unread_alerts": len(self._alerts),
+            }

@@ -37,6 +37,77 @@ from core.memory_record import MemoryRecord  # noqa: E402,F401
 from core.wallet import Wallet  # noqa: E402,F401
 
 try:
+    from pgi.symbiont_snapshot_adapter import SymbiontSnapshotAdapter
+    SymbiontPGIAdapter = SymbiontSnapshotAdapter
+except Exception:
+    SymbiontPGIAdapter = None
+
+try:
+    from pgi.contracts import (
+        MemoryJournalProbe as PGIMemoryJournalProbe,
+        default_contract as pgi_memory_journal_contract,
+        baseline_threshold as pgi_baseline_threshold,
+    )
+except Exception:
+    PGIMemoryJournalProbe = None
+    pgi_memory_journal_contract = None
+    pgi_baseline_threshold = None
+
+try:
+    from pgi.contracts import (
+        gradient as pgi_gradient,
+        evaluate_report_scenarios as pgi_transition_scenarios,
+    )
+except Exception:
+    pgi_gradient = None
+    pgi_transition_scenarios = None
+
+try:
+    from pgi.contracts import ForecastLedger as PGIForecastLedger
+except Exception:
+    PGIForecastLedger = None
+
+try:
+    from pgi.contracts import ImmuneChainProbe as PGIImmuneChainProbe
+except Exception:
+    PGIImmuneChainProbe = None
+
+try:
+    from pgi.contracts import ContinuityChainProbe as PGIContinuityChainProbe
+except Exception:
+    PGIContinuityChainProbe = None
+
+try:
+    from pgi.contracts import PermissionChainProbe as PGIPermissionChainProbe
+except Exception:
+    PGIPermissionChainProbe = None
+
+try:
+    from pgi.contracts import SolutionCheck as PGISolutionCheck
+except Exception:
+    PGISolutionCheck = None
+
+PGI_FORECAST_OUTCOME_LABELS = {
+    "CONFIRMED": "сбылся",
+    "NOT_CONFIRMED": "не сбылся",
+    "UNVERIFIED": "не проверяется по фактам",
+    "PENDING": "ждёт",
+}
+
+PGI_SCENARIO_LABELS = {
+    "SUPPORTED": "поддержан",
+    "WEAKENED": "ослаблен",
+    "CONFLICTED": "противоречив",
+    "OPEN": "открыт",
+}
+
+# Порог доставки MemoryVault -> EventJournal берётся из измеренного baseline:
+# p95 наблюдаемых задержек x множитель, но не меньше нижней границы.
+PGI_TRANSITION_BASELINE_MULTIPLIER = 10
+PGI_TRANSITION_BASELINE_FLOOR_SECONDS = 1.0
+PGI_TRANSITION_BASELINE_MIN_SAMPLES = 5
+
+try:
     from local_reasoning_adapter import infer_rule_state, rule_subject, state_subject
 except Exception:
     infer_rule_state = None
@@ -122,6 +193,10 @@ try:
 except Exception:
     TrustedSecurityKernel = None
     TSKError = Exception
+
+
+class TSKPinError(Exception):
+    """TSK state is not the one the owner enabled (missing or mismatched journal pin)."""
 
 try:
     import sys
@@ -1006,6 +1081,7 @@ from core.economy import Economy, EconomyStateError  # noqa: E402,F401
 # ============================================================
 
 from core.proactive_worker import ProactiveWorker  # noqa: E402,F401
+from core.immunity_worker import ImmunityWorker  # noqa: E402,F401
 
 
 # ============================================================
@@ -1382,6 +1458,17 @@ class Symbiont:
             if enabled else self.proactive_worker.stop()
         )
 
+        # Active immunity works on its own (owner's design). It is created
+        # here but started only by the interactive Shell, so library use and
+        # tests do not spawn scans. Read-only: it never evaluates patches.
+        self.immunity_worker = ImmunityWorker(
+            self._autonomous_immunity_scan, self.journal,
+        )
+        if self.background_lifecycle is not None:
+            self.background_lifecycle.register(
+                "immunity_worker", self.immunity_worker.stop
+            )
+
         # Restore derived semantic context from persistent Core sources.
         # ContextBus remains a runtime view; MemoryVault remains authoritative.
         self.mind._build_semantic_context()
@@ -1461,33 +1548,20 @@ class Symbiont:
         )
         self.quests = QuestBoard(quest_context)
         # TSK is optional and non-destructive:
-        # Load only an existing, integrity-checked TSK state.
-        # Never derive a separate TSK identity implicitly from Core's phrase.
+        # Load only an existing, integrity-checked TSK state that matches the
+        # fingerprint pinned in the verified EventJournal when TSK was enabled.
+        # Never derive a TSK identity implicitly; enabling is an owner action
+        # (enable_tsk_from_phrase).
         self.tsk = None
         self.tsk_initialization_error = None
         if TrustedSecurityKernel is not None:
             try:
                 tsk_state_path = self.root / "tsk_state.json"
                 if tsk_state_path.exists():
-                    self.tsk = TrustedSecurityKernel(root=self.root)
-
-                if self.tsk is not None:
-                    self.tsk.record_identity_observation(
-                        identity_type="CoreIdentity",
-                        identity_id=self.identity.id(),
-                        public_key_fingerprint=hashlib.sha256(
-                            str(self.identity.public_key()).encode("utf-8")
-                        ).hexdigest(),
-                        source="identity.json",
-                        reason=(
-                            "legacy_core_identity_requires_explicit_"
-                            "cryptographic_binding"
-                        ),
-                    )
-                    if self.scp_identity is not None:
-                        # Pass the live identity interface: encrypted-at-rest
-                        # NodeIdentity intentionally never exports its private key.
-                        self.tsk.adopt_node_identity(self.scp_identity)
+                    candidate = TrustedSecurityKernel(root=self.root, auto_create=False)
+                    candidate._load_state()
+                    self._verify_tsk_pin(candidate)
+                    self._attach_tsk(candidate)
             except Exception as exc:
                 self.tsk = None
                 self.tsk_initialization_error = type(exc).__name__
@@ -1770,6 +1844,139 @@ class Symbiont:
         result["links"] = links
         return result
 
+    # ---------- TSK: owner-enabled root of trust ----------
+
+    TSK_PIN_EVENT = "tsk.enabled"
+
+    def _tsk_pin_from_journal(self):
+        """Latest TSK pin from the verified journal, or None. Raises if journal is corrupt."""
+        pin = None
+        for event in self.journal.all_events():
+            if event.get("type") == self.TSK_PIN_EVENT and isinstance(event.get("payload"), dict):
+                pin = event["payload"]
+        return pin
+
+    def _verify_tsk_pin(self, tsk):
+        pin = self._tsk_pin_from_journal()
+        if pin is None:
+            raise TSKPinError("TSK state has no pin in EventJournal")
+        if (
+            pin.get("node_id") != tsk.node_id()
+            or not hmac.compare_digest(
+                str(pin.get("public_key_fingerprint", "")), tsk.public_key_fingerprint()
+            )
+        ):
+            raise TSKPinError("TSK state does not match the pinned fingerprint")
+        return pin
+
+    def _attach_tsk(self, tsk):
+        tsk.record_identity_observation(
+            identity_type="CoreIdentity",
+            identity_id=self.identity.id(),
+            public_key_fingerprint=hashlib.sha256(
+                str(self.identity.public_key()).encode("utf-8")
+            ).hexdigest(),
+            source="identity.json",
+            reason=(
+                "legacy_core_identity_requires_explicit_"
+                "cryptographic_binding"
+            ),
+        )
+        if self.scp_identity is not None:
+            # Pass the live identity interface: encrypted-at-rest
+            # NodeIdentity intentionally never exports its private key.
+            tsk.adopt_node_identity(self.scp_identity)
+        self.tsk = tsk
+        self.tsk_initialization_error = None
+
+    def enable_tsk(self, phrase=None):
+        """Owner action: create a TSK root bound to the Core secret and pin it.
+
+        With a phrase: the phrase must reproduce this Core identity exactly.
+        Without a phrase: the existing secret.key is used. Both paths give the
+        same TSK root, because secret.key is derived from the phrase. Neither
+        the phrase nor the secret is stored in TSK or written to the journal.
+        """
+        if TrustedSecurityKernel is None:
+            raise TSKError("TSK module is unavailable")
+        if (self.root / "tsk_state.json").exists():
+            raise TSKError("TSK state already exists; enabling twice is refused")
+        core_secret = self.identity.secret_key()
+        if phrase is not None:
+            normalized = " ".join((phrase or "").strip().lower().split())
+            if not validate_recovery_phrase(normalized):
+                raise TSKError("Recovery phrase checksum is invalid")
+            ids = derive_identity(derive_master_seed(normalized))
+            if not (
+                hmac.compare_digest(ids["symbiont_id"], self.identity.id())
+                and hmac.compare_digest(ids["public_key"], str(self.identity.public_key()))
+                and hmac.compare_digest(ids["secret_key"], core_secret)
+            ):
+                raise TSKError("Recovery phrase does not belong to this Symbiont")
+            method = "core_secret_confirmed_by_phrase"
+        else:
+            method = "core_secret"
+        if not core_secret:
+            raise TSKError("Core secret is missing")
+
+        expected = TrustedSecurityKernel.expected_root_from_core_secret(core_secret)
+        # Pin first: if creation is interrupted, retrying derives the same key.
+        pin = self._tsk_pin_from_journal()
+        if pin is None or pin.get("node_id") != expected["node_id"]:
+            self.journal.append(self.TSK_PIN_EVENT, {
+                "node_id": expected["node_id"],
+                "public_key_fingerprint": expected["public_key_fingerprint"],
+                "core_id": self.identity.id(),
+                "method": method,
+                "actor": "owner_shell",
+            })
+        tsk = TrustedSecurityKernel.from_core_secret(core_secret, root=self.root)
+        self._verify_tsk_pin(tsk)
+        self._attach_tsk(tsk)
+        return self.tsk_status()
+
+    def enable_tsk_from_phrase(self, phrase):
+        return self.enable_tsk(phrase)
+
+    def _tsk_marker_method(self):
+        try:
+            return json.loads(
+                (self.root / "tsk_recovery_marker.json").read_text(encoding="utf-8")
+            ).get("method")
+        except Exception:
+            return None
+
+    def tsk_status(self):
+        """Read-only TSK status for the owner."""
+        state_exists = (self.root / "tsk_state.json").exists()
+        result = {
+            "enabled": self.tsk is not None,
+            "state_file": state_exists,
+            "initialization_error": self.tsk_initialization_error,
+        }
+        try:
+            pin = self._tsk_pin_from_journal()
+        except Exception as exc:
+            pin = None
+            result["pin_error"] = type(exc).__name__
+        result["pinned"] = pin is not None
+        if pin is not None:
+            result["pinned_node_id"] = pin.get("node_id")
+        tsk = self.tsk
+        if tsk is not None:
+            result.update({
+                "node_id": tsk.node_id(),
+                "public_key_fingerprint": tsk.public_key_fingerprint(),
+                "pin_matches": bool(pin) and pin.get("node_id") == tsk.node_id()
+                and pin.get("public_key_fingerprint") == tsk.public_key_fingerprint(),
+                "state_integrity": tsk.get_integrity_status().get("status"),
+                "recovery_bound": (self.root / "tsk_recovery_marker.json").exists(),
+                "derivation": (pin or {}).get("method") or self._tsk_marker_method(),
+                "trusted_peers": len(tsk.list_trusted(1.0)),
+                "identity_bindings": len(tsk.list_identity_bindings()),
+            })
+        return result
+
     def remember(self, text, kind="general", importance=5, tags=None):
         return self.memory.remember(text=text, kind=kind, importance=importance,
                                     tags=tags, source="human")
@@ -1902,6 +2109,26 @@ class Symbiont:
             "actor": "owner_shell",
         })
         return self.memory_integrity_status
+
+    def _autonomous_immunity_scan(self):
+        """Read-only cycle for ImmunityWorker: discovery and diagnostics only."""
+        report = self.run_immunity_scan()
+        checks = report.get("integrity_diagnostics", {}).get("checks", [])
+        scan_evidence = report.get("scan_evidence") or {}
+        return {
+            "ok": report.get("ok"),
+            "errors": list(report.get("errors") or []),
+            "integrity_fail": sum(item.get("status") == "FAIL" for item in checks),
+            "candidate_count": int(scan_evidence.get("candidate_count", 0)),
+            "result": report.get("result"),
+        }
+
+    def start_autonomous_immunity(self):
+        """Start the autonomous immunity loop unless the owner turned it off."""
+        flag = os.getenv("SYMBIONT_IMMUNITY_AUTONOMOUS", "1").strip().lower()
+        if flag in {"0", "false", "no", "off"}:
+            return False
+        return self.immunity_worker.start()
 
     def run_immunity_scan(
         self,
@@ -2301,6 +2528,17 @@ class Symbiont:
             else None
         )
 
+        # SIS anchors are only meaningful when compared with Immune Memory.
+        cross_check = None
+        if self.immune_memory is not None and self.sis_integrity is not None:
+            try:
+                cross_check = self.sis_integrity.cross_check(self.immune_memory)
+            except Exception as exc:
+                cross_check = {
+                    "valid": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+
         component_errors = bool(
             immune_memory_status["error"] or sis_integrity_status["error"]
         )
@@ -2309,6 +2547,7 @@ class Symbiont:
             or immune_memory_status["verified"] is False
             or sis_integrity_status.get("valid") is False
             or count_mismatch is True
+            or (cross_check is not None and cross_check.get("valid") is False)
         )
 
         if integrity_failure:
@@ -2332,6 +2571,7 @@ class Symbiont:
             "immune_memory": immune_memory_status,
             "sis_integrity": sis_integrity_status,
             "evidence_count_mismatch": count_mismatch,
+            "anchor_cross_check": cross_check,
         }
 
         return {
@@ -2349,6 +2589,7 @@ class Symbiont:
             "motivations": self.mind.motivations,
             "proactive": self.mind.proactive,
             "proactive_worker": self.proactive_worker.status(),
+            "immunity_worker": self.immunity_worker.status(),
             "memory_count": self.memory.count(),
             "memory_integrity": dict(self.memory_integrity_status),
             "memory_v2": (
@@ -2403,6 +2644,7 @@ class Symbiont:
         results = []
         for component in (
             getattr(self, "proactive_worker", None),
+            getattr(self, "immunity_worker", None),
             getattr(self, "listener", None),
             getattr(self, "p2p", None),
         ):
@@ -2510,6 +2752,7 @@ class Shell:
         'quit': "_cmd_exit",
         'help': "_cmd_help",
         'status': "_cmd_status",
+        'pgi': "_cmd_pgi",
         'permission': "_cmd_permission",
         'memory-integrity': "_cmd_memory_integrity",
         'immunity': "_cmd_immunity",
@@ -2562,6 +2805,7 @@ class Shell:
         'location': "_cmd_location",
         'vibrate': "_cmd_vibrate",
         'body_info': "_cmd_body_info",
+        'tsk': "_cmd_tsk",
     }
 
     def __init__(self, sym): self.sym = sym
@@ -2612,6 +2856,10 @@ class Shell:
                     "[security] P2P не запущен: обязательная проверка безопасности "
                     "не пройдена либо сеть уже активна. Подробности см. в status."
                 )
+            if self.sym.start_autonomous_immunity():
+                hours = self.sym.immunity_worker.interval_seconds / 3600
+                print(f"[иммунитет] автономная проверка включена: каждые {hours:g} ч "
+                      "(только чтение; immunity auto — статус)")
             try:
                 last = self.sym.memory.last_night_report()
                 if not last and self.sym.memory.count() > 3:
@@ -2624,6 +2872,7 @@ class Shell:
                 cleaned = clean_input(raw)
                 if not cleaned: continue
                 if self.sym.listener.is_active(): self.sym.listener.feed(cleaned)
+                self._show_immunity_alerts()
                 try:
                     if not self.execute(cleaned): break
                 except Exception as exc:
@@ -2650,6 +2899,429 @@ class Shell:
 
     def _cmd_status(self, arg):
         print(json.dumps(self.sym.status(), ensure_ascii=False, indent=2)); return True
+
+    def _cmd_pgi(self, arg):
+        sub = (arg or "").strip().lower()
+        if sub in ("transition", "переход"):
+            return self._cmd_pgi_transition()
+        if sub in ("forecast", "прогноз"):
+            return self._cmd_pgi_forecast()
+        if sub in ("learning", "обучение"):
+            return self._cmd_pgi_learning()
+        if sub in ("immune", "иммунитет"):
+            return self._cmd_pgi_chain("immune")
+        if sub in ("continuity", "непрерывность"):
+            return self._cmd_pgi_chain("continuity")
+        if sub in ("permissions", "разрешения"):
+            return self._cmd_pgi_chain("permissions")
+        if sub in ("all", "всё", "все"):
+            return self._cmd_pgi_all()
+        if sub.split(" ", 1)[0] in ("validate", "проверить"):
+            return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
+        if sub:
+            print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
+                  "pgi immune | pgi continuity | pgi permissions | pgi all | pgi validate <proposal.json>")
+            return True
+        if SymbiontPGIAdapter is None:
+            print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
+            return True
+
+        try:
+            snapshot = SymbiontPGIAdapter(self.sym).capture_snapshot()
+            print(json.dumps(snapshot, ensure_ascii=False, indent=2))
+        except Exception as exc:
+            print(f"[PGI] Ошибка: {type(exc).__name__}")
+
+        return True
+
+    def _pgi_transition_report(self):
+        """Read-only check of MemoryVault -> EventJournal. Nothing is saved."""
+        if PGIMemoryJournalProbe is None:
+            return None
+        vault = getattr(self.sym, "memory", None)
+        journal = getattr(self.sym, "journal", None)
+        probe = PGIMemoryJournalProbe(vault, journal)
+        window = None
+        baseline_note = None
+        try:
+            window = pgi_baseline_threshold(
+                probe.observed_delays(),
+                unit="seconds",
+                multiplier=PGI_TRANSITION_BASELINE_MULTIPLIER,
+                floor=PGI_TRANSITION_BASELINE_FLOOR_SECONDS,
+                min_samples=PGI_TRANSITION_BASELINE_MIN_SAMPLES,
+            )
+        except ValueError as exc:
+            baseline_note = str(exc)
+        report = PGIMemoryJournalProbe(
+            vault, journal, pgi_memory_journal_contract(window)
+        ).check()
+        report["baseline_note"] = baseline_note
+        if pgi_gradient is not None:
+            report["delay_gradient"] = pgi_gradient(
+                probe.delay_series(), metric="delivery_delay", unit="seconds"
+            )
+        if pgi_transition_scenarios is not None:
+            report["scenarios"] = pgi_transition_scenarios(report)
+        return report
+
+    def _cmd_pgi_transition(self):
+        if PGIMemoryJournalProbe is None:
+            print("[PGI] Модуль pgi.contracts недоступен. Проверь PYTHONPATH.")
+            return True
+        try:
+            report = self._pgi_transition_report()
+        except Exception as exc:
+            print(f"[PGI] Ошибка: {type(exc).__name__}")
+            return True
+
+        window = (report.get("contract") or {}).get("delivery_window")
+        print("[PGI] Переход MemoryVault -> EventJournal (только чтение, без сохранения)")
+        print(f"  Итог: {report.get('status')}")
+        if report.get("reason"):
+            print(f"  Причина: {report['reason']}")
+        if window:
+            print(f"  Порог доставки: {window['value']:.3g} с ({window['source']})")
+            print(f"    источник: {window['source_ref']}")
+        else:
+            print("  Порог доставки: не задан — время доставки не оценивается")
+            if report.get("baseline_note"):
+                print(f"    причина: {report['baseline_note']}")
+        counts = report.get("counts") or {}
+        if counts:
+            print("  Записи: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        delay = report.get("delay_summary") or {}
+        if delay.get("max_seconds") is not None:
+            print(f"  Задержки: замеров {delay['samples']}, максимум {delay['max_seconds']:.3g} с")
+        outbox = report.get("outbox_status") or {}
+        if outbox:
+            print(f"  Квитанций в ожидании: {outbox.get('pending')}"
+                  + (f", последняя ошибка: {outbox['last_error']}" if outbox.get("last_error") else ""))
+        grad = report.get("delay_gradient") or {}
+        if grad.get("status") == "AVAILABLE":
+            line = (f"  Динамика задержки: скорость {grad['latest_velocity']:+.3g} с/с"
+                    f" (за {grad['latest_interval_seconds']:.3g} с между замерами)")
+            if grad.get("latest_acceleration") is not None:
+                line += f", ускорение {grad['latest_acceleration']:+.3g} с/с²"
+            print(line)
+            jump = grad.get("largest_jump") or {}
+            if jump:
+                print(f"    наибольший скачок: {jump['delta']:+.3g} с ({jump['at']})")
+        elif grad:
+            print("  Динамика задержки: недостаточно замеров")
+        scenarios = {item["record_id"]: item for item in report.get("scenarios") or []}
+        findings = report.get("findings") or []
+        for item in findings[:20]:
+            print(f"  - {item['status']}: {item['reason']} ({item.get('record_id')})")
+            scen = scenarios.get(item.get("record_id"))
+            if scen:
+                parts = [
+                    f"{s['scenario']} {PGI_SCENARIO_LABELS.get(s['assessment'], s['assessment'])}"
+                    for s in scen["scenarios"]
+                ]
+                print("      сценарии: " + ", ".join(parts) + " (вероятность не оценена)")
+                if scen.get("note"):
+                    print(f"      {scen['note']}")
+        if len(findings) > 20:
+            print(f"  ... и ещё {len(findings) - 20}")
+        if scenarios:
+            print("  Сценарии: A задержка, B потеря, C рассогласование, D источник недоступен.")
+        return True
+
+    def _pgi_forecast_ledger(self):
+        root = getattr(self.sym, "root", None)
+        if PGIForecastLedger is None or root is None:
+            return None
+        # TSK only signs; forecasts never live inside the TSK state.
+        signer = getattr(self.sym, "tsk", None)
+        return PGIForecastLedger(Path(root) / "pgi" / "forecasts.jsonl", signer=signer)
+
+    def _cmd_pgi_forecast(self):
+        """Owner-triggered: store new scenario forecasts and evaluate open ones from facts."""
+        if PGIMemoryJournalProbe is None or pgi_transition_scenarios is None:
+            print("[PGI] Модуль pgi.contracts недоступен. Проверь PYTHONPATH.")
+            return True
+        ledger = self._pgi_forecast_ledger()
+        if ledger is None:
+            print("[PGI] Журнал прогнозов недоступен.")
+            return True
+        try:
+            report = self._pgi_transition_report()
+            new = ledger.record_forecasts(report, report.get("scenarios") or [])
+            # Outcomes are judged with the same threshold the forecasts were made with.
+            probe = PGIMemoryJournalProbe(
+                getattr(self.sym, "memory", None), getattr(self.sym, "journal", None),
+                pgi_memory_journal_contract(self._pgi_window_from_report(report)),
+            )
+            done = ledger.evaluate(probe.check(include_pass=True))
+            integrity = ledger.verify()
+        except Exception as exc:
+            print(f"[PGI] Прогнозы не записаны: {type(exc).__name__}: {exc}")
+            return True
+        print("[PGI] Журнал прогнозов (запись по команде владельца)")
+        print(f"  Файл: {ledger.path}")
+        print(f"  Итог проверки перехода: {report.get('status')}")
+        print(f"  Новых прогнозов: {len(new)}")
+        print(f"  Подведено итогов: {len(done)}")
+        for item in done[:20]:
+            label = PGI_FORECAST_OUTCOME_LABELS.get(item["outcome"], item["outcome"])
+            print(f"  - {item['forecast_id']}: {label} — {item['rationale']}")
+        if new or done:
+            if integrity.get("signatures_checked"):
+                print(f"  Подпись TSK: подписано {integrity.get('signed')}, без подписи {integrity.get('unsigned')}")
+            else:
+                print("  Подпись TSK: TSK не включён — записи сохранены без подписи")
+        if not new and not done:
+            print("  Нечего записывать: нет новых ситуаций и нет прогнозов, итог которых известен.")
+        return True
+
+    def _pgi_window_from_report(self, report):
+        window = (report.get("contract") or {}).get("delivery_window")
+        if not window:
+            return None
+        from pgi.contracts import Threshold, ThresholdSource
+        return Threshold(window["value"], window["unit"],
+                         ThresholdSource(window["source"]), window["source_ref"])
+
+    def _cmd_pgi_learning(self):
+        """Read-only: forecast statistics and ledger integrity."""
+        ledger = self._pgi_forecast_ledger()
+        if ledger is None:
+            print("[PGI] Журнал прогнозов недоступен. Проверь PYTHONPATH.")
+            return True
+        if not ledger.path.exists():
+            print("[PGI] Прогнозов пока нет. Записать: pgi forecast")
+            return True
+        summary = ledger.summary()
+        integrity = summary.get("integrity") or {}
+        print("[PGI] Обучение: прогноз против факта (только чтение)")
+        if summary.get("status") != "AVAILABLE":
+            print(f"  Целостность журнала нарушена: {integrity.get('error')}")
+            print("  Статистика не выводится: повреждённым данным доверять нельзя.")
+            return True
+        print(f"  Прогнозов: {summary['forecasts']}, итог подведён: {summary['evaluated']}, ждут: {summary['pending']}")
+        if integrity.get("signatures_checked"):
+            print(f"  Подпись TSK: подписано {integrity.get('signed')}, без подписи {integrity.get('unsigned')}")
+        else:
+            print(f"  Подпись TSK: не проверяется (TSK не включён); без подписи {integrity.get('unsigned')}")
+        for row in summary.get("calibration") or []:
+            share = row.get("confirmed_share")
+            share_text = f", сбылось {share:.0%}" if share is not None else ""
+            assessment = PGI_SCENARIO_LABELS.get(row["assessment"], row["assessment"])
+            print(f"  {row['scenario']} ({assessment}): сбылся {row['CONFIRMED']}, не сбылся {row['NOT_CONFIRMED']}, "
+                  f"не проверяется {row['UNVERIFIED']}, ждёт {row['PENDING']}{share_text}")
+        print("  Это частота на малой выборке, а не вероятность.")
+        return True
+
+    def _cmd_tsk(self, arg):
+        sub = (arg or "").strip().lower()
+        if sub in ("", "status", "статус"):
+            return self._cmd_tsk_status()
+        if sub in ("enable", "включить"):
+            return self._cmd_tsk_enable()
+        print("Usage: tsk status | tsk enable")
+        return True
+
+    def _cmd_tsk_status(self):
+        status = self.sym.tsk_status()
+        print("[TSK] Корень доверия (только чтение)")
+        if not status["enabled"]:
+            print("  Состояние: не включён")
+            if status.get("state_file"):
+                print(f"  Файл tsk_state.json есть, но не принят: {status.get('initialization_error')}")
+            elif status.get("pinned"):
+                print("  В журнале есть отпечаток, а файла нет: включение не завершено — повтори tsk enable")
+            else:
+                print("  Включить: tsk enable")
+            return True
+        print("  Состояние: включён")
+        print(f"  ID: {status['node_id']}")
+        print(f"  Отпечаток ключа: {status['public_key_fingerprint'][:16]}…")
+        print(f"  Совпадает с отпечатком в журнале: {'да' if status['pin_matches'] else 'НЕТ'}")
+        print(f"  Подпись файла: {status['state_integrity']}")
+        derivation = {
+            "core_secret": "из secret.key (восстановление: резервная копия или фраза)",
+            "core_secret_confirmed_by_phrase": "из secret.key, подтверждено фразой",
+            "recovery_phrase": "из фразы напрямую",
+        }.get(status.get("derivation"), "неизвестно")
+        print(f"  Ключ выведен: {derivation}")
+        print(f"  Восстанавливается без случайности: {'да' if status['recovery_bound'] else 'нет'}")
+        print(f"  Доверенных узлов: {status['trusted_peers']}, записей о личностях: {status['identity_bindings']}")
+        return True
+
+    def _cmd_tsk_enable(self):
+        status = self.sym.tsk_status()
+        if status["enabled"] or status.get("state_file"):
+            print("[TSK] TSK уже создан. Повторное включение запрещено. Смотри: tsk status")
+            return True
+        print("[TSK] Включение корня доверия")
+        print("  Ключ TSK выводится из secret.key Ядра — тот же файл, что хранит личность Сима.")
+        print("  Восстановить TSK можно из резервной копии symbiont_data или из фразы восстановления.")
+        print("  Отпечаток ключа запишется в журнал событий; подменённый файл TSK не будет принят.")
+        answer = input("  Включить TSK? Напиши «да»: ").strip().lower()
+        if answer != "да":
+            print("  Отменено.")
+            return True
+        import getpass
+        phrase = getpass.getpass(
+            "  Фраза восстановления для проверки (ввод скрыт; Enter — если фразы нет): "
+        )
+        try:
+            result = self.sym.enable_tsk(phrase if phrase.strip() else None)
+        except Exception as exc:
+            # Never echo the phrase: only fixed, known refusal reasons are shown.
+            reasons = {
+                "Recovery phrase checksum is invalid": "фраза введена с ошибкой (не сходится контрольное слово)",
+                "Recovery phrase does not belong to this Symbiont": "это не фраза этого Сима",
+                "TSK state already exists; enabling twice is refused": "TSK уже создан",
+                "TSK module is unavailable": "модуль TSK недоступен",
+                "Core secret is missing": "нет secret.key Ядра",
+            }
+            reason = reasons.get(str(exc), type(exc).__name__)
+            print(f"[TSK] Не включён: {reason}")
+            return True
+        finally:
+            phrase = None
+        print("[TSK] Включён.")
+        print(f"  ID: {result['node_id']}")
+        print(f"  Отпечаток записан в журнал событий: {'да' if result['pin_matches'] else 'НЕТ'}")
+        print("  Сделай новую резервную копию symbiont_data — в ней теперь и TSK.")
+        print("  Перезапусти Сима, чтобы TSK подхватили все подсистемы.")
+        return True
+
+    PGI_CHAINS = {
+        "immune": (
+            "EventJournal -> ImmuneMemory -> SIS",
+            lambda sym: PGIImmuneChainProbe(
+                getattr(sym, "journal", None),
+                getattr(sym, "immune_memory", None),
+                getattr(sym, "sis_integrity", None),
+            ) if PGIImmuneChainProbe is not None else None,
+        ),
+        "continuity": (
+            "EventJournal -> SCA-1 Shadow",
+            lambda sym: PGIContinuityChainProbe(
+                getattr(sym, "journal", None),
+                getattr(sym, "continuity_shadow", None),
+                Path(getattr(sym, "root", ".")) / "continuity" / "ledger.jsonl",
+            ) if PGIContinuityChainProbe is not None else None,
+        ),
+        "permissions": (
+            "PermissionGate -> EventJournal / SMSA",
+            lambda sym: PGIPermissionChainProbe(
+                getattr(sym, "permissions", None),
+                getattr(sym, "journal", None),
+                smsa=getattr(sym, "smsa", None),
+                smsa_requested=getattr(sym, "smsa_requested", False),
+                permission_map=getattr(sym, "smsa_permission_map", None) or SMSA_PERMISSION_MAP,
+                policy_path=Path(getattr(sym, "root", ".")) / "security_policy.json",
+            ) if PGIPermissionChainProbe is not None else None,
+        ),
+    }
+
+    def _cmd_pgi_validate(self, args):
+        """Owner-triggered isolated check of a proposed patch (specification, section 10)."""
+        path_text = (args[0] if args else "").strip()
+        if not path_text:
+            print("Usage: pgi validate <proposal.json>")
+            return True
+        if PGISolutionCheck is None:
+            print("[PGI] Модуль pgi.contracts недоступен. Проверь PYTHONPATH.")
+            return True
+        try:
+            from experiments.active_immunity.candidate_lab import CandidateLab
+        except Exception as exc:
+            print(f"[PGI] CandidateLab недоступен: {type(exc).__name__}")
+            return True
+        project = Path(getattr(self, "pgi_project_root", None) or Path(__file__).resolve().parent).resolve()
+        proposal_path = (project / path_text).resolve()
+        if not proposal_path.is_relative_to(project) or not proposal_path.is_file():
+            print("[PGI] Файл предложения должен лежать внутри проекта.")
+            return True
+        try:
+            proposal = json.loads(proposal_path.read_text(encoding="utf-8"))
+            patch_path = (project / str(proposal.get("patch_file", ""))).resolve()
+            if not patch_path.is_relative_to(project) or not patch_path.is_file():
+                raise ValueError("patch_file must be a file inside the project")
+            patch_text = patch_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            print(f"[PGI] Предложение не прочитано: {type(exc).__name__}")
+            return True
+        print("[PGI] Проверка решения в изоляции")
+        print("  Тесты будут запущены во временных копиях проекта. Живые файлы не меняются.")
+        print("  Это не песочница ОС: запускай только своё доверенное исправление.")
+        if input("  Запустить проверку? Напиши «да»: ").strip().lower() != "да":
+            print("  Отменено.")
+            return True
+        result = PGISolutionCheck(CandidateLab(project)).check(
+            proposal, patch_text, allow_local_execution=True,
+        )
+        labels = {"PASS": "ok", "DEVIATION": "отклонение", "UNKNOWN": "неизвестно",
+                  "VIOLATION": "НАРУШЕНИЕ"}
+        for item in result["steps"]:
+            print(f"  {item['step']} {item['name']}: {labels.get(item['status'], item['status'])}")
+        decisions = {
+            "READY_FOR_OWNER_REVIEW": "готово к твоему решению (сам PGI ничего не применяет)",
+            "NOT_READY": "не готово",
+            "INSUFFICIENT_INFORMATION": "недостаточно данных",
+        }
+        print(f"  Итог: {decisions.get(result['decision'], result['decision'])}")
+        return True
+
+    def _cmd_pgi_all(self):
+        """Read-only: every PGI chain check, one after another."""
+        self._cmd_pgi_transition()
+        for name in ("immune", "continuity", "permissions"):
+            print()
+            self._cmd_pgi_chain(name)
+        return True
+
+    def _cmd_pgi_chain(self, name):
+        """Read-only contract check of one component chain."""
+        title, factory = self.PGI_CHAINS[name]
+        try:
+            probe = factory(self.sym)
+        except ValueError:
+            print(f"[PGI] {title}: компонент не включён — проверка невозможна (UNKNOWN)")
+            return True
+        except Exception as exc:
+            print(f"[PGI] Ошибка: {type(exc).__name__}")
+            return True
+        if probe is None:
+            print("[PGI] Модуль pgi.contracts недоступен. Проверь PYTHONPATH.")
+            return True
+        try:
+            report = probe.check()
+        except Exception as exc:
+            print(f"[PGI] Ошибка: {type(exc).__name__}")
+            return True
+        self._print_pgi_chain_report(title, report)
+        return True
+
+    @staticmethod
+    def _print_pgi_chain_report(title, report):
+        print(f"[PGI] {title} (только чтение, без сохранения)")
+        print(f"  Итог: {report.get('status')}")
+        if report.get("reason"):
+            print(f"  Причина: {report['reason']}")
+        for transition, counts in (report.get("counts") or {}).items():
+            print(f"  {transition}: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        for key, label in (("recording_delay", "Задержка записи"), ("delay_summary", "Задержки")):
+            info = report.get(key) or {}
+            if info.get("max_seconds") is not None:
+                print(f"  {label}: замеров {info['samples']}, максимум {info['max_seconds']:.3g} с")
+        if "signatures_verified" in report:
+            print(f"  Подписи журнала проверены: {'да' if report['signatures_verified'] else 'нет (Shadow выключен, читается файл)'}")
+        lag = report.get("lag") or {}
+        if lag.get("events"):
+            print(f"  Ещё не отражено: {lag['events']} событий ({lag.get('first_time')} … {lag.get('last_time')})")
+        findings = report.get("findings") or []
+        for item in findings[:20]:
+            where = f"{item.get('transition')}: " if item.get("transition") else ""
+            record = f" ({item['record_id']})" if item.get("record_id") is not None else ""
+            print(f"  - {item['status']}: {where}{item['reason']}{record}")
+        if len(findings) > 20:
+            print(f"  ... и ещё {len(findings) - 20}")
 
     def _cmd_permission(self, arg):
         parts = arg.split()
@@ -2735,9 +3407,31 @@ class Shell:
               " | memory-integrity upgrade confirm")
         return True
 
+    def _show_immunity_alerts(self):
+        worker = getattr(self.sym, "immunity_worker", None)
+        if worker is None:
+            return
+        for alert in worker.pop_alerts():
+            print(f"[иммунитет] ВНИМАНИЕ: {alert.get('reason')} "
+                  f"(кандидатов: {alert.get('candidate_count')}, "
+                  f"сбоев целостности: {alert.get('integrity_fail')}). "
+                  "Подробности: immunity scan, status")
+
     def _cmd_immunity(self, arg):
-        if arg.strip().lower() != "scan":
-            print("Usage: immunity scan")
+        action = arg.strip().lower()
+        if action == "auto" or action == "auto status":
+            print(json.dumps(self.sym.immunity_worker.status(), ensure_ascii=False, indent=2))
+            return True
+        if action == "auto on":
+            self.sym.immunity_worker.start()
+            print("Автономный иммунитет включён.")
+            return True
+        if action == "auto off":
+            stopped = self.sym.immunity_worker.stop()
+            print("Автономный иммунитет выключен." if stopped else "Не удалось остановить, повтори.")
+            return True
+        if action != "scan":
+            print("Usage: immunity scan | immunity auto [on|off]")
             return True
         print(json.dumps(
             self.sym.run_immunity_scan(),
@@ -3097,6 +3791,17 @@ class Shell:
   restore <12 слов>
   llm status|on|off|models
   memory-integrity status
+  pgi                 — диагностический снимок PGI (без сохранения)
+  pgi transition      — проверка перехода MemoryVault -> EventJournal (без сохранения)
+  pgi forecast        — записать прогнозы сценариев и подвести итоги (пишет pgi/forecasts.jsonl)
+  pgi learning        — статистика прогнозов и проверка журнала (только чтение)
+  pgi immune          — проверка цепочки EventJournal -> ImmuneMemory -> SIS (без сохранения)
+  pgi continuity      — проверка зеркала EventJournal -> SCA-1 Shadow (без сохранения)
+  pgi permissions     — проверка разрешений PermissionGate -> журнал / SMSA (без сохранения)
+  pgi all             — все проверки цепочек подряд (без сохранения)
+  pgi validate <файл> — проверка исправления во временных копиях (по подтверждению)
+  tsk status          — состояние корня доверия TSK (только чтение)
+  tsk enable          — включить TSK (из secret.key, фраза — по желанию; один раз)
   memory-integrity baseline confirm — создать исходный манифест (однократно)
   immunity scan       — сканирование активной защиты
   food / balance / status / verify / exit

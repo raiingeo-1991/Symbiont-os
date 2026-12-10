@@ -13,7 +13,7 @@ EXPECTED_COMMANDS = {
     "role", "роль", "trait", "черта", "restore", "восстановить", "body", "тело",
     "peers", "пиры", "quest", "квест", "tools", "decide", "sync", "food", "balance",
     "verify", "speak", "голос", "услышь", "notify", "sensor", "location", "vibrate",
-    "body_info",
+    "body_info", "pgi", "tsk",
 }
 
 

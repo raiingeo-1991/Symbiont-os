@@ -61,6 +61,52 @@ class SISIntegrity:
             raise WitnessError(f"Witness/Ledger mismatch: {result}")
         return result
 
+    def _manifest(self, evidence: dict[str, Any]) -> dict[str, str]:
+        """What an anchor records about one Immune Memory evidence record."""
+        return {
+            "version": self.VERSION,
+            "evidence_id": str(evidence["evidence_id"]),
+            "source_event_id": str(evidence["source_event_id"]),
+            "source_event_type": str(evidence["source_event_type"]),
+            "source_event_hash": str(evidence["source_event_hash"]),
+            "evidence_kind": str(evidence["evidence_kind"]),
+            "incident_id": str(evidence["incident_id"]),
+            "memory_record_hash": str(evidence["record_hash"]),
+        }
+
+    def cross_check(self, immune_memory) -> dict[str, Any]:
+        """Compare every anchor with the Immune Memory record it anchors.
+
+        Immune Memory's own hash chain is unkeyed, so a full rewrite of its
+        database can still pass its verify(). The keyed Anchor Ledger is what
+        makes such a rewrite visible, but only when the two are compared.
+        """
+        anchors = {}
+        for event_id, summary in self.ledger.entries():
+            try:
+                anchors[event_id] = json.loads(summary)
+            except Exception:
+                anchors[event_id] = None
+        evidence = {
+            str(item["evidence_id"]): item
+            for item in immune_memory.list_evidence()
+        }
+        mismatched = sorted(
+            evidence_id for evidence_id, manifest in anchors.items()
+            if evidence_id in evidence
+            and manifest != self._manifest(evidence[evidence_id])
+        )
+        anchors_without_evidence = sorted(set(anchors) - set(evidence))
+        unanchored_evidence = sorted(set(evidence) - set(anchors))
+        return {
+            "valid": not (mismatched or anchors_without_evidence or unanchored_evidence),
+            "anchors_checked": len(anchors),
+            "evidence_checked": len(evidence),
+            "mismatched": mismatched,
+            "anchors_without_evidence": anchors_without_evidence,
+            "unanchored_evidence": unanchored_evidence,
+        }
+
     def anchor_evidence(self, evidence: dict[str, Any]) -> str:
         required = (
             "evidence_id",
@@ -78,16 +124,7 @@ class SISIntegrity:
             )
 
         # Anchor provenance and the memory record hash, not raw details.
-        manifest = {
-            "version": self.VERSION,
-            "evidence_id": str(evidence["evidence_id"]),
-            "source_event_id": str(evidence["source_event_id"]),
-            "source_event_type": str(evidence["source_event_type"]),
-            "source_event_hash": str(evidence["source_event_hash"]),
-            "evidence_kind": str(evidence["evidence_kind"]),
-            "incident_id": str(evidence["incident_id"]),
-            "memory_record_hash": str(evidence["record_hash"]),
-        }
+        manifest = self._manifest(evidence)
         summary = json.dumps(
             manifest,
             sort_keys=True,
