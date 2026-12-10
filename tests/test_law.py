@@ -327,3 +327,23 @@ def test_shell_check_records_deviations(sym, monkeypatch, capsys):
     out = run_shell(sym, "закон проверить", [], monkeypatch, capsys)
     assert "Отклонения записаны в иммунную память как подозрения" in out
     assert any(e["type"] == "security.law.checked" for e in sym.journal.all_events())
+
+
+def test_tampered_memory_is_a_startup_alarm(tmp_path):
+    import sqlite3
+    root = tmp_path / "tampered"
+    first = core.Symbiont(root, show_recovery_phrase=False)
+    first.remember("если давление ниже 2 бар, то котёл останавливается")
+    first.create_memory_integrity_baseline()
+    assert not [f for f in first.startup_faults() if "Память изменена" in f]
+    first.close()
+    db = sqlite3.connect(root / "memory.sqlite3")
+    db.execute("update memories set text = replace(text, 'ниже 2 бар', 'ниже 5 бар')")
+    db.commit()
+    db.close()
+    second = core.Symbiont(root, show_recovery_phrase=False)
+    try:
+        faults = [f for f in second.startup_faults() if "Память изменена" in f]
+        assert faults and "изменено: 1" in faults[0]
+    finally:
+        second.close()

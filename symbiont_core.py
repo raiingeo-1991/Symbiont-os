@@ -2064,6 +2064,18 @@ class Symbiont:
         if getattr(profile, "quarantined", None):
             faults.append(f"agent.json был повреждён — отложен как {Path(profile.quarantined).name}, профиль по умолчанию")
         devices = getattr(self, "devices", None)
+        # Law, article 6: memory changed behind the Symbiont's back is an alarm the owner
+        # learns about at once, not only when asking.
+        if getattr(self, "memory_integrity", None) is not None:
+            integrity = self._memory_integrity_status()
+            if integrity.get("status") == "INVALID":
+                parts = []
+                for key, label in (("changed", "изменено"), ("removed", "пропало"), ("added", "добавлено в обход")):
+                    count = len(integrity.get(key) or [])
+                    if count:
+                        parts.append(f"{label}: {count}")
+                faults.append("Память изменена в обход Сима (" + (", ".join(parts) or "не совпадает с эталоном")
+                              + "). Закон, ст. 6. Подробности: memory-integrity status")
         law = getattr(self, "law", None)
         if law is not None:
             if law.quarantined:
