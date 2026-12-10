@@ -1414,9 +1414,20 @@ class Symbiont:
         # MemoryVault остаётся источником истины.
         self.memory_integrity = None
         if MemoryIntegrity is not None:
+            # Seal key: derived from the SIS anchor key (Law, art. 6 addition —
+            # memory is checked by independent SIS evidence, not only by its
+            # own unkeyed hash chain). Without SIS the seal cannot be checked.
+            seal_key = None
+            if getattr(self, "sis_integrity", None) is not None:
+                try:
+                    seal_key = self.sis_integrity.derive_key("memory-integrity-seal/1")
+                except Exception:
+                    seal_key = None
             self.memory_integrity = MemoryIntegrity(
                 self.memory,
                 self.root / "memory.integrity.json",
+                seal_key=seal_key,
+                seal_required=self._memory_seal_attested,
             )
         self.memory_integrity_status = self._memory_integrity_status()
 
@@ -2068,14 +2079,26 @@ class Symbiont:
         # learns about at once, not only when asking.
         if getattr(self, "memory_integrity", None) is not None:
             integrity = self._memory_integrity_status()
+            seal = integrity.get("seal") or {}
             if integrity.get("status") == "INVALID":
                 parts = []
-                for key, label in (("changed", "изменено"), ("removed", "пропало"), ("added", "добавлено в обход")):
+                for key, label in (("changed", "изменено"), ("removed", "пропало"),
+                                   ("added", "добавлено в обход"), ("forged", "подделано отпечатков")):
                     count = len(integrity.get(key) or [])
                     if count:
                         parts.append(f"{label}: {count}")
-                faults.append("Память изменена в обход Сима (" + (", ".join(parts) or "не совпадает с эталоном")
-                              + "). Закон, ст. 6. Подробности: memory-integrity status")
+                problems = [item for item in (seal.get("problems") or [])
+                            if not str(item).startswith("подделаны отпечатки")]
+                if not parts and problems:
+                    parts.append("печать: " + "; ".join(problems))
+                    problems = []
+                message = ("Память изменена в обход Сима (" + (", ".join(parts) or "не совпадает с эталоном")
+                           + ")")
+                if problems:
+                    message += ". Печать: " + "; ".join(problems)
+                faults.append(message + ". Закон, ст. 6. Подробности: memory-integrity status")
+            elif integrity.get("status") == "SEAL_UNAVAILABLE":
+                faults.append("печать памяти не проверена: SIS недоступен")
         law = getattr(self, "law", None)
         if law is not None:
             if law.quarantined:
@@ -2375,6 +2398,56 @@ class Symbiont:
         except Exception as exc:
             # EventJournal isolates observer failures; expose them on Core.
             self.immune_memory_error = f"{type(exc).__name__}: {exc}"
+
+    def _memory_seal_attested(self):
+        """Was memory ever sealed? The journal and the SIS-anchored immune memory say.
+
+        A deleted seal file must read as an alarm, not as "never sealed".
+        """
+        if getattr(self, "_memory_seal_seen", False):
+            return True
+        found = False
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            try:
+                found = any(
+                    event.get("type") == "security.memory_integrity.sealed"
+                    for event in journal.all_events()
+                )
+            except Exception:
+                found = False
+        immune = getattr(self, "immune_memory", None)
+        if not found and immune is not None:
+            try:
+                found = any(
+                    item.get("source_event_type") == "security.memory_integrity.sealed"
+                    for item in immune.list_evidence()
+                )
+            except Exception:
+                found = False
+        if found:
+            self._memory_seal_seen = True
+        return found
+
+    def seal_memory_integrity(self, allow_broken=False):
+        """Owner: seal memory fingerprints with the SIS-derived key."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        result = integrity.seal(allow_broken=allow_broken)
+        # security.* events become immune evidence with a SIS anchor, so the
+        # fact "memory was sealed" itself cannot be quietly removed.
+        self.journal.append("security.memory_integrity.sealed", {
+            "actor": "owner_shell",
+            "sealed_records": result["sealed_records"],
+            "sealed_ledger_lines": result["sealed_ledger_lines"],
+            "manifest_sha256": result["manifest_sha256"],
+            "resealed_over_broken": result["resealed_over_broken"],
+            "resealed_forged": result["resealed_forged"],
+        })
+        self._memory_seal_seen = True
+        self.memory_integrity_status = integrity.baseline_status()
+        return result
 
     def _memory_integrity_status(self):
         integrity = getattr(self, "memory_integrity", None)
@@ -4041,6 +4114,8 @@ class Shell:
             except Exception as exc:
                 print(f"Memory Integrity confirm error: {type(exc).__name__}: {exc}")
             return True
+        if action in {"seal", "seal confirm"}:
+            return self._cmd_memory_seal(confirm=action == "seal confirm")
         if action == "upgrade confirm":
             try:
                 result = self.sym.upgrade_memory_integrity_baseline()
@@ -4050,7 +4125,52 @@ class Shell:
             return True
         print("Usage: memory-integrity status | memory-integrity baseline confirm"
               " | memory-integrity pending | memory-integrity confirm <memory_id>"
-              " | memory-integrity upgrade confirm")
+              " | memory-integrity seal [confirm] | memory-integrity upgrade confirm")
+        return True
+
+    def _cmd_memory_seal(self, confirm):
+        state = self.sym._memory_integrity_status()
+        seal = state.get("seal") or {}
+        if not confirm:
+            labels = {
+                "SEALED": "запечатана ключом SIS ✓",
+                "UNSEALED": "не запечатана — отпечатки защищены только хеш-цепочкой без ключа",
+                "BROKEN": "печать НАРУШЕНА",
+                "MISSING": "печать УДАЛЕНА",
+                "UNAVAILABLE": "печать не проверена: SIS недоступен",
+            }
+            print("Память: " + labels.get(seal.get("status"), str(state.get("status"))))
+            for problem in seal.get("problems") or []:
+                print(f"  - {problem}")
+            if seal.get("status") == "UNSEALED":
+                print("Запечатать: memory-integrity seal confirm")
+            return True
+        allow_broken = False
+        if seal.get("status") in ("BROKEN", "MISSING") or state.get("forged"):
+            forged = state.get("forged") or []
+            print("Печать нарушена:")
+            for problem in seal.get("problems") or []:
+                print(f"  - {problem}")
+            for memory_id in forged:
+                record = self.sym.memory.get_by_id(memory_id)
+                text = str(record.text)[:80] if record is not None else "(записи нет)"
+                print(f"  {memory_id}: {text}")
+            answer = self._ask_owner(
+                "Запечатать заново всё как есть? Подделанные записи станут доверенными. (да / нет)"
+            )
+            if str(answer).strip().lower() not in ("да", "д", "yes"):
+                print("Не запечатано. Ничего не изменено.")
+                return True
+            allow_broken = True
+        try:
+            result = self.sym.seal_memory_integrity(allow_broken=allow_broken)
+        except Exception as exc:
+            print(f"Не удалось запечатать: {type(exc).__name__}: {exc}")
+            return True
+        print(f"Память запечатана ключом SIS (записей в эталоне: {result['sealed_records']}, "
+              f"строк журнала: {result['sealed_ledger_lines']}).")
+        print("Подделку отпечатков без ключа Сим теперь заметит. Статус: "
+              + str(self.sym.memory_integrity_status.get("status")))
         return True
 
     def _show_rule_alerts(self):

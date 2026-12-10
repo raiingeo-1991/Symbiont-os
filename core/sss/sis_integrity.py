@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,20 @@ class SISIntegrity:
             root / "anchor.key",
         )
         self.witness = witness
+
+    def derive_key(self, purpose: str) -> bytes:
+        """A separate key for another SIS-protected record (domain-separated).
+
+        The anchor key itself never leaves the Anchor Ledger; other layers get
+        HMAC(anchor_key, purpose), so one purpose cannot forge another's MACs.
+        """
+        purpose = str(purpose).strip()
+        if not purpose:
+            raise ValueError("purpose is required")
+        return hmac.new(
+            self.ledger.key, b"SIS-DERIVED-KEY/1:" + purpose.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
 
     def _check_witness(self, *, recover_pending: bool = False) -> str:
         if self.witness is None:

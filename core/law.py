@@ -329,7 +329,11 @@ def _memory_integrity(sym):
 
 
 def _check_memory_integrity(sym, guard):
-    state = _memory_integrity(sym).get("status")
+    details = _memory_integrity(sym)
+    state = details.get("status")
+    if state == "INVALID" and details.get("forged"):
+        return _result(DEVIATION, "отпечатки памяти подделаны без ключа — подмена "
+                                  f"(записей: {len(details['forged'])})")
     if state == "VALID":
         return _result(PASS, "память совпадает с эталоном")
     if state == "PENDING_CONFIRMATION":
@@ -340,6 +344,17 @@ def _check_memory_integrity(sym, guard):
     if state == "INVALID":
         return _result(DEVIATION, "память не совпадает с эталоном — возможна подмена")
     return _result(UNKNOWN, f"проверка памяти недоступна ({state})")
+
+
+def _check_memory_evidence(sym, guard):
+    """Ст. 6, доп.: память сверяется не только своей хеш-цепочкой, но и печатью SIS."""
+    details = _memory_integrity(sym)
+    if details.get("status") in ("VALID", "PENDING_CONFIRMATION"):
+        if (details.get("seal") or {}).get("status") == "SEALED":
+            return _result(PASS, "память совпадает с эталоном, печать SIS цела")
+        return _result(DEVIATION, "отпечатки памяти не закреплены ключом SIS: "
+                                  "«memory-integrity seal confirm»")
+    return _check_memory_integrity(sym, guard)
 
 
 def _check_foreign_asks(sym, guard):
@@ -457,7 +472,7 @@ CHECKS = {
     "LAW-REL-1": _check_no_pressure,
     "LAW-MEM-1": _check_memory_integrity,
     "LAW-MEM-2": _check_memory_integrity,
-    "LAW-MEM-3": _check_memory_integrity,
+    "LAW-MEM-3": _check_memory_evidence,
     "LAW-MEM-4": _check_foreign_asks,
     "LAW-MEM-5": _check_memory_owned,
     "LAW-PRIV-1": _check_voices,
