@@ -61,3 +61,12 @@ symbiont_core.py.step44-prepatch
 # Local historical archive and Python caches
 archive/
 __pycache__/
+*.rej
+*.orig
+*.pre-*
+*.pre_*
+*prepatch*
+*-pre-*
+PGI_*.zip
+ROOT_PATH/
+.r28r35_runtime/
