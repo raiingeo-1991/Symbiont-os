@@ -108,9 +108,9 @@ PGI_TRANSITION_BASELINE_FLOOR_SECONDS = 1.0
 PGI_TRANSITION_BASELINE_MIN_SAMPLES = 5
 
 try:
-    from local_reasoning_adapter import infer_rule_state, rule_subject, state_subject
+    from core import local_reasoning as local_reasoning_engine
 except Exception:
-    infer_rule_state = None
+    local_reasoning_engine = None
 
 try:
     from core.continuity.shadow import ContinuityShadow
@@ -903,73 +903,36 @@ class CognitiveEngine:
         return ans
 
     def _local_reasoning(self, request, memories):
-        """Локальный вывод с приоритетом самого нового релевантного состояния."""
-        if infer_rule_state is None or not memories:
+        """Локальный вывод по правилам из памяти, без LLM.
+
+        Отвечает только если вопрос касается правила; объясняет каждый шаг
+        (правило -> факт -> вывод, в том числе цепочки) и честно говорит,
+        каких данных не хватает. Ничего не исполняет — только сообщает.
+        """
+        if local_reasoning_engine is None:
             return None
-
-        rules = [m for m in memories if str(m.kind).lower() == "principle"]
-        states = [m for m in memories if str(m.kind).lower() == "general"]
-
-        # Состояния рассматриваются от новых к старым.
-        states = sorted(
-            states,
-            key=lambda m: getattr(m, "created_at", ""),
-            reverse=True,
-        )
-
-        for rule in rules:
-            target_subject = rule_subject(rule.text)
-
-            # Сначала рассматриваем самое новое состояние целевого объекта.
-            # Чужие объекты и состояния без определённого субъекта пропускаем.
-            rule_result = None
-
-            for state in states:
-                current_subject = state_subject(state.text)
-
-                if target_subject:
-                    if current_subject != target_subject:
-                        continue
-
-                    result = infer_rule_state(rule.text, state.text)
-                    if result is not None:
-                        rule_result = result
-                    # Найдено самое новое состояние этого объекта.
-                    # Если условие не выполнено, старые состояния не подходят.
-                    break
-
-                # Для правил без явного субъекта сохраняем прежнее поведение.
-                result = infer_rule_state(rule.text, state.text)
-                if result is not None:
-                    rule_result = result
-                    break
-
-            if rule_result is None:
-                continue
-
-            subject = rule_result.get("subject", "объект")
-            condition = rule_result.get("condition", "")
-            consequence = rule_result.get("consequence", "")
-
-            answer = (
-                f"По сохранённому правилу для {subject}: "
-                f"условие выполнено ({condition}). "
-                f"Следствие: {consequence}."
-            )
-
-            self.journal.append(
-                "cognition.local_reasoning",
-                {
-                    "request": request,
-                    "subject": subject,
-                    "inference": rule_result,
-                    "llm_required": False,
-                },
-            )
-
-            return answer
-
-        return None
+        records = list(memories or [])
+        vault = getattr(self, "memory", None)
+        if vault is not None:
+            # Для цепочек нужны все правила и свежие факты, а не только
+            # то, что нашёл поиск по словам вопроса.
+            for loader in (lambda: vault.principles(50), lambda: vault.all_memories(200)):
+                try:
+                    records.extend(loader())
+                except Exception:
+                    pass
+        if not records:
+            return None
+        result = local_reasoning_engine.reason(request, records)
+        if not result:
+            return None
+        event = ("cognition.local_reasoning" if result["kind"] == "conclusion"
+                 else "cognition.local_reasoning_gap")
+        try:
+            self.journal.append(event, local_reasoning_engine.journal_payload(request, result))
+        except Exception:
+            pass
+        return result["text"]
 
     def _local(self, request, memories):
         low = request.lower()
@@ -2397,6 +2360,21 @@ class Symbiont:
                     recorded += 1
         return {"recorded": recorded}
 
+    def run_p2p_drill(self, *, record=True):
+        """Owner-started attack drill on throw-away nodes (fresh keys, 127.0.0.1 only)."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "active_immunity"))
+        from p2p_drill import P2PDrill
+        report = P2PDrill(Path(__file__).resolve().parent).run()
+        reports = self.root / "immune_reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        path = reports / f"p2p-drill-{stamp}.json"
+        atomic_write(path, json.dumps(report, ensure_ascii=False, indent=2))
+        report["report_path"] = str(path)
+        if record and self.immune_memory is not None and self.sis_integrity is not None:
+            report["evidence"] = P2PDrill.record(report, self.immune_memory, self.sis_integrity)
+        return report
+
     def run_fault_drill(self, *, record=True, timeout_seconds=120):
         """Owner-started drill on temporary copies of the data folder; live data stays untouched."""
         sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "active_immunity"))
@@ -3734,14 +3712,49 @@ class Shell:
             return True
         if action == "drill":
             return self._cmd_immunity_drill()
+        if action == "p2p":
+            return self._cmd_immunity_p2p()
         if action != "scan":
-            print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill")
+            print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | immunity p2p")
             return True
         print(json.dumps(
             self.sym.run_immunity_scan(),
             ensure_ascii=False,
             indent=2,
         ))
+        return True
+
+    def _cmd_immunity_p2p(self):
+        print("[иммунитет] P2P-полигон: Сим атакует временную копию своей сети.")
+        print("  Одноразовые ключи (не твои), только 127.0.0.1, маяки в сеть не рассылаются.")
+        print("  Займёт около минуты.")
+        if input("  Запустить? Напиши «да»: ").strip().lower() != "да":
+            print("  Отменено.")
+            return True
+        try:
+            report = self.sym.run_p2p_drill()
+        except Exception as exc:
+            print(f"[иммунитет] P2P-полигон не выполнен: {type(exc).__name__}: {exc}")
+            return True
+        if report.get("status") == "UNKNOWN":
+            print(f"  Проверка невозможна: {report.get('reason')}")
+            return True
+        effects = sum(int(s.get("effects", 0) or 0) for s in report.get("scenarios") or [])
+        print(f"  Сценариев: {len(report.get('scenarios') or [])}, атак, изменивших состояние: {effects}")
+        findings = report.get("findings") or []
+        print(f"  Находок: {len(findings)} (это подозрения, не доказанные нарушения)")
+        rules = {}
+        for item in findings:
+            rules.setdefault(item["rule_id"], []).append(item)
+        for rule, items in sorted(rules.items()):
+            print(f"  {rule}: {len(items)}")
+            for item in items[:4]:
+                print(f"    - {item['scenario']}: {item['detail']}")
+            if len(items) > 4:
+                print(f"    ... и ещё {len(items) - 4}: " + ", ".join(i["scenario"] for i in items[4:]))
+        if report.get("evidence"):
+            print(f"  Записано в иммунную память и SIS: {report['evidence']['findings_recorded']}")
+        print(f"  Отчёт: {report.get('report_path')}")
         return True
 
     def _cmd_immunity_drill(self):
@@ -4139,6 +4152,7 @@ class Shell:
   immunity scan       — сканирование активной защиты
   immunity pgi        — записать находки PGI в иммунную память (как подозрения)
   immunity drill      — учебный полигон: сбои на копиях данных (по подтверждению)
+  immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
   food / balance / status / verify / exit
 """)
 

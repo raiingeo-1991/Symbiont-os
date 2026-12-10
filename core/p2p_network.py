@@ -135,6 +135,9 @@ class P2PNetwork:
         self.context = context
         self.udp_port = udp_port
         self.tcp_port = tcp_port
+        # "" listens on every interface (the network default). The fault drill
+        # sets 127.0.0.1 so its attack targets are never reachable from outside.
+        self.bind_host = os.getenv("SYMBIONT_P2P_BIND", "")
         self.running = False
         self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -197,6 +200,20 @@ class P2PNetwork:
         self._tcp_rate_limit = max(1, int(os.getenv("SYMBIONT_P2P_TCP_RATE", "12")))
         self._udp_rate_limit = max(1, int(os.getenv("SYMBIONT_P2P_UDP_RATE", "60")))
         self._rate_window_seconds = 60.0
+        # Whole-session deadline: a per-read timeout alone lets a peer that
+        # trickles one byte at a time hold a slot forever (found by the P2P drill).
+        self._tcp_session_seconds = max(
+            1.0, float(os.getenv("SYMBIONT_P2P_SESSION_SECONDS", "12"))
+        )
+        # One address may not take every slot (found by the P2P drill).
+        self._per_source_limit = max(1, int(os.getenv("SYMBIONT_P2P_PER_SOURCE", "4")))
+        self._source_active = {}
+        self._source_active_lock = threading.RLock()
+        # Rejections are made visible to the immune system, but bounded so an
+        # attacker cannot flood the journal: a burst per window, then a count.
+        self._rejection_burst = max(1, int(os.getenv("SYMBIONT_P2P_REJECTION_EVENTS", "20")))
+        self._rejection_window = {"started": 0.0, "logged": 0, "suppressed": {}}
+        self._rejection_lock = threading.RLock()
         self.security_startup_guard = None
 
     def _allow_source(self, address, channel="tcp"):
@@ -229,6 +246,76 @@ class P2PNetwork:
                 return False
             hits.append(now)
             return True
+
+    def _note_rejection(self, reason, address=None, channel="tcp"):
+        """Leave a trace of a refused connection for the immune system.
+
+        At most ``_rejection_burst`` events per minute are written one by one;
+        beyond that, refusals are only counted and reported with the next event.
+        """
+        host = str(address[0] if isinstance(address, tuple) else address or "unknown")
+        now = time.monotonic()
+        with self._rejection_lock:
+            window = self._rejection_window
+            if now - window["started"] >= self._rate_window_seconds:
+                suppressed = window["suppressed"]
+                window.update(started=now, logged=0, suppressed={})
+            else:
+                suppressed = None
+            if window["logged"] >= self._rejection_burst:
+                window["suppressed"][reason] = window["suppressed"].get(reason, 0) + 1
+                return False
+            window["logged"] += 1
+        payload = {"reason": str(reason), "channel": channel, "source": host}
+        if suppressed:
+            payload["suppressed_in_previous_window"] = dict(suppressed)
+        try:
+            self.context.append_event("security.p2p_rejected", payload)
+        except Exception:
+            return False
+        return True
+
+    def rejection_stats(self):
+        with self._rejection_lock:
+            return {
+                "logged_in_window": self._rejection_window["logged"],
+                "suppressed_in_window": dict(self._rejection_window["suppressed"]),
+            }
+
+    def _acquire_source(self, address):
+        host = str(address[0] if isinstance(address, tuple) else address or "unknown")
+        with self._source_active_lock:
+            active = self._source_active.get(host, 0)
+            if active >= self._per_source_limit:
+                return False
+            self._source_active[host] = active + 1
+            return True
+
+    def _release_source(self, address):
+        host = str(address[0] if isinstance(address, tuple) else address or "unknown")
+        with self._source_active_lock:
+            active = self._source_active.get(host, 0) - 1
+            if active > 0:
+                self._source_active[host] = active
+            else:
+                self._source_active.pop(host, None)
+
+    @staticmethod
+    def _reason_from_exception(exc):
+        if isinstance(exc, (socket.timeout, TimeoutError)):
+            return "session_timeout"
+        if isinstance(exc, ConnectionError):
+            return None  # the peer simply went away: not an attack
+        if isinstance(exc, json.JSONDecodeError) or isinstance(exc, UnicodeDecodeError):
+            return "malformed_json"
+        if isinstance(exc, ValueError):
+            text = str(exc)
+            if "frame size" in text:
+                return "bad_frame_size"
+            if "JSON object" in text:
+                return "frame_not_object"
+            return "malformed_frame"
+        return "handler_error:" + type(exc).__name__
 
     def _sync_scp1_trust(self):
         """Synchronize ENV trust and strictly validated TSK-derived trust."""
@@ -401,7 +488,7 @@ class P2PNetwork:
     _TCP_FRAME_MAX = 1024 * 1024
 
     @classmethod
-    def _recv_exact(cls, conn, size):
+    def _recv_exact(cls, conn, size, deadline=None):
         if type(size) is not int or size < 0:
             raise ValueError("Invalid TCP frame size")
 
@@ -409,6 +496,11 @@ class P2PNetwork:
         remaining = size
 
         while remaining:
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError("TCP session deadline exceeded")
+                conn.settimeout(min(8.0, left))
             chunk = conn.recv(remaining)
             if not chunk:
                 raise ConnectionError("Incomplete TCP frame")
@@ -427,14 +519,14 @@ class P2PNetwork:
         conn.sendall(header + raw)
 
     @classmethod
-    def _recv_tcp_frame(cls, conn):
-        header = cls._recv_exact(conn, cls._TCP_FRAME_HEADER.size)
+    def _recv_tcp_frame(cls, conn, deadline=None):
+        header = cls._recv_exact(conn, cls._TCP_FRAME_HEADER.size, deadline)
         size = cls._TCP_FRAME_HEADER.unpack(header)[0]
 
         if size < 1 or size > cls._TCP_FRAME_MAX:
             raise ValueError("TCP frame size out of range")
 
-        raw = cls._recv_exact(conn, size)
+        raw = cls._recv_exact(conn, size, deadline)
         value = json.loads(raw.decode("utf-8"))
 
         if not isinstance(value, dict):
@@ -719,7 +811,7 @@ class P2PNetwork:
                 return
 
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("", self.udp_port))
+            sock.bind((self.bind_host, self.udp_port))
             sock.settimeout(1.0)
 
             while self.running and not self._stop_event.is_set():
@@ -819,7 +911,7 @@ class P2PNetwork:
                 return
 
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("", self.tcp_port))
+            sock.bind((self.bind_host, self.tcp_port))
             sock.listen(8)
             sock.settimeout(1.0)
 
@@ -829,12 +921,20 @@ class P2PNetwork:
 
                     if not self._allow_source(addr, channel="tcp"):
                         conn.close()
+                        self._note_rejection("rate_limited", addr)
+                        continue
+                    if not self._acquire_source(addr):
+                        conn.close()
+                        self._note_rejection("too_many_connections_from_source", addr)
                         continue
                     if not self._tcp_slots.acquire(blocking=False):
+                        self._release_source(addr)
                         conn.close()
+                        self._note_rejection("all_slots_busy", addr)
                         continue
                     if not self._register_socket(conn):
                         self._tcp_slots.release()
+                        self._release_source(addr)
                         conn.close()
                         continue
 
@@ -845,6 +945,7 @@ class P2PNetwork:
                     ):
                         self._unregister_socket(conn)
                         self._tcp_slots.release()
+                        self._release_source(addr)
                         conn.close()
 
                 except socket.timeout:
@@ -868,29 +969,34 @@ class P2PNetwork:
             except OSError:
                 pass
 
-    def _scp1_server_handshake(self, conn):
+    def _scp1_server_handshake(self, conn, deadline=None, reasons=None):
         """Complete mutual SCP-1 authentication on the current TCP connection."""
         if NodeHandshake is None or self.scp_identity is None:
             return None
 
+        def refuse(reason):
+            if reasons is not None:
+                reasons.append(reason)
+            return None
+
         try:
             # Phase 1: receive and authenticate HELLO exactly once.
-            hello_wire = self._recv_tcp_frame(conn)
+            hello_wire = self._recv_tcp_frame(conn, deadline)
             received = self._scp1_receive_checked(
                 hello_wire, expected_type="HANDSHAKE"
             )
             if received is None:
-                return None
+                return refuse("hello_not_verified")
 
             hello_payload, hello_signer = received
             core_id = hello_payload.get("core_id")
             peer = self._scp1_verified_peer(core_id, hello_signer)
             if peer is None:
-                return None
+                return refuse("hello_unknown_or_unbound_peer")
 
             peer_node_id = str(getattr(peer, "node_id", ""))
             if not peer_node_id:
-                return None
+                return refuse("hello_peer_without_node")
 
             handshake = NodeHandshake(
                 self.scp_identity,
@@ -902,31 +1008,31 @@ class P2PNetwork:
                 hello_payload, peer_node_id
             )
             if challenge is None:
-                return None
+                return refuse("hello_replayed_or_invalid")
 
             self._send_tcp_frame(conn, {"scp1": challenge})
 
             # Phase 2: authenticate FINISH from the same bound peer.
-            finish_wire = self._recv_tcp_frame(conn)
+            finish_wire = self._recv_tcp_frame(conn, deadline)
             received = self._scp1_receive_checked(
                 finish_wire,
                 expected_type="HANDSHAKE",
                 expected_peer_id=peer_node_id,
             )
             if received is None:
-                return None
+                return refuse("finish_not_verified")
 
             finish_payload, finish_signer = received
             if finish_payload.get("core_id") != core_id:
-                return None
+                return refuse("finish_core_mismatch")
 
             if not self._scp1_verified_peer(core_id, finish_signer):
-                return None
+                return refuse("finish_unknown_or_unbound_peer")
 
             if not handshake.accept_finish(
                 finish_payload, peer_node_id
             ):
-                return None
+                return refuse("finish_rejected")
 
             # The server sends ESTABLISHED only after validating FINISH.
             established = handshake.established()
@@ -934,7 +1040,10 @@ class P2PNetwork:
 
             return peer, handshake
 
-        except Exception:
+        except Exception as exc:
+            reason = self._reason_from_exception(exc)
+            if reason is not None:
+                refuse(reason)
             return None
 
     def _handle_tcp(self, conn, addr, slot_acquired=False):
@@ -947,23 +1056,28 @@ class P2PNetwork:
                 return
 
             conn.settimeout(8.0)
+            deadline = time.monotonic() + self._tcp_session_seconds
 
             # Mutual authentication is mandatory before any operation.
-            result = self._scp1_server_handshake(conn)
+            reasons = []
+            result = self._scp1_server_handshake(conn, deadline, reasons)
             if result is None:
+                if reasons:
+                    self._note_rejection(reasons[-1], addr)
                 return
 
             peer, handshake = result
             peer_id = str(peer.peer_id)
             peer_node_id = str(getattr(peer, "node_id", ""))
 
-            wire = self._recv_tcp_frame(conn)
+            wire = self._recv_tcp_frame(conn, deadline)
             received = self._scp1_unwrap(
                 wire,
                 expected_peer_id=peer_node_id,
                 return_identity=True,
             )
             if received is None:
+                self._note_rejection("operation_not_verified", addr)
                 return
 
             req, signer = received
@@ -982,6 +1096,7 @@ class P2PNetwork:
             )
 
             if not valid:
+                self._note_rejection("operation_unauthorized", addr)
                 response = {"status": "UNAUTHORIZED"}
             elif action == "QUEST_OFFER":
                 response = self.context.handle_quest(req)
@@ -1053,6 +1168,10 @@ class P2PNetwork:
 
             if not isinstance(response, dict):
                 return
+            if response.get("status") == "PAYMENT_REJECTED":
+                self._note_rejection(
+                    "payment_rejected:" + str(response.get("reason", "unknown")), addr
+                )
 
             response["session_id"] = handshake.session_id
             wrapped = self._scp1_wrap(
@@ -1062,8 +1181,10 @@ class P2PNetwork:
             if wrapped is not None:
                 self._send_tcp_frame(conn, wrapped)
 
-        except Exception:
-            pass
+        except Exception as exc:
+            reason = self._reason_from_exception(exc)
+            if reason is not None:
+                self._note_rejection(reason, addr)
         finally:
             self._unregister_socket(conn)
             try:
@@ -1075,6 +1196,7 @@ class P2PNetwork:
                     self._tcp_slots.release()
                 except ValueError:
                     pass
+                self._release_source(addr)
 
     def send_to(self, peer_id, packet):
         if (
