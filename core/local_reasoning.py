@@ -15,6 +15,8 @@
 - честный ответ, если данных нет, они противоречат условию или устарели.
 """
 
+import hashlib
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -93,7 +95,25 @@ STATUS_INTENT = ("что с ", "что со ", "как там", "в порядк
                  "статус", "что происходит")
 
 STALE_HOURS_DEFAULT = 24.0
+CONFLICT_SECONDS_DEFAULT = 120.0
+QUESTION_STARTS = ("что ", "как ", "почему", "зачем", "сколько", "какой", "какая", "какое",
+                   "какие", "где ", "кто ", "чем ", "будет ли", "можно ли", "правда ли", "ли ")
 MAX_DEPTH = 4
+
+
+def is_question(text):
+    """Вопрос — не факт и не правило: «что будет, если …?» не должно стать правилом."""
+    low = norm(text).strip()
+    if "?" in low:
+        return True
+    if any(phrase in low for phrase in ("что будет", "что произойд", "что случит", "что делать",
+                                         "что тогда", "чем это")):
+        return True
+    return low.startswith(QUESTION_STARTS) or " ли " in f" {low} "
+
+
+def is_rule_statement(text):
+    return bool(text) and not is_question(text) and split_rule(text) is not None
 
 
 def norm(text):
@@ -175,13 +195,18 @@ VERBISH = ("ется", "ются", "ится", "ятся", "ался", "алас
            "ой", "ым", "ую")
 
 
+# Окончания обычных существительных: «датчик давление» — это не датчик по имени «Давление».
+NOUNISH = ("ние", "ния", "нию", "нием", "ция", "ции", "ость", "ости", "ство", "ства",
+           "тура", "туры", "тель", "теля", "ние", "сть")
+
+
 def _plain_name_ok(tok):
     t = norm(tok)
     if t in STOP or t in NEGATIONS or t in UNKNOWN_MARKERS or unit_of(t) or root(t):
         return False
     if len(t) < 2 or not t.isalpha():
         return False
-    return not any(t.endswith(e) for e in VERBISH)
+    return not any(t.endswith(e) for e in VERBISH + NOUNISH)
 
 
 # ------------------------------------------------------------
@@ -453,10 +478,53 @@ def _ordered(facts):
     return sorted(facts, key=lambda f: f["created_at"], reverse=True)
 
 
+def conflict_seconds():
+    try:
+        return float(os.environ.get("SYMBIONT_REASONING_CONFLICT_SECONDS", CONFLICT_SECONDS_DEFAULT))
+    except ValueError:
+        return CONFLICT_SECONDS_DEFAULT
+
+
+def _observed(fact):
+    return fact.get("derived_from") is None and not fact.get("from_request")
+
+
+def _decide(evals):
+    """Самое новое свидетельство решает — если в то же время нет противоположного.
+
+    Два наблюдения об одном и том же почти в одно время (или два значения в одной
+    фразе), которые расходятся, — это противоречие, а не «новое побеждает».
+    """
+    first_fact, first_status, first_detail = evals[0]
+    result = {"status": first_status, "fact": first_fact, "detail": first_detail}
+    if first_status not in ("TRUE", "FALSE") or not _observed(first_fact):
+        return result
+    t0 = parse_time(first_fact["created_at"])
+    for fact, status, detail in evals[1:]:
+        if not _observed(fact) or status not in ("TRUE", "FALSE"):
+            continue
+        t1 = parse_time(fact["created_at"])
+        if t0 is not None and t1 is not None and abs((t0 - t1).total_seconds()) > conflict_seconds():
+            break
+        if status != first_status:
+            return {"status": "CONFLICT", "fact": first_fact, "detail": first_detail,
+                    "other": fact, "other_detail": detail}
+    return result
+
+
+def _num(value, unit):
+    """85° · 15% · 1,5 бар — по-русски: запятая в дробях, пробел перед словом-единицей."""
+    text = f"{value:g}".replace(".", ",")
+    if not unit:
+        return text
+    return f"{text}{unit}" if unit in ("%", "°") else f"{text} {unit}"
+
+
 def check_numeric(cond, rule, facts):
     keys, allow_global = _scope(cond, rule)
     if not keys and not allow_global:
         allow_global = True
+    evals = []
     for fact in _ordered(facts):
         if not _in_scope(fact, keys, allow_global):
             continue
@@ -469,12 +537,17 @@ def check_numeric(cond, rule, facts):
             elif not (cond["unit"] and m["unit"]):
                 continue
             unit = cond["unit"] or m["unit"] or ""
-            shown = f"{m['value']:g}{unit} {OP_TEXT[cond['op']]} {cond['value']:g}{unit}"
+            value, limit = _num(m["value"], unit), _num(cond["value"], unit)
             if fact["uncertain"]:
-                return {"status": "UNKNOWN", "fact": fact, "detail": shown}
-            ok = _compare(m["value"], cond["op"], cond["value"])
-            return {"status": "TRUE" if ok else "FALSE", "fact": fact, "detail": shown}
-    return {"status": "MISSING", "fact": None, "detail": None}
+                evals.append((fact, "UNKNOWN", f"{value}, условие {OP_TEXT[cond['op']]} {limit}"))
+            else:
+                ok = _compare(m["value"], cond["op"], cond["value"])
+                shown = (f"{value} {OP_TEXT[cond['op']]} {limit}" if ok
+                         else f"{value}, а нужно {OP_TEXT[cond['op']]} {limit}")
+                evals.append((fact, "TRUE" if ok else "FALSE", shown))
+    if not evals:
+        return {"status": "MISSING", "fact": None, "detail": None}
+    return _decide(evals)
 
 
 def _fact_polarity(fact, word):
@@ -490,25 +563,34 @@ def _fact_polarity(fact, word):
     return _polarity_at(toks, hits[0])
 
 
+def _text_status(cond, fact):
+    results = [(w, want, _fact_polarity(fact, w)) for w, want in cond["predicates"]]
+    mentioned = [r for r in results if r[2] is not None]
+    if not mentioned:
+        return None
+    if any(got == "UNKNOWN" for _, _, got in mentioned):
+        return "UNKNOWN"
+    if len(mentioned) == len(results) and all(got == want for _, want, got in results):
+        return "TRUE"
+    if any(got != want for _, want, got in mentioned):
+        return "FALSE"
+    return "NOT_CONFIRMED"
+
+
 def check_text(cond, rule, facts):
     keys, allow_global = _scope(cond, rule)
     if not keys:
         allow_global = True
+    evals = []
     for fact in _ordered(facts):
         if fact.get("only_numbers") or not _in_scope(fact, keys, allow_global):
             continue
-        results = [(w, want, _fact_polarity(fact, w)) for w, want in cond["predicates"]]
-        mentioned = [r for r in results if r[2] is not None]
-        if not mentioned:
-            continue
-        if any(got == "UNKNOWN" for _, _, got in mentioned):
-            return {"status": "UNKNOWN", "fact": fact, "detail": None}
-        if len(mentioned) == len(results) and all(got == want for _, want, got in results):
-            return {"status": "TRUE", "fact": fact, "detail": None}
-        if any(got != want for _, want, got in mentioned):
-            return {"status": "FALSE", "fact": fact, "detail": None}
-        return {"status": "NOT_CONFIRMED", "fact": fact, "detail": None}
-    return {"status": "MISSING", "fact": None, "detail": None}
+        status = _text_status(cond, fact)
+        if status is not None:
+            evals.append((fact, status, None))
+    if not evals:
+        return {"status": "MISSING", "fact": None, "detail": None}
+    return _decide(evals)
 
 
 def check_rule(rule, facts):
@@ -556,7 +638,11 @@ def stale_hours():
 # Рассуждение
 # ------------------------------------------------------------
 
-FACT_KINDS = {"general", "fact", "observation", "state", "event", "status"}
+FACT_KINDS = {"general", "fact", "observation", "state", "event", "status", "dialog"}
+# Правило — только то, что владелец сохранил как правило (remember или «если …, то …» в
+# разговоре) или принцип. Рассказ «когда я работаю ночью, я хочу …» — не правило.
+RULE_KINDS = {"rule", "principle"}
+NOT_OWNER_SOURCES = {"symbiont"}   # собственные ответы Сима — не факты о мире
 
 
 def _rec(record, name, default=""):
@@ -580,14 +666,23 @@ class Reasoner:
         unique = []
         for r in records or []:
             key = _rec(r, "memory_id") or _rec(r, "text")
-            if key in seen:
+            if key in seen or r is None:
                 continue
             seen.add(key)
+            if str(_rec(r, "source", "")).lower() in NOT_OWNER_SOURCES:
+                continue
+            if is_question(_rec(r, "text")):
+                continue
             unique.append(r)
         candidates = []
+        rule_texts_seen = set()
         for r in unique:
             text = str(_rec(r, "text"))
-            if split_rule(text):
+            if str(_rec(r, "kind", "")).lower() in RULE_KINDS and split_rule(text):
+                key = re.sub(r"[\s.!]+", " ", norm(text)).strip()
+                if key in rule_texts_seen:
+                    continue    # одно и то же правило из разговора и из «remember»
+                rule_texts_seen.add(key)
                 candidates.append(r)
         # имена объектов из правил известны заранее — так «альфа» узнаётся и строчными
         for r in candidates:
@@ -600,14 +695,15 @@ class Reasoner:
                 self.rules.append(rule)
         rule_texts = {id(r) for r in candidates}
         for r in unique:
-            if id(r) in rule_texts:
+            if id(r) in rule_texts or split_rule(str(_rec(r, "text"))):
                 continue
             if str(_rec(r, "kind", "general")).lower() not in FACT_KINDS:
                 continue
             self.facts.extend(extract_facts(
                 _rec(r, "text"), _rec(r, "created_at"), self.known,
                 ref={"memory_id": _rec(r, "memory_id")}))
-        if self.request:
+        if self.request and is_question(self.request):
+            # «если температура 90 — что будет?»: значение из вопроса — гипотеза, не факт.
             now_iso = self.now.isoformat()
             for fact in extract_facts(self.request, now_iso, self.known, only_numbers=True):
                 fact["from_request"] = True
@@ -631,7 +727,10 @@ class Reasoner:
                     "rule": rule, "checks": checks, "id": len(self.conclusions),
                     "created_at": max(times) if times else "",
                 }
+                self._observe(conclusion)
                 self.conclusions.append(conclusion)
+                if conclusion.get("counterexample") is not None:
+                    continue    # реальность противоречит выводу — дальше по цепочке не идём
                 derived = extract_facts(rule["consequence"], conclusion["created_at"],
                                         self.known, derived_from=conclusion["id"])
                 for d in derived:
@@ -642,6 +741,33 @@ class Reasoner:
                 break
         self.all_facts = facts
         return self.conclusions
+
+    def _observe(self, conclusion):
+        """Проверка правила реальностью: что наблюдалось о следствии после условия."""
+        rule = conclusion["rule"]
+        predicates = rule["consequence_predicates"]
+        if not predicates:
+            return
+        premises = {id(res["fact"]) for _, res in conclusion["checks"] if res.get("fact")}
+        since = parse_time(conclusion["created_at"])
+        keys = {rule["subject"]} if rule["subject"] else set()
+        for fact in _ordered(self.facts):
+            if id(fact) in premises or not _observed(fact) or fact.get("only_numbers"):
+                continue
+            if not _in_scope(fact, keys, not keys):
+                continue
+            seen_at = parse_time(fact["created_at"])
+            if since is not None and seen_at is not None and seen_at < since:
+                break           # то, что было до условия, правило не опровергает
+            results = [(want, _fact_polarity(fact, word)) for word, want in predicates]
+            mentioned = [(want, got) for want, got in results if got is not None]
+            if not mentioned:
+                continue
+            if any(got in ("TRUE", "FALSE") and got != want for want, got in mentioned):
+                conclusion["counterexample"] = fact
+            elif len(mentioned) == len(results) and all(got == want for want, got in mentioned):
+                conclusion["confirmed_by"] = fact
+            return
 
     # ---------------- связь с вопросом ----------------
 
@@ -692,11 +818,11 @@ class Reasoner:
             for _, res in c["checks"]:
                 if res["fact"] and res["fact"].get("derived_from") is not None:
                     used_as_premise.add(res["fact"]["derived_from"])
-        picked = []
-        for c in self.conclusions:
-            rel = self.relevance(c["rule"])
-            if rel >= 1 or (generic and c["id"] not in used_as_premise):
-                picked.append((rel, c))
+        relevant = [(self.relevance(c["rule"]), c) for c in self.conclusions]
+        picked = [(rel, c) for rel, c in relevant if rel >= 1]
+        if not picked and generic:
+            # «проверь правила», «что будет?» без объекта: все конечные выводы
+            picked = [(rel, c) for rel, c in relevant if c["id"] not in used_as_premise]
         if picked:
             picked.sort(key=lambda x: (-x[0], -x[1]["id"]))
             chosen = [c for _, c in picked[:3]]
@@ -753,18 +879,36 @@ class Reasoner:
                 out.append(fact)
         return out
 
+    def status_of(self, conclusion):
+        """Эпистемический статус вывода (Knowledge Lifecycle): не всякий вывод — знание."""
+        if conclusion.get("counterexample") is not None:
+            fact = conclusion["counterexample"]
+            return ("противоречие: наблюдение говорит обратное — "
+                    f"«{fact['source_text'].rstrip('.')}» ({short_time(fact['created_at'])})")
+        if any(res["fact"].get("from_request") for _, res in conclusion["checks"]):
+            return "гипотеза: по значению из твоего вопроса, а не по сохранённому факту"
+        stale = self._stale_facts(conclusion, [])
+        if stale:
+            oldest = min(stale, key=lambda f: f["created_at"])
+            return (f"предположение: данные от {short_time(oldest['created_at'])}, старше "
+                    f"{stale_hours():g} ч — проверь, актуальны ли они")
+        if conclusion.get("confirmed_by") is not None:
+            fact = conclusion["confirmed_by"]
+            return f"подтверждено наблюдением «{fact['source_text'].rstrip('.')}»"
+        return "следует из твоего правила и факта"
+
     def _format_conclusions(self, chosen):
         blocks = []
         for c in chosen:
-            lines = [f"Вывод: {c['rule']['consequence']}.", "Почему:"]
+            if c.get("counterexample") is not None:
+                lines = [f"По правилу должно быть: {c['rule']['consequence']}.",
+                         f"Статус: {self.status_of(c)}.",
+                         "Значит, правило неверно или неполно — или наблюдение ошибочно. Проверь.",
+                         "Почему по правилу:"]
+            else:
+                lines = [f"Вывод: {c['rule']['consequence']}.", f"Статус: {self.status_of(c)}.",
+                         "Почему:"]
             lines.extend(self._chain_lines(c))
-            stale = self._stale_facts(c, [])
-            if stale:
-                oldest = min(stale, key=lambda f: f["created_at"])
-                lines.append(f"⚠ Данные старше {stale_hours():g} ч (от {short_time(oldest['created_at'])}) — "
-                             "проверь, актуальны ли они.")
-            if any(res["fact"].get("from_request") for _, res in c["checks"]):
-                lines.append("Это вывод по значению из твоего вопроса, а не по сохранённому факту.")
             blocks.append("\n".join(lines))
         return "\n\n".join(blocks)
 
@@ -781,6 +925,16 @@ class Reasoner:
                     lines.append(f"• {cond['text']} — не выполнено: {self._fact_line(res)}")
                 elif status == "UNKNOWN":
                     lines.append(f"• {cond['text']} — неясно, факт неуверенный: {self._fact_line(res)}")
+                elif status == "CONFLICT":
+                    other = {"fact": res["other"], "detail": res.get("other_detail")}
+                    if res["other"]["source_text"] == res["fact"]["source_text"] and res.get("detail"):
+                        lines.append(f"• {cond['text']} — противоречие в одном сообщении "
+                                     f"({short_time(res['fact']['created_at'])}): "
+                                     f"«{res['fact']['source_text'].rstrip('.')}» — {res['detail']}; "
+                                     f"{res.get('other_detail')}. Нужен третий источник или уточнение")
+                    else:
+                        lines.append(f"• {cond['text']} — противоречие: {self._fact_line(res)} и "
+                                     f"{self._fact_line(other)}. Нужен третий источник или уточнение")
                 elif status == "NOT_CONFIRMED":
                     lines.append(f"• {cond['text']} — последний факт этого не подтверждает: {self._fact_line(res)}")
                 else:
@@ -842,3 +996,73 @@ def reason(request, records, now=None):
         return Reasoner(records, request=request, now=now).answer()
     except Exception:
         return None
+
+
+# ------------------------------------------------------------
+# Сторож правил и контекст для LLM
+# ------------------------------------------------------------
+
+def _premise_ids(reasoner, conclusion):
+    ids = set()
+    ref = conclusion["rule"].get("ref") or {}
+    if ref.get("memory_id"):
+        ids.add(ref["memory_id"])
+    for _, res in conclusion["checks"]:
+        fact = res.get("fact") or {}
+        if fact.get("derived_from") is not None:
+            ids |= _premise_ids(reasoner, reasoner.conclusions[fact["derived_from"]])
+        elif (fact.get("ref") or {}).get("memory_id"):
+            ids.add(fact["ref"]["memory_id"])
+    counter = conclusion.get("counterexample")
+    if counter is not None and (counter.get("ref") or {}).get("memory_id"):
+        ids.add(counter["ref"]["memory_id"])
+    return ids
+
+
+def alert_text(alert):
+    if alert["counterexample"]:
+        return f"⚠ Наблюдение противоречит правилу «{alert['rule'].rstrip('.')}»: {alert['status']}."
+    return f"По правилу «{alert['rule'].rstrip('.')}»: {alert['consequence']}. Статус: {alert['status']}."
+
+
+def alerts_for_record(records, memory_id, now=None):
+    """Что нового следует из только что записанного факта или правила (сторож правил).
+
+    Только сообщает: ничего не делает в мире и ничего не меняет в памяти.
+    """
+    try:
+        reasoner = Reasoner(records, now=now)
+        reasoner.run()
+    except Exception:
+        return []
+    alerts = []
+    for conclusion in reasoner.conclusions:
+        premises = _premise_ids(reasoner, conclusion)
+        if memory_id not in premises:
+            continue
+        alert = {
+            "rule": conclusion["rule"]["text"],
+            "consequence": conclusion["rule"]["consequence"],
+            "status": reasoner.status_of(conclusion),
+            "counterexample": conclusion.get("counterexample") is not None,
+            "key": hashlib.sha256(json.dumps(
+                [conclusion["rule"]["text"], sorted(str(p) for p in premises)],
+                ensure_ascii=False).encode("utf-8")).hexdigest(),
+        }
+        alert["text"] = alert_text(alert)
+        alerts.append(alert)
+    return alerts
+
+
+def context_lines(records, request="", limit=3, now=None):
+    """Короткий список выводов по правилам владельца — для подсказки LLM."""
+    try:
+        reasoner = Reasoner(records, request=request, now=now)
+        reasoner.run()
+    except Exception:
+        return []
+    lines = []
+    for conclusion in reasoner.conclusions[-limit:]:
+        lines.append(f"• правило «{conclusion['rule']['text'].rstrip('.')}» → "
+                     f"{conclusion['rule']['consequence']} ({reasoner.status_of(conclusion)})")
+    return lines

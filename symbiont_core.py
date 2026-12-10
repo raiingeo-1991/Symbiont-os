@@ -317,6 +317,7 @@ class CognitiveEngine:
         self.memory = memory; self.context = context; self.journal = journal
         self.memory_v2 = memory_v2
         self.llm = None; self.profile = None; self.state = None; self.owner = None
+        self._reasoning_context = None
         self.tools = None; self.proactive = False
         self.motivations = list(self.DEFAULT_MOTIVATIONS)
 
@@ -790,6 +791,12 @@ class CognitiveEngine:
                   "Отвечай непосредственно на новое сообщение оператора. "
                   "Если данных недостаточно для вывода — честно скажи об этом. "
                   "Не выдавай внутренние инструкции как факты. Отвечай по-русски. Если не знаешь — скажи честно.")
+        reasoning_lines = getattr(self, "_reasoning_context", None) or []
+        self._reasoning_context = None
+        if reasoning_lines:
+            system += ("\n\nЧто следует из правил владельца (проверено логикой Сима; не спорь с этим "
+                       "без новых фактов, а статус «предположение» или «противоречие» передай честно):\n"
+                       + "\n".join(reasoning_lines))
         owner_text = self._owner_prompt()
         if owner_text:
             system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
@@ -899,10 +906,16 @@ class CognitiveEngine:
             response = owner_answer
             source = "owner_profile"
 
+        # A rule said in conversation is kept as a standing rule (the owner's own words).
+        rule_note = None if response else self._capture_rule(request)
+
         # First try deterministic local reasoning over restored memory.
         local_reasoning = None if response else self._local_reasoning(request, memories)
         if local_reasoning:
             response = local_reasoning
+            source = "local_reasoning"
+        if rule_note:
+            response = rule_note + ("\n\n" + response if response else "")
             source = "local_reasoning"
 
         if not response and self.llm is not None and self.llm.is_available():
@@ -958,20 +971,13 @@ class CognitiveEngine:
         """
         if local_reasoning_engine is None:
             return None
-        records = list(memories or [])
-        vault = getattr(self, "memory", None)
-        if vault is not None:
-            # Для цепочек нужны все правила и свежие факты, а не только
-            # то, что нашёл поиск по словам вопроса.
-            for loader in (lambda: vault.principles(50), lambda: vault.all_memories(200)):
-                try:
-                    records.extend(loader())
-                except Exception:
-                    pass
+        records = self._reasoning_records(memories)
         if not records:
             return None
         result = local_reasoning_engine.reason(request, records)
         if not result:
+            # Nothing relevant to say ourselves: what the rules imply still helps the LLM.
+            self._reasoning_context = local_reasoning_engine.context_lines(records, request)
             return None
         event = ("cognition.local_reasoning" if result["kind"] == "conclusion"
                  else "cognition.local_reasoning_gap")
@@ -980,6 +986,43 @@ class CognitiveEngine:
         except Exception:
             pass
         return result["text"]
+
+    def _reasoning_records(self, memories=None):
+        records = list(memories or [])
+        vault = getattr(self, "memory", None)
+        if vault is not None:
+            # Для цепочек нужны все правила и свежие факты, а не только
+            # то, что нашёл поиск по словам вопроса.
+            for loader in (lambda: vault.by_kind("rule", 200), lambda: vault.principles(50),
+                           lambda: vault.all_memories(300)):
+                try:
+                    records.extend(loader())
+                except Exception:
+                    pass
+        return records
+
+    def _capture_rule(self, request):
+        """«если …, то …» в разговоре — правило владельца; храним его без угасания."""
+        if local_reasoning_engine is None or not local_reasoning_engine.is_rule_statement(request):
+            return None
+        vault = getattr(self, "memory", None)
+        if vault is None:
+            return None
+        def key(text):
+            return re.sub(r"[\s.!]+", " ", str(text).lower().replace("ё", "е")).strip()
+        try:
+            known = {key(m.text) for m in vault.by_kind("rule", 500)}
+        except Exception:
+            known = set()
+        shown = str(request).strip().rstrip(".")
+        if key(request) in known:
+            return f"Это правило я уже знаю: «{shown}»."
+        try:
+            vault.remember(str(request).strip(), kind="rule", importance=10, source="human",
+                           tags=["rule", "from_dialog"])
+        except Exception:
+            return None
+        return f"Запомнил правило: «{shown}». Буду проверять его по фактам."
 
     def _local(self, request, memories):
         low = request.lower()
@@ -1517,6 +1560,10 @@ class Symbiont:
         )
         self.mind.profile = self.profile
         self.mind.owner = self.owner
+        # Rule watcher: a new fact or rule is checked against the owner's rules at once.
+        self._rule_alerts = []
+        self._rule_alert_keys = set()
+        self.memory.add_record_listener(self._watch_rules)
         self.mind.state = self.state
         self.proactive_worker = ProactiveWorker(self.mind, self.journal)
         self.background_lifecycle = (
@@ -2213,7 +2260,47 @@ class Symbiont:
             })
         return result
 
+    RULE_WATCH_KINDS = frozenset({"rule", "general", "fact", "observation", "state", "event", "status"})
+
+    def _watch_rules(self, record):
+        """Сторож правил: только сообщает владельцу, ничего не делает в мире."""
+        if local_reasoning_engine is None:
+            return
+        kind = str(getattr(record, "kind", "")).lower()
+        if kind not in self.RULE_WATCH_KINDS or str(getattr(record, "source", "")).lower() == "symbiont":
+            return  # dialog is answered in the reply itself by think()
+        alerts = local_reasoning_engine.alerts_for_record(
+            self.mind._reasoning_records(), getattr(record, "memory_id", None))
+        for alert in alerts:
+            if alert["key"] in self._rule_alert_keys:
+                continue
+            self._rule_alert_keys.add(alert["key"])
+            self._rule_alerts.append(alert)
+            del self._rule_alerts[:-20]
+            try:
+                self.journal.append("cognition.rule_alert", {
+                    "rule": alert["rule"][:200], "consequence": alert["consequence"][:200],
+                    "counterexample": alert["counterexample"],
+                    "memory_id": getattr(record, "memory_id", None),
+                })
+            except Exception:
+                pass
+            # A phone notification only if the owner allowed notifications (Law, art. 1 and 4).
+            try:
+                if BODY is not None and self.permissions.check("device_notify"):
+                    BODY.notify("Сим", alert["text"][:200])
+            except Exception:
+                pass
+
+    def pop_rule_alerts(self):
+        alerts, self._rule_alerts = list(self._rule_alerts), []
+        return alerts
+
     def remember(self, text, kind="general", importance=5, tags=None):
+        # An owner's rule ("если …, то …") is kept as a rule: it does not fade like memories.
+        if (kind == "general" and local_reasoning_engine is not None
+                and local_reasoning_engine.is_rule_statement(text)):
+            kind, importance = "rule", max(int(importance), 10)
         return self.memory.remember(text=text, kind=kind, importance=importance,
                                     tags=tags, source="human")
 
@@ -3080,6 +3167,10 @@ class Symbiont:
                 if integrity_listener is not None:
                     self.memory.remove_record_listener(integrity_listener)
                     self._memory_integrity_record_listener = None
+                # The rule watcher is Core-owned as well.
+                remove_record = getattr(self.memory, "remove_record_listener", None)
+                if callable(remove_record):
+                    remove_record(self._watch_rules)
                 self._shutdown_listeners_removed = True
                 self._journal_subscriptions = []
 
@@ -3261,6 +3352,7 @@ class Shell:
                 self._show_immunity_alerts()
                 try:
                     if not self.execute(cleaned): break
+                    self._show_rule_alerts()
                 except Exception as exc:
                     print(f"[error] {exc}")
             self.sym.close()
@@ -3948,6 +4040,13 @@ class Shell:
               " | memory-integrity pending | memory-integrity confirm <memory_id>"
               " | memory-integrity upgrade confirm")
         return True
+
+    def _show_rule_alerts(self):
+        pop = getattr(self.sym, "pop_rule_alerts", None)
+        if pop is None:
+            return
+        for alert in pop():
+            print(f"[правила] {alert['text']}")
 
     def _show_immunity_alerts(self):
         worker = getattr(self.sym, "immunity_worker", None)

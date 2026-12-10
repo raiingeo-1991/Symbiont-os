@@ -223,9 +223,17 @@ class MemoryVault:
             ).fetchone()
         return {"pending": int(row["pending"]), "last_error": self.last_outbox_error}
 
+    # The owner's rules are standing decisions, not experiences: they do not fade.
+    NO_DECAY_KINDS = frozenset({"rule"})
+
     def _decay(self, row):
         try: imp = float(row["importance"]); rc = float(row["recall_count"] or 0) * RECALL_BOOST
         except Exception: imp = float(row["importance"]); rc = 0.0
+        try:
+            if str(row["kind"]).lower() in self.NO_DECAY_KINDS:
+                return max(0.0, imp + rc)
+        except (IndexError, KeyError):
+            pass
         age = seconds_ago(row["created_at"]) / 86400.0
         return max(0.0, imp + rc - age * DECAY_PER_DAY)
 

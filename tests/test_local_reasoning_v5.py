@@ -111,7 +111,7 @@ def test_rules_do_not_loop_forever():
 def test_stale_data_is_flagged():
     result = ask("что с насосом Гамма?", GAMMA,
                  m("температура насоса Гамма 85 градусов.", at="2026-12-01T10:00:00+00:00"))
-    assert "⚠ Данные старше" in result["text"]
+    assert "Статус: предположение: данные от" in result["text"]
 
 
 def test_value_from_question_is_marked_as_hypothetical():
