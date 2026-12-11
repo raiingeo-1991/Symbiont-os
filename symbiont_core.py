@@ -1600,6 +1600,26 @@ class Symbiont:
                 "immunity_worker", self.immunity_worker.stop
             )
 
+        # SCE — собственный механизм мышления (docs/SCE.md). Читает копию
+        # памяти и пишет только в своё хранилище symbiont_data/sce/. Фоновое
+        # мышление включает владелец командой «мышление фон вкл».
+        self.sce = None
+        self.sce_worker = None
+        self._sce_error = None
+        try:
+            from core.sce.engine import SCEngine, SCEWorker
+            self.sce = SCEngine(
+                self.root / "sce",
+                memory_path=self.root / "memory.sqlite3",
+                llm=lambda: getattr(self, "llm_provider", None),
+                journal=self.journal,
+            )
+            self.sce_worker = SCEWorker(self.sce, self.journal)
+            if self.background_lifecycle is not None:
+                self.background_lifecycle.register("sce_worker", self.sce_worker.stop)
+        except Exception as exc:
+            self._sce_error = f"{type(exc).__name__}: {exc}"
+
         # Restore derived semantic context from persistent Core sources.
         # ContextBus remains a runtime view; MemoryVault remains authoritative.
         self.mind._build_semantic_context()
@@ -3355,6 +3375,8 @@ class Shell:
         'owner': "_cmd_owner",
         'закон': "_cmd_law",
         'law': "_cmd_law",
+        'мышление': "_cmd_sce",
+        'sce': "_cmd_sce",
     }
 
     def __init__(self, sym): self.sym = sym
@@ -3606,6 +3628,10 @@ class Shell:
     def _cmd_exit(self, arg):
         print('Пока.')
         return False
+
+    def _cmd_sce(self, arg):
+        from core.sce.shell import handle
+        return handle(self, arg)
 
     def _cmd_help(self, arg):
         self.help()
@@ -4619,6 +4645,7 @@ class Shell:
   знакомство          — познакомиться (или обновить ответы)
   обо мне             — что я знаю о тебе с твоих слов; «обо мне забыть N»
   закон               — соблюдаю ли я Закон; «закон 8» — статья; «закон утвердить»; «закон проверить»
+  мышление            — SCE: наблюдать, думать, связи, сценарии, стратегии, эксперименты (мышление помощь)
   pattern             — повторяющиеся слова
   emotions            — эмоции
   today               — что было сегодня

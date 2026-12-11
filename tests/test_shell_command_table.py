@@ -15,6 +15,7 @@ EXPECTED_COMMANDS = {
     "verify", "speak", "голос", "услышь", "notify", "sensor", "location", "vibrate",
     "body_info", "pgi", "tsk",
     "знакомство", "onboarding", "обо", "owner", "закон", "law",
+    "мышление", "sce",
 }
 
 
