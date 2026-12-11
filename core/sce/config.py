@@ -20,6 +20,9 @@ DEFAULTS: Dict[str, Any] = {
     "llm.in_foreground": True,
     "structure.auto": True,            # сам перестраивает отделения
     "thought.max_hypotheses": 3,       # гипотез за один шаг
+    "dialogue.context": True,          # в ответах различать «проверено» и «с твоих слов»
+    "dialogue.notes": True,            # замечать противоречия в сообщениях владельца
+    "dialogue.proactive": True,        # предлагать проверить важное непроверенное
 }
 
 

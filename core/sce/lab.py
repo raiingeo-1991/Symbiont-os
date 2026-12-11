@@ -223,6 +223,47 @@ class Lab:
         self.config.set(p["key"], p["previous"], by=by, proposal_id=proposal_id, reason="откат")
         self.store.emit("proposal.rolled_back", {"proposal_id": proposal_id, "by": by})
 
+    # ------------------------------------------------------------ scale of link degrees
+
+    def suggest_scale(self, *, min_links: int = 6) -> List[str]:
+        """Шкала степеней развивается: если на одной ступени собрались очень
+        разные связи (по числу наблюдений или независимых источников), Symbiont
+        предлагает владельцу новую ступень. Сам шкалу не меняет."""
+        from core.sce.links import extra_levels, strength
+
+        by_level: Dict[str, List] = {}
+        for lid in self.store.links:
+            s = strength(self.store, lid)
+            by_level.setdefault(s.level, []).append(s)
+        current = extra_levels(self.store)
+        created = []
+        for level, items in sorted(by_level.items()):
+            if len(items) < min_links:
+                continue
+            for feature, key, title in (("observations", "min_observations", "наблюдений"),
+                                        ("independent_sources", "min_sources", "независимых источников")):
+                values = sorted(getattr(s, feature) for s in items)
+                median = values[len(values) // 2]
+                upper = values[(3 * len(values)) // 4]
+                if upper < max(2 * median, median + 3):
+                    continue
+                name = ("часто " if feature == "observations" else "широко ") + level
+                if any(x.get("name") == name for x in current):
+                    continue
+                new = {"name": name, "base": level, "min_observations": 0, "min_sources": 0}
+                new[key] = upper
+                created.append(self.propose(
+                    "set_config", "scale.extra_levels", current + [new],
+                    why=(f"на ступени «{level}» {len(items)} связей, а {title} у них от {values[0]} до "
+                         f"{values[-1]} (медиана {median}): шкала их не различает. Предлагаю ступень "
+                         f"«{name}» для связей, где {title} не меньше {upper}."),
+                    risks=["ступени зависят от объёма данных: на новых данных порог может устареть"],
+                    may_break=["сравнения «окрепла/ослабла» станут тоньше: появятся новые переходы"],
+                    how_to_verify="посмотреть «мышление связи»: новая ступень должна выделить заметную группу",
+                ))
+                break
+        return created
+
     # ------------------------------------------------------------ discovery
 
     def suggest(self, *, seeds: Tuple[int, ...] = (1, 2, 3, 4, 5)) -> List[str]:

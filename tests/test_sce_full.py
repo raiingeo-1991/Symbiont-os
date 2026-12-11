@@ -313,10 +313,11 @@ class EngineTests(unittest.TestCase):
             for t in e.think(1, strategy="associative"):
                 hyp = hyp or (t.hypotheses[0] if t.hypotheses else None)
         self.assertIsNotNone(hyp)
-        record = e.store.get(hyp)
-        a_key, _, b_key = record.subject[4:].split("|")
-        a = view.concepts[e.store.concept_by_key[a_key]]["name"]
-        b = view.concepts[e.store.concept_by_key[b_key]]["name"]
+        link = next(l for l in e.store.links.values() if l["record_id"] == hyp)
+        self.assertTrue(link["origin"].startswith("reasoning:"))
+        self.assertTrue(link["parents"])                       # родилась из связей
+        a = view.concepts[link["a"]]["name"]
+        b = view.concepts[link["b"]]["name"]
         self.vault.remember(f"{a.capitalize()} и {b} рядом", source="human")
         self.vault.remember(f"Датчик: {a} и {b} вместе", source="mic")
         e.observe()

@@ -58,6 +58,18 @@ class SCEStoreError(RuntimeError):
     """Файл знаний повреждён или не читается."""
 
 
+def _relation_key(relation: str, condition: str = "") -> str:
+    """Ключ связи: одна и та же связь при разных условиях — разные связи."""
+    return f"{relation} | при: {condition}" if condition else relation
+
+
+def link_title(store: "KnowledgeStore", link: Dict[str, Any]) -> str:
+    a = store.concepts[link["a"]]["name"]
+    b = store.concepts[link["b"]]["name"]
+    cond = f" (при: {link['condition']})" if link.get("condition") else ""
+    return f"{a} — {link['relation']} — {b}{cond}"
+
+
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
@@ -78,6 +90,8 @@ class KnowledgeStore:
         self.concept_by_key: Dict[str, str] = {}
         self.links: Dict[str, Dict[str, Any]] = {}
         self.link_by_triple: Dict[tuple, str] = {}
+        self.links_by_concept: Dict[str, List[str]] = {}
+        self.texts: Dict[str, str] = {}      # источник наблюдения (id памяти) -> его текст
         self.ingested: Dict[str, str] = {}   # источник (например, id памяти) -> отпечаток
         self.aux: Dict[str, List[Dict[str, Any]]] = {p: [] for p in AUX_PREFIXES}
         self._seq = 0
@@ -252,23 +266,39 @@ class KnowledgeStore:
         if event_type == "concept.created":
             c = dict(data["concept"])
             c["descriptions"] = []
+            c.setdefault("origin", "observation")
+            c.setdefault("members", [])
+            c["names"] = [c["name"]]
             if c["concept_id"] in self.concepts or c["key"] in self.concept_by_key:
                 raise KnowledgeError("понятие уже существует")
             self.concepts[c["concept_id"]] = c
             self.concept_by_key[c["key"]] = c["concept_id"]
             return
         if event_type == "concept.described":
-            self.concepts[data["concept_id"]]["descriptions"].append(dict(data["description"]))
+            d = dict(data["description"])
+            self.concepts[data["concept_id"]]["descriptions"].append(d)
+            if d.get("source_ref"):
+                self.texts.setdefault(d["source_ref"], d["text"])
+            return
+        if event_type == "concept.renamed":
+            c = self.concepts[data["concept_id"]]
+            c["name"] = data["name"]
+            c["names"].append(data["name"])
             return
         if event_type == "link.created":
             link = dict(data["link"])
             if link["record_id"] not in self.records:
                 raise KnowledgeError("связь без записи знания")
-            triple = (link["a"], link["relation"], link["b"])
+            link.setdefault("condition", "")
+            link.setdefault("parents", [])
+            link.setdefault("origin", "observation")
+            triple = (link["a"], _relation_key(link["relation"], link["condition"]), link["b"])
             if triple in self.link_by_triple:
                 raise KnowledgeError("связь уже существует")
             self.links[link["link_id"]] = link
             self.link_by_triple[triple] = link["link_id"]
+            for cid in (link["a"], link["b"]):
+                self.links_by_concept.setdefault(cid, []).append(link["link_id"])
             return
         if event_type == "observation.ingested":
             self.ingested[data["source_ref"]] = data["fingerprint"]
@@ -477,8 +507,12 @@ class KnowledgeStore:
 
     # ------------------------------------------------------------ concepts and links
 
-    def concept(self, key: str, name: str) -> Dict[str, Any]:
-        """Понятие по ключу; создаётся при первом упоминании."""
+    def concept(self, key: str, name: str, *, origin: str = "observation",
+                members: Iterable[str] = ()) -> Dict[str, Any]:
+        """Понятие по ключу; создаётся при первом упоминании.
+
+        origin — откуда понятие: из наблюдения или из закономерности (тогда
+        members — понятия, из которых оно сложилось)."""
         key = (key or "").strip()
         name = (name or "").strip()
         if not key or not name:
@@ -493,8 +527,20 @@ class KnowledgeStore:
             concept_id = _new_id("concept")
             self._emit("concept.created", {"concept": {
                 "concept_id": concept_id, "key": key, "name": name, "created_at": now_iso(),
+                "origin": origin, "members": sorted(members),
             }})
             return self.concepts[concept_id]
+
+    def rename_concept(self, concept_id: str, name: str) -> None:
+        """Новое имя понятия. Прежние имена остаются в истории."""
+        name = (name or "").strip()
+        if not name:
+            raise KnowledgeError("пустое имя")
+        with self.lock:
+            if concept_id not in self.concepts:
+                raise KeyError(concept_id)
+            self._emit("concept.renamed", {"concept_id": concept_id, "name": name,
+                                           "previous": self.concepts[concept_id]["name"]})
 
     def describe_concept(self, concept_id: str, text: str, source_ref: str, *, kind: str = "observation") -> None:
         """Ещё одно описание понятия. Противоречащие описания хранятся рядом."""
@@ -520,8 +566,17 @@ class KnowledgeStore:
         causal: bool = False,
         alternatives: Iterable[str] = (),
         falsifiers: Iterable[str] = (),
+        condition: str = "",
+        parents: Iterable[str] = (),
+        origin: str = "observation",
+        directed: bool = False,
     ) -> Dict[str, Any]:
-        """Связь между понятиями; создаётся как гипотеза с собственной историей."""
+        """Связь между понятиями; создаётся как гипотеза с собственной историей.
+
+        condition — при каких условиях связь верна (уточнённая связь);
+        parents — из каких связей она родилась; origin — как появилась:
+        observation (наблюдение), reasoning:<стратегия>, refinement (уточнение
+        противоречия), pattern (закономерность)."""
         relation = (relation or "").strip()
         if not relation:
             raise KnowledgeError("у связи должно быть название")
@@ -531,24 +586,30 @@ class KnowledgeStore:
                     raise KeyError(cid)
             if a_id == b_id:
                 raise KnowledgeError("понятие не связывается само с собой")
-            if not causal:  # у симметричной связи порядок не важен
+            if not causal and not directed:  # у симметричной связи порядок не важен
                 a_id, b_id = sorted((a_id, b_id))
-            existing = self.link_by_triple.get((a_id, relation, b_id))
+            condition = (condition or "").strip()
+            key = _relation_key(relation, condition)
+            existing = self.link_by_triple.get((a_id, key, b_id))
             if existing is not None:
                 return self.links[existing]
+            parents = [p for p in parents if p in self.links]
             a, b = self.concepts[a_id], self.concepts[b_id]
             record = self.create(
-                f"{a['name']} — {relation} — {b['name']}",
-                f"link:{a['key']}|{relation}|{b['key']}",
+                f"{a['name']} — {relation} — {b['name']}" + (f" (при: {condition})" if condition else ""),
+                f"link:{a['key']}|{key}|{b['key']}",
                 kind="hypothesis",
                 causal=causal,
                 alternatives=alternatives,
                 falsifiers=falsifiers,
+                context={"condition": condition, "origin": origin} if condition else {"origin": origin},
             )
             link_id = _new_id("link")
             self._emit("link.created", {"link": {
                 "link_id": link_id, "a": a_id, "b": b_id, "relation": relation,
                 "causal": causal, "record_id": record.record_id, "created_at": now_iso(),
+                "condition": condition, "parents": parents, "origin": origin,
+                "directed": bool(directed or causal),
             }})
             return self.links[link_id]
 

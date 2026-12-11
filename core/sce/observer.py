@@ -188,6 +188,57 @@ def _add_observation(store, link, relation_sign, mem, note):
     )
 
 
+def memory_ref(mem: dict) -> Tuple[str, str]:
+    """Ключ записи памяти в SCE и её отпечаток (текст, вид, источник)."""
+    return (f"memory:{mem['memory_id']}",
+            digest({"text": mem["text"], "kind": mem["kind"], "source": mem["source"]}))
+
+
+def ingest_memory(store: KnowledgeStore, mem: dict, known: Dict[str, str],
+                  ents: Optional[List[Tuple[str, str, bool]]] = None) -> bool:
+    """Учесть одну запись памяти. False — уже учтена раньше.
+
+    Вопрос («что с насосом Гамма?») — не наблюдение: он ничего не говорит о
+    мире, поэтому связей и описаний не создаёт, но отмечается как учтённый.
+    """
+    ref, fp = memory_ref(mem)
+    if store.ingested.get(ref) == fp:
+        return False
+    if lr.is_question(mem["text"]):
+        store.mark_ingested(ref, fp)
+        return True
+    if ents is None:
+        ents = _entities(mem["text"], known)
+    concept_ids = {}
+    for key, name, _neg in ents:
+        c = store.concept(key, name)
+        concept_ids[key] = c["concept_id"]
+        store.describe_concept(c["concept_id"], mem["text"], mem["memory_id"],
+                               kind=_kind_and_root(mem["source"])[0])
+
+    # Правило владельца «если …, то …» -> причинная связь-кандидат.
+    rule = lr.parse_rule(mem["text"], known) if lr.is_rule_statement(mem["text"]) else None
+    if rule and rule.get("subject") in concept_ids:
+        effect = concept_ids[rule["subject"]]
+        for cond in rule["conditions"]:
+            cause_key = cond.get("entity")
+            if cause_key in concept_ids and concept_ids[cause_key] != effect:
+                link = store.link(concept_ids[cause_key], RULE, effect, causal=True,
+                                  alternatives=RULE_ALTERNATIVES, falsifiers=RULE_FALSIFIERS)
+                _add_observation(store, link, "support", mem, "правило в памяти")
+
+    # Совместное упоминание -> ассоциация; прямое отрицание связи -> опровержение.
+    denied = denies_link(mem["text"])
+    for (ka, _, _), (kb, _, _) in itertools.combinations(ents, 2):
+        link = store.link(concept_ids[ka], ASSOCIATION, concept_ids[kb],
+                          alternatives=ASSOC_ALTERNATIVES, falsifiers=ASSOC_FALSIFIERS)
+        sign = "counter" if denied else "support"
+        _add_observation(store, link, sign, mem,
+                         "запись отрицает связь" if sign == "counter" else "упомянуты вместе")
+    store.mark_ingested(ref, fp)
+    return True
+
+
 def observe(memory_path: Path, store: KnowledgeStore) -> ObservationReport:
     memory_path = Path(memory_path)
     report = ObservationReport(memory_before=memory_fingerprint(memory_path), memory_after={})
@@ -202,39 +253,9 @@ def observe(memory_path: Path, store: KnowledgeStore) -> ObservationReport:
 
     for mem in memories:
         ents = _entities(mem["text"], known)
-        mentions[mem["memory_id"]] = ents
-        ref = f"memory:{mem['memory_id']}"
-        fp = digest({"text": mem["text"], "kind": mem["kind"], "source": mem["source"]})
-        if store.ingested.get(ref) == fp:
-            continue
-        report.records_new += 1
-        concept_ids = {}
-        for key, name, _neg in ents:
-            c = store.concept(key, name)
-            concept_ids[key] = c["concept_id"]
-            store.describe_concept(c["concept_id"], mem["text"], mem["memory_id"],
-                                   kind=_kind_and_root(mem["source"])[0])
-
-        # Правило владельца «если …, то …» -> причинная связь-кандидат.
-        rule = lr.parse_rule(mem["text"], known) if lr.is_rule_statement(mem["text"]) else None
-        if rule and rule.get("subject") in concept_ids:
-            effect = concept_ids[rule["subject"]]
-            for cond in rule["conditions"]:
-                cause_key = cond.get("entity")
-                if cause_key in concept_ids and concept_ids[cause_key] != effect:
-                    link = store.link(concept_ids[cause_key], RULE, effect, causal=True,
-                                      alternatives=RULE_ALTERNATIVES, falsifiers=RULE_FALSIFIERS)
-                    _add_observation(store, link, "support", mem, "правило в памяти")
-
-        # Совместное упоминание -> ассоциация; прямое отрицание связи -> опровержение.
-        denied = denies_link(mem["text"])
-        for (ka, _, _), (kb, _, _) in itertools.combinations(ents, 2):
-            link = store.link(concept_ids[ka], ASSOCIATION, concept_ids[kb],
-                              alternatives=ASSOC_ALTERNATIVES, falsifiers=ASSOC_FALSIFIERS)
-            sign = "counter" if denied else "support"
-            _add_observation(store, link, sign, mem,
-                             "запись отрицает связь" if sign == "counter" else "упомянуты вместе")
-        store.mark_ingested(ref, fp)
+        mentions[mem["memory_id"]] = [] if lr.is_question(mem["text"]) else ents
+        if ingest_memory(store, mem, known, ents=ents):
+            report.records_new += 1
 
     # Связи, которые уже есть в памяти между записями.
     for vl in vault_links:

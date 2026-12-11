@@ -318,8 +318,29 @@ class CognitiveEngine:
         self.memory_v2 = memory_v2
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
+        self._sce_lines = None
+        self.sce = None   # SCE подключает ядро; без него разговор работает как раньше
         self.tools = None; self.proactive = False
         self.motivations = list(self.DEFAULT_MOTIVATIONS)
+
+    def _sce_dialogue(self, setting):
+        """Диалоговый слой SCE, если он есть и включён настройкой; иначе None."""
+        sce = getattr(self, "sce", None)
+        if sce is None:
+            return None
+        try:
+            return sce.dialogue if sce.config.get(setting) else None
+        except Exception:
+            return None
+
+    def _sce_context(self, request):
+        dialogue = self._sce_dialogue("dialogue.context")
+        if dialogue is None:
+            return []
+        try:
+            return dialogue.context_for(request)
+        except Exception:
+            return []
 
     def _semantic_extract(self, records):
         """
@@ -797,6 +818,12 @@ class CognitiveEngine:
             system += ("\n\nЧто следует из правил владельца (проверено логикой Сима; не спорь с этим "
                        "без новых фактов, а статус «предположение» или «противоречие» передай честно):\n"
                        + "\n".join(reasoning_lines))
+        sce_lines = getattr(self, "_sce_lines", None) or []
+        self._sce_lines = None
+        if sce_lines:
+            system += ("\n\nНадёжность знаний по теме сообщения (оценка SCE). Передай честно: что "
+                       "подтверждено, что известно только со слов владельца, что оспорено. Не выдавай "
+                       "непроверенное за факт:\n" + "\n".join(f"• {line}" for line in sce_lines))
         owner_text = self._owner_prompt()
         if owner_text:
             system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
@@ -918,7 +945,9 @@ class CognitiveEngine:
             response = rule_note + ("\n\n" + response if response else "")
             source = "local_reasoning"
 
+        sce_lines = [] if response else self._sce_context(request)
         if not response and self.llm is not None and self.llm.is_available():
+            self._sce_lines = sce_lines
             ans = self.llm.chat(self._llm_messages(request, memories), timeout=90.0)
             if ans:
                 response = ans.strip()
@@ -927,6 +956,12 @@ class CognitiveEngine:
         if not response:
             response = self._local(request, memories)
             source = "local"
+            asked = (local_reasoning_engine is not None
+                     and local_reasoning_engine.is_question(request))
+            if sce_lines and asked:
+                response += ("\n\nЧто я об этом знаю и насколько надёжно:\n"
+                             + "\n".join(f"• {line}" for line in sce_lines))
+        self._sce_lines = None
         self.memory.record_message("symbiont", response)
         self.journal.append("cognition.completed",
                             {"request_id": rid, "source": source, "proactive": self.proactive})
@@ -945,13 +980,23 @@ class CognitiveEngine:
         if memories: ctx.append("Последние:\n" + "\n".join(f"• {m.text[:150]}" for m in memories[:3]))
         if patterns: ctx.append("Повторяется: " + ", ".join(f"{w} ({c})" for w, c in patterns[:3]))
         if emotions: ctx.append("Эмоции: " + ", ".join(f"{e} ({c})" for e, c in emotions[:3]))
+        sce_hint = None
+        dialogue = self._sce_dialogue("dialogue.proactive")
+        if dialogue is not None:
+            try:
+                sce_hint = dialogue.proactive_hint()
+            except Exception:
+                sce_hint = None
+        if sce_hint: ctx.append("Что стоит проверить (SCE): " + sce_hint)
         prompt = ("Посмотри на мою память, принципы и открытые задачи и скажи, что сейчас важно. "
                   "Одно-два предложения. Если есть незавершённое — предложи следующий безопасный шаг. По-русски.\n\n" + "\n".join(ctx))
         ans = None
         if self.llm is not None and self.llm.is_available():
             ans = self.llm.chat([{"role": "user", "content": prompt}], timeout=60.0)
         if not ans:
-            if patterns:
+            if sce_hint:
+                ans = sce_hint
+            elif patterns:
                 w, c = patterns[0]
                 ans = f"Замечаю, что «{w}» повторяется {c} раз(а). Что происходит?"
             elif emotions:
@@ -1615,6 +1660,7 @@ class Symbiont:
                 journal=self.journal,
             )
             self.sce_worker = SCEWorker(self.sce, self.journal)
+            self.mind.sce = self.sce
             if self.background_lifecycle is not None:
                 self.background_lifecycle.register("sce_worker", self.sce_worker.stop)
         except Exception as exc:
@@ -2012,9 +2058,14 @@ class Symbiont:
         """
         mem_id = self.remember(text, kind="dialog", importance=5)
         links = self.mind.build_links(mem_id, text)
+        sce_note = self._sce_message_note(mem_id, text)
         result = self.speak(text)
         reply_id = None
         reply = str(result.get("response") or "").strip()
+        if sce_note:
+            reply = f"{reply}\n\n{sce_note}" if reply else sce_note
+            result["response"] = reply
+            result["sce_note"] = sce_note
         if reply:
             try:
                 reply_id = self.memory.remember(
@@ -2035,6 +2086,22 @@ class Symbiont:
         result["reply_memory_id"] = reply_id
         result["links"] = links
         return result
+
+    def _sce_message_note(self, mem_id, text):
+        """SCE сразу учитывает сообщение владельца и замечает противоречие."""
+        dialogue = self.mind._sce_dialogue("dialogue.notes") if getattr(self, "mind", None) else None
+        if dialogue is None:
+            return ""
+        try:
+            record = self.memory.get_by_id(mem_id)
+            notes = dialogue.ingest_message(
+                mem_id, text, source=getattr(record, "source", "human") or "human",
+                kind=getattr(record, "kind", "dialog") or "dialog",
+                created_at=getattr(record, "created_at", "") or "",
+            )
+            return notes.text()
+        except Exception:
+            return ""
 
     # ---------- start-up integrity: no silent fresh starts ----------
 

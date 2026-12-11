@@ -44,10 +44,28 @@ QUARANTINE_TEXT = {
 }
 
 
+def extra_levels(store: KnowledgeStore) -> List[Dict]:
+    """Ступени шкалы, которые Symbiont предложил сам и владелец одобрил.
+
+    Каждая уточняет базовую ступень: {"name", "base", "min_observations",
+    "min_sources"}. Хранятся в настройках SCE с историей (config.py).
+    """
+    marker = len(store.aux.get("config", []))
+    cache = getattr(store, "_sce_scale_cache", None)
+    if cache and cache[0] == marker:
+        return cache[1]
+    levels: List[Dict] = []
+    for ev in store.aux.get("config", []):
+        if ev["type"] == "config.changed" and ev["data"]["key"] == "scale.extra_levels":
+            levels = list(ev["data"]["value"] or [])
+    store._sce_scale_cache = (marker, levels)
+    return levels
+
+
 @dataclass(frozen=True)
 class LinkStrength:
     level: str
-    rank: int
+    rank: float
     status: str
     observations: int            # все учтённые подтверждения
     independent_sources: int     # различных корневых источников
@@ -75,9 +93,16 @@ def strength(store: KnowledgeStore, link_id: str) -> LinkStrength:
         level = "повторяется"
     else:
         level = "кандидат"
+    rank = float(LEVELS.index(level))
+    sources = len(verdict.support_roots)
+    for extra in extra_levels(store):
+        if (extra.get("base") == level and len(support) >= int(extra.get("min_observations", 0))
+                and sources >= int(extra.get("min_sources", 0))):
+            level, rank = extra["name"], rank + 0.5
+            break
     return LinkStrength(
         level=level,
-        rank=LEVELS.index(level),
+        rank=rank,
         status=status,
         observations=len(support),
         independent_sources=len(verdict.support_roots),
@@ -86,43 +111,106 @@ def strength(store: KnowledgeStore, link_id: str) -> LinkStrength:
     )
 
 
+_STATUS_ORDER = {"REVISED": 0, "CONFLICT": 1, "UNKNOWN": 2, "MISSING": 2, "RESEARCH": 2,
+                 "UNVERIFIABLE": 2, "SUPPORTED": 3, "VALIDATED": 4}
+
+ORIGIN_TEXT = {
+    "observation": "из наблюдений",
+    "refinement": "уточнение противоречия",
+    "pattern": "из закономерности",
+}
+
+
+def _origin_text(origin: str) -> str:
+    if origin.startswith("reasoning:"):
+        return f"родилась в рассуждении (стратегия {origin.split(':', 1)[1]})"
+    return ORIGIN_TEXT.get(origin, origin)
+
+
+def _trigger_text(store: KnowledgeStore, event: Dict) -> str:
+    d = event["data"]
+    if event["type"] == "evidence.added":
+        e = d["evidence"]
+        sign = "подтверждение" if e["relation"] == "support" else "опровержение"
+        text = store.texts.get(e["source_id"], "")
+        quoted = f": «{text[:90]}»" if text else ""
+        return f"{sign} от «{e['root_source_id']}» ({e.get('observed_at', '')[:10]}){quoted}"
+    if event["type"] == "check.added":
+        c = d["check"]
+        return f"проверка {'пройдена' if c['passed'] else 'не пройдена'}: {c['description'][:90]}"
+    if event["type"] == "record.retracted":
+        return "отзыв"
+    if event["type"] in ("missing.added", "missing.resolved", "research.opened", "research.closed"):
+        return {"missing.added": "известно, чего не хватает", "missing.resolved": "недостающее найдено",
+                "research.opened": "открыто исследование", "research.closed": "исследование закрыто"}[event["type"]]
+    return event["type"]
+
+
 def explain(store: KnowledgeStore, link_id: str) -> List[str]:
-    """Человекочитаемое объяснение связи: откуда она и почему такая."""
+    """Человекочитаемое объяснение связи: откуда она, на чём держится и почему менялась."""
+    from core.sce.store import link_title
+
     link = store.links[link_id]
     record = store.get(link["record_id"])
-    a, b = store.concepts[link["a"]], store.concepts[link["b"]]
     s = strength(store, link_id)
     v = evaluate(record)
     lines = [
-        f"Связь: {a['name']} — {link['relation']} — {b['name']}",
+        f"Связь: {link_title(store, link)}",
         f"Сила: {s.level} ({s.status}: {REASON_TEXT.get(record.reason, record.reason)})",
         f"Наблюдений: {s.observations}, независимых источников: {s.independent_sources}, "
         f"опровержений: {s.counter}, реальных проверок: {s.real_checks}",
+        f"Происхождение: {_origin_text(link.get('origin', 'observation'))}",
     ]
+    if link.get("parents"):
+        lines.append("Родилась из:")
+        for pid in link["parents"]:
+            if pid in store.links:
+                lines.append(f"  ← {link_title(store, store.links[pid])} — {strength(store, pid).level}")
+    children = [l for l in store.links.values() if link_id in l.get("parents", [])]
+    if children:
+        lines.append("Породила:")
+        for c in sorted(children, key=lambda x: x["link_id"])[:6]:
+            lines.append(f"  → {link_title(store, c)} — {strength(store, c['link_id']).level}")
+    for ev in store.events("thought"):
+        if ev["type"] == "thought.refined" and ev["data"]["parent"] == link_id:
+            d = ev["data"]
+            lines.append(f"Противоречие уточнено: верна при «{d['when_true']}»"
+                         + (f", не верна при «{d['when_false']}»" if d.get("when_false") else ""))
     if record.evidence:
-        lines.append("Откуда:")
+        lines.append("Основания:")
         for e in record.evidence:
             mark = "+" if e.relation == "support" else "−"
             why = e.quarantine_reason()
             note = f" [не учтено: {QUARANTINE_TEXT.get(why, why)}]" if why else ""
-            lines.append(f"  {mark} {e.source_id} (источник {e.root_source_id}, {e.observed_at[:10]}){note}")
+            text = store.texts.get(e.source_id, "")
+            quoted = f" «{text[:70]}»" if text else ""
+            lines.append(f"  {mark} {e.source_id} (источник {e.root_source_id}, {e.observed_at[:10]}){quoted}{note}")
     if record.alternatives:
         lines.append("Другие объяснения:")
         lines.extend(f"  • {x}" for x in record.alternatives)
     if record.falsifiers:
         lines.append("Что опровергло бы связь:")
         lines.extend(f"  • {x}" for x in record.falsifiers)
-    changes = [h for h in store.history(record.record_id) if h["type"] == "verdict.changed"]
-    if len(changes) > 1:
-        lines.append("Как менялась:")
-        for h in changes[1:]:
+
+    history = store.history(record.record_id)
+    changes = []
+    trigger = None
+    for h in history:
+        if h["type"] == "verdict.changed":
+            changes.append((h, trigger))
+            trigger = None
+        elif h["type"] not in ("record.created",):
+            trigger = h
+    meaningful = [(h, trig) for h, trig in changes[1:] if h["data"]["from"] != h["data"]["to"]]
+    if meaningful:
+        lines.append("Почему менялась:")
+        for h, trig in meaningful:
             d = h["data"]
-            tag = " (пересмотр)" if d.get("revision") else ""
+            up = _STATUS_ORDER.get(d["to"], 2) > _STATUS_ORDER.get(d["from"], 2)
+            verb = "окрепла" if up else "ослабла"
             reason = REASON_TEXT.get(d["reason"], d["reason"])
-            if d["from"] == d["to"]:
-                lines.append(f"  {h['at'][:16]}: {d['to']}, причина уточнена — {reason}")
-            else:
-                lines.append(f"  {h['at'][:16]}: {d['from']} → {d['to']}{tag} — {reason}")
+            cause = f" после того как пришло {_trigger_text(store, trig)}" if trig else ""
+            lines.append(f"  {h['at'][:16]}: {verb} ({d['from']} → {d['to']}){cause}. Теперь: {reason}.")
     if v.open_questions:
         lines.append("Открытые вопросы:")
         lines.extend(f"  ? {q}" for q in v.open_questions)

@@ -29,13 +29,21 @@ USAGE = """мышление                      — состояние SCE
 мышление одобрить|отклонить <id>
 мышление проверить <id>       — независимая проверка применённого
 мышление откат <id>
-мышление себя                 — что я умею: подтверждено, предполагается, неизвестно"""
+мышление себя                 — что я умею: подтверждено, предполагается, неизвестно
+мышление развивать            — уточнить противоречия, найти закономерности, перестроить шкаф
+мышление закономерности       — понятия, выросшие из закономерностей
+мышление назвать <N> <имя>    — дать закономерности своё имя (прежнее остаётся в истории)
+мышление шкала                — ступени силы связей, в том числе выращенные"""
 
 
 def _name(engine, link_id):
-    s = engine.store
-    link = s.links[link_id]
-    return f"{s.concepts[link['a']]['name']} — {link['relation']} — {s.concepts[link['b']]['name']}"
+    from core.sce.store import link_title
+    return link_title(engine.store, engine.store.links[link_id])
+
+
+def _patterns(engine):
+    return sorted((c for c in engine.store.concepts.values() if c.get("origin") == "pattern"),
+                  key=lambda c: c["concept_id"])
 
 
 def _ranked_links(engine):
@@ -223,6 +231,38 @@ def handle(shell, arg: str) -> bool:
             if str(answer).strip().lower() in ("да", "д", "yes"):
                 engine.lab.rollback(rest[0], by="owner")
                 say("Откатил. История изменения сохранена.")
+        elif sub in ("развивать", "develop"):
+            changes = engine.develop()
+            if not changes:
+                say("Пока нечего развивать: нет новых противоречий и закономерностей.")
+            for c in changes:
+                print(f"  • {c}")
+        elif sub in ("закономерности", "patterns"):
+            pats = _patterns(engine)
+            if not pats:
+                say("Закономерностей пока нет: нужно, чтобы группа понятий встретилась вместе хотя бы 3 раза.")
+            for i, c in enumerate(pats, 1):
+                members = ", ".join(engine.store.concepts[m]["name"] for m in c.get("members", [])
+                                    if m in engine.store.concepts)
+                former = [n for n in c.get("names", []) if n != c["name"]]
+                print(f"{i}. {c['name']} — из: {members}" + (f" (раньше: {', '.join(former)})" if former else ""))
+        elif sub in ("назвать", "name"):
+            pats = _patterns(engine)
+            if len(rest) < 2 or not rest[0].isdigit() or not 1 <= int(rest[0]) <= len(pats):
+                print("мышление назвать <номер из «мышление закономерности»> <имя>")
+            else:
+                engine.store.rename_concept(pats[int(rest[0]) - 1]["concept_id"], " ".join(rest[1:]))
+                say("Назвал. Прежнее имя сохранено в истории.")
+        elif sub in ("шкала", "scale"):
+            from core.sce.links import LEVELS, extra_levels
+            print("Ступени: " + " → ".join(LEVELS))
+            for x in extra_levels(engine.store):
+                cond = []
+                if x.get("min_observations"):
+                    cond.append(f"наблюдений ≥ {x['min_observations']}")
+                if x.get("min_sources"):
+                    cond.append(f"источников ≥ {x['min_sources']}")
+                print(f"  выращена: «{x['name']}» внутри «{x['base']}», если {', '.join(cond)}")
         elif sub in ("себя", "self"):
             rows = engine.self_model.describe()
             if not rows:

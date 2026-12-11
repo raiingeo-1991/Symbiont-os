@@ -23,6 +23,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from core.sce.config import Config
 from core.sce.cycle import ThinkingCycle
+from core.sce.emergence import promote_patterns, refine_conflicts
+from core.sce.dialogue import Dialogue
 from core.sce.knowledge import CONFLICT, REVISED, SUPPORTED, VALIDATED
 from core.sce.lab import Lab
 from core.sce.observer import observe
@@ -34,6 +36,8 @@ from core.sce.structure import Structure
 from core.sce.view import GraphView
 
 LLM_TIMEOUT = 60.0
+HYPOTHESIS_ASSOC = "возможно связано"
+HYPOTHESIS_CAUSAL = "может приводить к"
 
 
 class LLMProposer:
@@ -85,6 +89,7 @@ class SCEngine:
         self.lab = Lab(self.store, self.strategies, self.config)
         self.self_model = SelfModel(self.store, node_id="sce")
         self.cycle = ThinkingCycle(self.store, daily_budget=int(self.config.get("cycle.daily_budget")))
+        self.dialogue = Dialogue(self.store, self.config)
         self.llm = LLMProposer(llm) if llm is not None else None
         self.lock = threading.RLock()
         self._day = None
@@ -115,9 +120,21 @@ class SCEngine:
             raise RuntimeError("путь к памяти не задан")
         with self.lock:
             report = observe(self.memory_path, self.store)
-            self.reconcile()
-            changes = self.structure.organize() if self.config.get("structure.auto") else []
+            changes = self.develop()
             return report, changes
+
+    def develop(self) -> List[str]:
+        """Развитие отношений: уточнить противоречия, поднять закономерности
+        в понятия, сверить гипотезы, перестроить шкаф, предложить ступени шкалы."""
+        with self.lock:
+            changes = refine_conflicts(self.store)
+            changes += promote_patterns(self.store)
+            changes += self.reconcile()
+            if self.config.get("structure.auto"):
+                changes += self.structure.organize()
+            for pid in self.lab.suggest_scale():
+                changes.append(f"предложение владельцу: новая ступень шкалы ({pid})")
+            return changes
 
     # ------------------------------------------------------------ think
 
@@ -182,67 +199,77 @@ class SCEngine:
         return out
 
     def _record_hypothesis(self, view: GraphView, ins, context: str) -> Optional[str]:
+        """Гипотеза о связи становится связью-кандидатом с родителями;
+        остальные озарения — вопросами в очереди."""
         if ins.kind not in ("hypothesis", "question", "contradiction", "pattern") or not ins.concepts:
             return None
         if ins.pair:
             a, b = ins.pair
-            subject = f"hyp:{view.concepts[a]['key']}|{'cause' if ins.causal else 'assoc'}|{view.concepts[b]['key']}"
+            if a not in view.concepts or b not in view.concepts or a == b:
+                return None
+            relation = HYPOTHESIS_CAUSAL if ins.causal else HYPOTHESIS_ASSOC
+            if self.store.link_by_triple.get((a, relation, b) if ins.causal else
+                                             (min(a, b), relation, max(a, b))):
+                return None
+            link = self.store.link(a, relation, b, causal=ins.causal, parents=list(ins.links),
+                                   origin=f"reasoning:{ins.strategy}",
+                                   alternatives=["Совпадение без связи", "Общая третья причина"],
+                                   falsifiers=["Независимое наблюдение покажет, что связи нет"])
+            record_id = link["record_id"]
         else:
             subject = f"q:{ins.strategy}:" + "|".join(view.concepts[c]["key"] for c in ins.concepts[:3]
                                                     if c in view.concepts)
-        if self.store.find(subject=subject):
-            return None
-        alternatives = ["Совпадение без связи", "Общая третья причина"] if ins.pair else []
-        record = self.store.create(ins.text, subject,
-                                   kind="hypothesis" if ins.pair else "claim",
-                                   causal=ins.causal, alternatives=alternatives,
-                                   falsifiers=["Независимое наблюдение покажет, что связи нет"] if ins.pair else [],
-                                   context={"strategy": ins.strategy, "basis": ins.basis[:200]})
+            if self.store.find(subject=subject):
+                return None
+            record_id = self.store.create(ins.text, subject, kind="claim",
+                                          context={"strategy": ins.strategy, "basis": ins.basis[:200]}).record_id
         if ins.strategy == "llm":
             # Предложение LLM записано как подсказка, но не как подтверждение.
-            self.store.add_evidence(record.record_id, "support", "llm", source_kind="llm",
+            self.store.add_evidence(record_id, "support", "llm", source_kind="llm",
                                     note="предложение языковой модели")
         priority = 1 if ins.kind == "contradiction" else 2
-        self.store.open_research(record.record_id, ins.text, priority=priority)
-        self.strategies.record_produced(ins.strategy, record.record_id, context)
-        return record.record_id
+        self.store.open_research(record_id, ins.text, priority=priority)
+        self.strategies.record_produced(ins.strategy, record_id, context)
+        return record_id
 
     # ------------------------------------------------------------ learn from data
 
     def reconcile(self) -> List[str]:
-        """Сверить гипотезы со связями: подтвердилась — учесть, опровергнута — тоже."""
+        """Сверить связи-гипотезы с наблюдёнными связями той же пары понятий:
+        подтвердилась — перенести основания и засчитать стратегии; опровергнута — тоже."""
         produced = {ev["data"]["record_id"]: ev["data"]["strategy"]
                     for ev in self.store.events("strategy") if ev["type"] == "strategy.produced"}
         decided = {ev["data"]["record_id"] for ev in self.store.events("strategy")
                    if ev["type"] == "strategy.outcome"}
-        by_pair = {}
+        observed_by_pair: Dict[tuple, List[dict]] = {}
+        hypothesis_links: Dict[str, dict] = {}
         for link in self.store.links.values():
-            a, b = self.store.concepts[link["a"]]["key"], self.store.concepts[link["b"]]["key"]
-            by_pair.setdefault(tuple(sorted((a, b))), []).append(link)
+            origin = link.get("origin", "observation")
+            if origin.startswith("reasoning:"):
+                hypothesis_links[link["record_id"]] = link
+            elif origin in ("observation", "refinement") and not link.get("condition"):
+                observed_by_pair.setdefault(tuple(sorted((link["a"], link["b"]))), []).append(link)
         notes = []
         for record_id, strategy in produced.items():
-            if record_id in decided:
+            if record_id in decided or record_id not in hypothesis_links:
                 continue
-            record = self.store.get(record_id)
-            if not record.subject.startswith("hyp:"):
-                continue
-            a, _, b = record.subject[4:].split("|")
-            for link in by_pair.get(tuple(sorted((a, b))), []):
-                status = self.store.get(link["record_id"]).status
-                if status in (SUPPORTED, VALIDATED):
-                    linked = self.store.get(link["record_id"])
-                    for e in linked.evidence:
-                        if e.quarantine_reason() is None and e.relation == "support":
-                            self.store.add_evidence(record_id, "support", f"link:{link['link_id']}",
+            hyp = hypothesis_links[record_id]
+            for link in observed_by_pair.get(tuple(sorted((hyp["a"], hyp["b"]))), []):
+                observed = self.store.get(link["record_id"])
+                if observed.status in (SUPPORTED, VALIDATED):
+                    have = {e.source_id for e in self.store.get(record_id).evidence}
+                    for e in observed.evidence:
+                        if e.quarantine_reason() is None and e.relation == "support" and e.source_id not in have:
+                            self.store.add_evidence(record_id, "support", e.source_id,
                                                     root_source_id=e.root_source_id,
-                                                    source_kind="document",
-                                                    note=f"подтверждено связью {link['link_id']}")
+                                                    source_kind=e.source_kind, observed_at=e.observed_at,
+                                                    note=f"подтверждено наблюдаемой связью {link['link_id']}")
                     self.strategies.record_outcome(record_id, "confirmed")
-                    notes.append(f"подтвердилась гипотеза стратегии {strategy}: {record.statement}")
+                    notes.append(f"подтвердилась гипотеза стратегии {strategy}: {observed.statement}")
                     break
-                if status in (CONFLICT, REVISED):
+                if observed.status in (CONFLICT, REVISED):
                     self.strategies.record_outcome(record_id, "refuted")
-                    notes.append(f"не подтвердилась гипотеза стратегии {strategy}: {record.statement}")
+                    notes.append(f"не подтвердилась гипотеза стратегии {strategy}: {observed.statement}")
                     break
         return notes
 
