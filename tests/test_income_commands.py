@@ -116,3 +116,12 @@ def test_english_aliases(tmp_path, capsys):
     shell.execute("income")
     shell.execute("threshold")
     assert "Сегодня" in capsys.readouterr().out
+
+
+def test_summary_hints_when_income_is_in_other_currency(tmp_path, capsys):
+    shell, sym, _ = make_shell(tmp_path, answers=["да"])
+    shell.execute("доход 20 PLN p-1")
+    capsys.readouterr()
+    shell.execute("доход")
+    out = capsys.readouterr().out
+    assert "Есть доход в PLN: 20.00 PLN" in out and "порог <сумма> PLN" in out

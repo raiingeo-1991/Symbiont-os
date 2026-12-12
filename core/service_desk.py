@@ -1,0 +1,274 @@
+"""Стойка заказов (этап 3): сторона Сима у шлюза.
+
+Шлюз (Telegram-бот, отдельный процесс) кладёт сообщения клиентов в
+``<данные>/gateway/inbox`` и забирает ответы из ``gateway/outbox``. Стойка:
+
+* заказ → Work (origin=gateway), цена по правилам, ответ клиенту с ценой и
+  тем, как платить владельцу; короткий текст — сразу автопилотом;
+* «/paid» от клиента → заметка для владельца (Сим сам деньги не видит);
+* «/status» → состояние заказа;
+* ``confirm_payment`` (команда владельца «сервис оплачено») → доход в журнал,
+  перевод клиенту, работа закрыта.
+
+Клиент известен Симу только как анонимный код (хеш от шлюза), не как Telegram-ID.
+Файлы входящих удаляются после обработки: текст клиента живёт только в Work.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from core.income_ledger import format_amount
+from core.utils import atomic_write, now_iso
+from core.work import STATUS_RU, WorkError
+
+MAX_FILE = 64_000
+CLIENT_RE = re.compile(r"^[0-9a-f]{16}$")
+WORK_RE = re.compile(r"^w[0-9a-f]{6}$")
+
+
+class ServiceDesk:
+    def __init__(self, root, rules, work_board, autopilot, income, journal=None):
+        self.dir = Path(root) / "gateway"
+        self.inbox = self.dir / "inbox"
+        self.outbox = self.dir / "outbox"
+        self.claims_path = self.dir / "claims.json"
+        self.rules, self.board, self.pilot, self.income = rules, work_board, autopilot, income
+        self.journal = journal
+        self.lock = threading.RLock()
+        self._thread = None
+        self._stop = threading.Event()
+        self.last_error = None
+
+    # ------------------------------------------------------------ files
+
+    def ensure_dirs(self):
+        for d in (self.inbox, self.outbox):
+            d.mkdir(parents=True, exist_ok=True)
+
+    def _claims(self) -> dict:
+        try:
+            return json.loads(self.claims_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_claims(self, claims):
+        atomic_write(self.claims_path, json.dumps(claims, ensure_ascii=False, indent=2))
+
+    def say(self, client, text, reply_to=""):
+        """Ответ клиенту через шлюз."""
+        self.ensure_dirs()
+        item = {"id": uuid.uuid4().hex, "client": client, "text": str(text)[:20000],
+                "reply_to": reply_to, "at": now_iso()}
+        # Имя начинается со времени: шлюз отправляет ответы строго по порядку.
+        name = f"{time.time_ns():020d}-{item['id']}"
+        tmp = self.outbox / f".{name}.tmp"
+        tmp.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.outbox / f"{name}.json")
+
+    def _event(self, kind, payload):
+        if self.journal is not None:
+            try:
+                self.journal.append(kind, payload)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------ inbox
+
+    def process_inbox(self) -> int:
+        """Обработать все входящие. Возвращает число обработанных."""
+        if not self.inbox.is_dir():
+            return 0
+        done = 0
+        for path in sorted(self.inbox.glob("*.json")):
+            try:
+                if path.stat().st_size > MAX_FILE:
+                    raise ValueError("слишком большой файл")
+                msg = json.loads(path.read_text(encoding="utf-8"))
+                self.handle(msg)
+            except Exception as exc:
+                self.last_error = f"{path.name}: {type(exc).__name__}: {exc}"
+                self._event("service.desk.bad_message", {"file": path.name, "error": type(exc).__name__})
+            finally:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            done += 1
+        return done
+
+    def handle(self, msg: dict):
+        client = str(msg.get("client", ""))
+        if not CLIENT_RE.match(client):
+            raise ValueError("неверный код клиента")
+        kind = msg.get("type")
+        if kind == "order":
+            return self._order(client, msg)
+        if kind == "paid_claim":
+            return self._paid_claim(client, msg)
+        if kind == "status":
+            return self._status(client, msg)
+        raise ValueError(f"неизвестный тип {kind}")
+
+    def _order(self, client, msg):
+        rules = self.rules.get()
+        reply_to = str(msg.get("id", ""))[:64]
+        if not self.rules.accepting():
+            self.say(client, "Сервис сейчас не принимает заказы. Попробуйте позже.", reply_to)
+            return None
+        src, dst = str(msg.get("src", "")).lower(), str(msg.get("dst", "")).lower()
+        text = str(msg.get("text", "")).strip()
+        langs = rules["languages"]
+        if src not in langs or dst not in langs or src == dst:
+            self.say(client, f"Языки: {', '.join(langs)}. Напишите, например: ka pl, а дальше текст.", reply_to)
+            return None
+        if not text:
+            self.say(client, "Пришлите текст для перевода.", reply_to)
+            return None
+        if len(text) > rules["max_order_chars"]:
+            self.say(client, f"Текст длиннее {rules['max_order_chars']} символов — разделите его на части.", reply_to)
+            return None
+        machine, why = self.pilot.decide("translation", len(text), client=client)
+        price = self.rules.price_cents(len(text), machine=machine)
+        meta = {"src": src, "dst": dst, "client": client}
+        if machine:
+            w = self.board.create("translation", text, mode="within_rules", origin="gateway",
+                                  rules_fingerprint=self.rules.fingerprint(), meta=meta,
+                                  price_cents=price, currency=rules["currency"], title=f"{src}→{dst}")
+        else:
+            w = self.board.create("translation", text, origin="gateway", meta=meta,
+                                  price_cents=price, currency=rules["currency"], title=f"{src}→{dst}")
+        notice = rules["machine_notice"] if machine else rules["checked_notice"]
+        self.say(client, (
+            f"Заказ {w['work_id']}: перевод {src}→{dst}, {len(text)} симв.\n{notice}\n"
+            f"Цена: {format_amount(price, rules['currency'])}.\n"
+            f"Как оплатить: {rules['payment_instructions']}\n"
+            f"После оплаты отправьте: /paid {w['work_id']} <номер платежа>\n"
+            f"Перевод придёт сюда после подтверждения оплаты."), reply_to)
+        self._event("service.order.received", {"work_id": w["work_id"], "machine": machine,
+                                               "chars": len(text), "price_cents": price})
+        if machine:
+            w = self.pilot.run(w["work_id"])
+        return w
+
+    def _own_work(self, client, work_id):
+        if not WORK_RE.match(work_id or ""):
+            return None
+        try:
+            w = self.board.get(work_id)
+        except WorkError:
+            return None
+        if w.get("origin") != "gateway" or (w.get("meta") or {}).get("client") != client:
+            return None          # чужой заказ — как будто его нет
+        return w
+
+    def _paid_claim(self, client, msg):
+        work_id = str(msg.get("work_id", "")).strip().lower()
+        ref = re.sub(r"[^\w\-.#/]", "", str(msg.get("payment_ref", "")))[:60]
+        w = self._own_work(client, work_id)
+        if w is None:
+            self.say(client, "Нет такого заказа.")
+            return None
+        if not ref:
+            self.say(client, f"Напишите номер платежа: /paid {work_id} <номер>")
+            return None
+        with self.lock:
+            claims = self._claims()
+            claims[work_id] = {"ref": ref, "at": now_iso()}
+            self._save_claims(claims)
+        self._event("service.payment.claimed", {"work_id": work_id})
+        self.say(client, "Спасибо! Владелец проверит поступление и пришлёт перевод.")
+        return w
+
+    def _status(self, client, msg):
+        work_id = str(msg.get("work_id", "")).strip().lower()
+        w = self._own_work(client, work_id)
+        if w is None:
+            self.say(client, "Нет такого заказа.")
+            return None
+        self.say(client, f"Заказ {work_id}: {STATUS_RU.get(w['status'], w['status'])}.")
+        return w
+
+    # ------------------------------------------------------------ owner
+
+    def orders(self):
+        claims = self._claims()
+        out = []
+        for w in self.board.list(include_finished=False):
+            if w.get("origin") == "gateway":
+                out.append((w, claims.get(w["work_id"])))
+        return out
+
+    def confirm_payment(self, work_id, payment_ref="", *, confirmed_by_owner=False):
+        """Владелец увидел деньги: доход в журнал → перевод клиенту → работа закрыта."""
+        if confirmed_by_owner is not True:
+            raise WorkError("Оплату подтверждает только владелец")
+        w = self.board.get(work_id)
+        if w.get("origin") != "gateway":
+            raise WorkError("Это не заказ из шлюза — для своих: работа оплачено")
+        if w["status"] not in ("verified", "delivered"):
+            hint = {"result_ready": f"сначала проверь: работа проверить {work_id}",
+                    "in_progress": f"перевод ещё не готов: работа черновик {work_id} … или работа результат {work_id} <файл>",
+                    "created": f"работа начать {work_id}"}.get(w["status"], "")
+            raise WorkError(f"Заказ {STATUS_RU.get(w['status'], w['status'])}. {hint}")
+        claim = self._claims().get(work_id) or {}
+        ref = (payment_ref or claim.get("ref") or "").strip()
+        if not ref:
+            raise WorkError("Нет номера платежа: сервис оплачено <работа> <номер>")
+        price = w["price"]
+        self.income.record_income(price["cents"], price["currency"], ref, confirmed_by_owner=True,
+                                  work_id=work_id, note=f"шлюз {w.get('title', '')}")
+        client = (w.get("meta") or {}).get("client", "")
+        if w["status"] == "verified":
+            result = self.board.read_result(work_id).decode("utf-8", errors="replace")
+            self.say(client, f"Перевод по заказу {work_id}:\n\n{result}")
+            self.board.deliver(work_id)
+        w = self.board.mark_paid(work_id, ref, self.income)
+        with self.lock:
+            claims = self._claims()
+            claims.pop(work_id, None)
+            self._save_claims(claims)
+        self._event("service.order.closed", {"work_id": work_id})
+        return w
+
+    def decline(self, work_id, reason=""):
+        w = self.board.get(work_id)
+        if w.get("origin") != "gateway":
+            raise WorkError("Это не заказ из шлюза")
+        self.board.cancel(work_id, reason or "отказ владельца")
+        client = (w.get("meta") or {}).get("client", "")
+        self.say(client, f"Заказ {work_id} отменён." + (f" {reason}" if reason else ""))
+        return self.board.get(work_id)
+
+    # ------------------------------------------------------------ background
+
+    def start(self, interval=3.0):
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        self.ensure_dirs()
+        self._stop.clear()
+
+        def loop():
+            while not self._stop.wait(interval):
+                try:
+                    self.process_inbox()
+                except Exception as exc:
+                    self.last_error = f"{type(exc).__name__}: {exc}"
+
+        self._thread = threading.Thread(target=loop, name="SymbiontServiceDesk", daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        return True
+
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()

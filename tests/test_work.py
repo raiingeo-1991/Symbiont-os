@@ -57,11 +57,13 @@ def test_unapproved_kind_is_refused_until_owner_approves(tmp_path):
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"mode": "within_rules"}, {"origin": "gateway"}, {"origin": "peer"},
+    {"mode": "within_rules"},                                   # no approved rules
+    {"mode": "within_rules", "rules_fingerprint": "not-a-hash"},
+    {"mode": "autopilot"}, {"origin": "peer"},
     {"price_cents": 0, "currency": "PLN"}, {"price_cents": 20.5, "currency": "PLN"},
     {"price_cents": 2000, "currency": "zl"},
 ])
-def test_create_rejects_what_stage1_does_not_allow(tmp_path, kwargs):
+def test_create_rejects_what_is_not_allowed(tmp_path, kwargs):
     with pytest.raises(WorkError):
         board(tmp_path).create("translation", "text", **kwargs)
 

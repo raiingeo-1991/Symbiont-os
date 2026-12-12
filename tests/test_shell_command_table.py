@@ -19,6 +19,7 @@ EXPECTED_COMMANDS = {
     "доход", "income", "порог", "threshold",
     "работа", "work",
     "перенос", "transfer",
+    "сервис", "service",
 }
 
 

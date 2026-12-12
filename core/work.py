@@ -70,8 +70,9 @@ TRANSITIONS = {
 }
 
 MODE_WITH_OWNER = "with_owner"
-MODE_WITHIN_RULES = "within_rules"          # этап 3, пока запрещён
-ORIGINS = {"owner"}                         # gateway / peer — следующие этапы
+MODE_WITHIN_RULES = "within_rules"          # этап 3: в границах правил, утверждённых владельцем
+MODES = {MODE_WITH_OWNER, MODE_WITHIN_RULES}
+ORIGINS = {"owner", "gateway"}              # gateway — заказ клиента через шлюз (этап 3)
 DEFAULT_KINDS = ["translation"]
 # Системные виды: их создаёт сам Сим по команде владельца (квест соседу).
 SYSTEM_KINDS = ("quest_task",)
@@ -179,7 +180,7 @@ class WorkBoard:
             raise WorkError("неверный work_id")
         if w.get("status") not in STATUS_RU:
             raise WorkError("неизвестный статус")
-        if w.get("mode") != MODE_WITH_OWNER or w.get("origin") not in ORIGINS:
+        if w.get("mode") not in MODES or w.get("origin") not in ORIGINS:
             raise WorkError("неверный режим или источник")
         if not _KIND_RE.match(str(w.get("kind"))):
             raise WorkError("неверный вид работы")
@@ -189,9 +190,12 @@ class WorkBoard:
             _price(w["price"].get("cents"), w["price"].get("currency"))
         if w.get("status") in (VERIFIED, DELIVERED, PAID):
             proof = w.get("proof") or {}
-            if w.get("verified_by") != "owner" or not proof.get("result_sha256") \
+            by = str(w.get("verified_by") or "")
+            by_rules = by.startswith("rules:") and w.get("mode") == MODE_WITHIN_RULES \
+                and bool(proof.get("checks"))
+            if (by != "owner" and not by_rules) or not proof.get("result_sha256") \
                     or proof.get("verified_sha256") != proof.get("result_sha256"):
-                raise WorkError("статус «проверена» без проверки владельца")
+                raise WorkError("статус «проверена» без проверки владельца или правил")
         if w.get("status") == PAID and not w.get("payment_ref"):
             raise WorkError("оплачена без номера платежа")
 
@@ -247,12 +251,24 @@ class WorkBoard:
     # ------------------------------------------------------------ lifecycle
 
     def create(self, kind, input_data, *, price_cents=None, currency=None,
-               mode=MODE_WITH_OWNER, origin="owner", quest_id="", title="", assignee="self"):
-        """Новая работа. input_data — текст, bytes или Path к файлу клиента."""
-        if mode != MODE_WITH_OWNER:
-            raise WorkError("Пока доступен только режим with_owner (автономный — этап 3)")
+               mode=MODE_WITH_OWNER, origin="owner", quest_id="", title="", assignee="self",
+               rules_fingerprint="", meta=None):
+        """Новая работа. input_data — текст, bytes или Path к файлу клиента.
+
+        within_rules — только с отпечатком утверждённых правил (rules_fingerprint):
+        решение «можно ли самому» принимают ServiceRules, а не WorkBoard.
+        """
+        if mode not in MODES:
+            raise WorkError("Режим — with_owner или within_rules")
+        if mode == MODE_WITHIN_RULES and not re.fullmatch(r"[0-9a-f]{12}", str(rules_fingerprint)):
+            raise WorkError("Автономный режим — только по утверждённым правилам сервиса")
         if origin not in ORIGINS:
-            raise WorkError("Пока работы создаёт только владелец (шлюз — этап 3)")
+            raise WorkError("Источник работы — owner или gateway")
+        meta = dict(meta or {})
+        for key, value in meta.items():
+            if not re.fullmatch(r"[a-z_]{1,20}", str(key)):
+                raise WorkError("meta: ключи латиницей")
+            meta[key] = _text(str(value), f"meta.{key}")
         kind = self._kind_name(kind)
         price = _price(price_cents, currency)
         title = _text(title, "title")
@@ -277,6 +293,8 @@ class WorkBoard:
                 "proof": {}, "verified_by": "",
                 "price": price, "reward_sym_milli": 0, "contributions": [],
                 "payment_ref": "", "reject_reasons": [],
+                "rules_fingerprint": rules_fingerprint if mode == MODE_WITHIN_RULES else "",
+                "meta": meta,
                 "created_at": now, "updated_at": now,
                 "history": [{"status": CREATED, "at": now}],
             }
@@ -367,6 +385,46 @@ class WorkBoard:
             work["proof"]["verified_sha256"] = current
             work["proof"]["checks"] = ["owner_review"]
             self._commit("work.status", payload)
+            return copy.deepcopy(work)
+
+    def verify_by_rules(self, work_id, *, rules_fingerprint, checks):
+        """Автономная проверка: результат прошёл проверки из утверждённых правил."""
+        checks = [_text(c, "check", required=True) for c in (checks or [])]
+        if not checks:
+            raise WorkError("Без проверок автономно подтвердить нельзя")
+        with self._tx():
+            work = self._get(work_id)
+            if work["mode"] != MODE_WITHIN_RULES:
+                raise WorkError("Эта работа требует проверки владельцем")
+            if work.get("rules_fingerprint") != rules_fingerprint:
+                raise WorkError("Правила изменились после создания работы — нужна проверка владельцем")
+            current = work.get("proof", {}).get("result_sha256")
+            data = self.read_result(work["work_id"])
+            if not current or sha256_bytes(data) != current:
+                raise WorkError("Файл результата не совпадает с хешем")
+            payload = self._move(work, VERIFIED, {"result_sha256": current,
+                                                  "verified_by": f"rules:{rules_fingerprint}",
+                                                  "checks": checks})
+            work["verified_by"] = f"rules:{rules_fingerprint}"
+            work["proof"]["verified_sha256"] = current
+            work["proof"]["checks"] = checks
+            self._commit("work.status", payload)
+            return copy.deepcopy(work)
+
+    def escalate(self, work_id, reason=""):
+        """Автономно не получилось — работа переходит к владельцу (with_owner)."""
+        reason = _text(reason, "reason")
+        with self._tx():
+            work = self._get(work_id)
+            if work["mode"] == MODE_WITH_OWNER:
+                return copy.deepcopy(work)
+            if work["status"] in FINAL or work["status"] in (VERIFIED, DELIVERED):
+                raise WorkError("Работа уже подтверждена или закрыта")
+            work["mode"] = MODE_WITH_OWNER
+            work["updated_at"] = now_iso()
+            work["history"].append({"status": work["status"], "at": work["updated_at"],
+                                    "reason": f"передана владельцу: {reason}"})
+            self._commit("work.escalated", {"work_id": work["work_id"], "reason": reason})
             return copy.deepcopy(work)
 
     def reject(self, work_id, reason=""):

@@ -1186,6 +1186,9 @@ from core.income_ledger import (  # noqa: E402,F401
 )
 from core.work import WorkBoard, WorkError, WorkStateError, STATUS_RU as WORK_STATUS_RU  # noqa: E402,F401
 from core.draft_tool import DraftError, translate_draft  # noqa: E402,F401
+from core.service_rules import ServiceRules, ServiceRulesError  # noqa: E402,F401
+from core.autopilot import Autopilot  # noqa: E402,F401
+from core.service_desk import ServiceDesk  # noqa: E402,F401
 from core import transfer as transfer_module  # noqa: E402
 
 
@@ -1693,6 +1696,12 @@ class Symbiont:
         # Единица работы (этап 1: только with_owner). Текст клиента — в work_private/.
         self.work_board = WorkBoard(self.root / "work.json", self.journal,
                                     self.root / "work_private")
+        # Этап 3: правила сервиса (утверждает владелец) и автопилот в их границах.
+        self.service_rules = ServiceRules(self.root / "service_rules.json", self.journal)
+        self.autopilot = Autopilot(self.service_rules, self.work_board,
+                                   lambda: getattr(self, "llm_provider", None), self.journal)
+        self.service_desk = ServiceDesk(self.root, self.service_rules, self.work_board,
+                                        self.autopilot, self.income, self.journal)
 
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
@@ -2994,6 +3003,17 @@ class Symbiont:
             pass
         return data
 
+    def start_service_desk(self):
+        """Стойка заказов шлюза: берёт входящие из gateway/inbox (этап 3)."""
+        started = self.service_desk.start()
+        lifecycle = getattr(self, "background_lifecycle", None)
+        if started and lifecycle is not None:
+            try:
+                lifecycle.register("service_desk", self.service_desk.stop)
+            except Exception:
+                pass
+        return started
+
     def start_autonomous_immunity(self):
         """Start the autonomous immunity loop unless the owner turned it off."""
         flag = os.getenv("SYMBIONT_IMMUNITY_AUTONOMOUS", "1").strip().lower()
@@ -3489,6 +3509,9 @@ class Symbiont:
             "economy": self.economy.snapshot(),
             "income": self.income.status(),
             "work": self.work_board.status(),
+            "service": {"accepting": self.service_rules.accepting(),
+                        "approved": self.service_rules.is_approved(),
+                        "stopped": self.service_rules.get()["stopped"]},
             "journal": journal_status,
             "immune_memory": immune_memory_status,
             "sis_integrity": sis_integrity_status,
@@ -3677,6 +3700,8 @@ class Shell:
         'income': "_cmd_income",
         'порог': "_cmd_threshold",
         'работа': "_cmd_work",
+        'сервис': "_cmd_service",
+        'service': "_cmd_service",
         'перенос': "_cmd_transfer",
         'transfer': "_cmd_transfer",
         'work': "_cmd_work",
@@ -3777,6 +3802,12 @@ class Shell:
                 "[security] P2P не запущен: обязательная проверка безопасности "
                 "не пройдена либо сеть уже активна. Подробности см. в status."
             )
+        try:
+            if self.sym.service_rules.accepting():
+                self.sym.start_service_desk()
+                print("[сервис] принимает заказы из шлюза (сервис — подробности)")
+        except AttributeError:
+            pass
         if self.sym.start_autonomous_immunity():
             hours = self.sym.immunity_worker.interval_seconds / 3600
             print(f"[иммунитет] автономная проверка включена: каждые {hours:g} ч "
@@ -3808,6 +3839,7 @@ class Shell:
         "доход", "income", "порог", "threshold", "работа", "work",
         "quest", "квест", "food", "закон", "law", "permission", "tsk",
         "restore", "восстановить", "body", "тело", "llm", "sync",
+        "сервис", "service",
     })
 
     # Что можно на устройстве, с которого симбионт уже передан.
@@ -5238,6 +5270,10 @@ class Shell:
             f"В среднем в день: {format_amount(st['average_cents'], cur)} "
             f"(цель {format_amount(need, cur)})",
         ]
+        other = [c for c in self.sym.income.status().get("totals_cents", {}) if c != cur]
+        for code in other:
+            lines.append(f"Есть доход в {code}: {format_amount(self.sym.income.total(code), code)} — "
+                         f"цель считается в {cur}. Сменить: порог <сумма> {code}")
         if st["passed"]:
             lines.append("Порог пройден ✓")
         elif not st["enough_history"]:
@@ -5542,6 +5578,161 @@ class Shell:
         print(self._work_line(w))
         for line in self._income_summary_lines():
             print(line)
+        return True
+
+    # ---------------------------------------------------- сервис (этап 3)
+
+    SERVICE_USAGE = """Сервис переводов (этап 3):
+  сервис                          — состояние
+  сервис правила                  — все правила
+  сервис настроить <ключ> <знач.> — изменить правило (снимает утверждение)
+  сервис утвердить                — ты утверждаешь правила: без этого Сим заказы не берёт
+  сервис стоп [причина]           — стоп-кран: вся автономная работа останавливается
+  сервис старт                    — снова работать
+  сервис проба <из> <на> | <текст> — проверить автопилот на своём тексте
+  сервис заказы                   — заказы клиентов из шлюза
+  сервис оплачено <заказ> [номер] — деньги пришли: перевод уходит клиенту
+  сервис отказать <заказ> [почему]
+  сервис шлюз                     — включить приём заказов прямо сейчас
+Как платить клиенту, пиши сам здесь, в Термуксе (не в чате с ИИ):
+  сервис настроить payment_instructions BLIK на номер …"""
+
+    def _cmd_service(self, arg):
+        rules = self.sym.service_rules
+        sub, _, rest = (arg or "").strip().partition(" ")
+        sub = sub.lower(); rest = rest.strip()
+        try:
+            if sub in ("", "статус", "status"):
+                r = rules.get()
+                state = ("принимает заказы" if rules.accepting() else
+                         "ОСТАНОВЛЕН стоп-краном" if r["stopped"] else "правила не утверждены")
+                total, _ = self.sym.autopilot.today_counts()
+                print(f"Сервис: {state} (правила {rules.fingerprint()})")
+                print(f"  Автономно сегодня: {total} из {r['daily_limit_orders']}, "
+                      f"сам — до {r['autonomous_max_chars']} символов"
+                      + ("" if r["autonomous"] else " (автономия выключена)"))
+                if rules.load_error:
+                    print(f"  [!] Файл правил был повреждён: {rules.load_error}")
+                if not r["payment_instructions"]:
+                    print("  Не указано, как клиенту платить: сервис настроить payment_instructions <текст>")
+                if getattr(self.sym, "llm_provider", None) is None:
+                    print("  LLM не подключён — автопилот работать не сможет (llm on …)")
+                desk = getattr(self.sym, "service_desk", None)
+                if desk is not None:
+                    waiting = desk.orders()
+                    claims = sum(1 for _, c in waiting if c)
+                    print(f"  Приём из шлюза: {'включён' if desk.running() else 'выключен'}; "
+                          f"открытых заказов: {len(waiting)}, сообщили об оплате: {claims}")
+                print(self.SERVICE_USAGE); return True
+            if sub in ("правила", "rules"):
+                for key, value in sorted(rules.get().items()):
+                    print(f"  {key}: {value}")
+                print("  Утверждены: " + ("да" if rules.is_approved() else "нет"))
+                return True
+            if sub in ("настроить", "set"):
+                key, _, value = rest.partition(" ")
+                if not key or not value.strip():
+                    print("Usage: сервис настроить <ключ> <значение>"); return True
+                was = rules.is_approved()
+                new = rules.set(key, value.strip())
+                print(f"  {key} = {new}")
+                if was:
+                    print("  Утверждение снято — проверь правила и: сервис утвердить")
+                return True
+            if sub in ("утвердить", "approve"):
+                for key, value in sorted(rules.get().items()):
+                    print(f"  {key}: {value}")
+                answer = self._ask_owner("Утверждаешь эти правила? Сим будет брать заказы и делать "
+                                         "короткие переводы сам в их границах. (да / нет)")
+                if str(answer).strip().lower() not in ("да", "д", "yes"):
+                    print("Не утверждено."); return True
+                rules.approve(confirmed_by_owner=True)
+                print(f"Правила утверждены ({rules.fingerprint()}).")
+                return True
+            if sub in ("стоп", "stop"):
+                rules.stop(rest)
+                print("Стоп-кран нажат: автономная работа остановлена. Снова: сервис старт")
+                return True
+            if sub in ("старт", "start"):
+                rules.start()
+                print("Сервис снова работает." if rules.accepting() else
+                      "Стоп-кран снят, но правила не утверждены: сервис утвердить")
+                return True
+            if sub in ("проба", "try"):
+                return self._service_try(rest)
+            if sub in ("заказы", "orders"):
+                desk = self.sym.service_desk
+                desk.process_inbox()
+                items = desk.orders()
+                if not items:
+                    print("Открытых заказов из шлюза нет.")
+                for w, claim in items:
+                    paid = f" | клиент сообщил об оплате: {claim['ref']}" if claim else ""
+                    who = "автопилот" if w.get("rules_fingerprint") and w["mode"] == "within_rules" else "тебе"
+                    print(f"  {self._work_line(w)} ({who}){paid}")
+                return True
+            if sub in ("оплачено", "paid"):
+                parts = rest.split()
+                if not parts:
+                    print("Usage: сервис оплачено <заказ> [номер платежа]"); return True
+                desk = self.sym.service_desk
+                w = self.sym.work_board.get(parts[0])
+                claim = desk._claims().get(w["work_id"]) or {}
+                ref = parts[1] if len(parts) > 1 else claim.get("ref", "")
+                price = format_amount(w["price"]["cents"], w["price"]["currency"]) if w["price"] else "?"
+                answer = self._ask_owner(f"Ты видишь у себя {price} за заказ {w['work_id']} "
+                                         f"(платёж «{ref or '?'}»)? Перевод сразу уйдёт клиенту. (да / нет)")
+                if str(answer).strip().lower() not in ("да", "д", "yes"):
+                    print("Не подтверждено."); return True
+                w = desk.confirm_payment(w["work_id"], ref, confirmed_by_owner=True)
+                print(self._work_line(w))
+                for line in self._income_summary_lines():
+                    print(line)
+                return True
+            if sub in ("отказать", "decline"):
+                work_id, _, reason = rest.partition(" ")
+                answer = self._ask_owner(f"Отменить заказ {work_id} и сообщить клиенту? (да / нет)")
+                if str(answer).strip().lower() in ("да", "д", "yes"):
+                    print(self._work_line(self.sym.service_desk.decline(work_id, reason.strip())))
+                else:
+                    print("Оставил.")
+                return True
+            if sub in ("шлюз", "gateway"):
+                if not rules.accepting():
+                    print("Сначала утверди правила: сервис утвердить"); return True
+                self.sym.start_service_desk()
+                print(f"Приём заказов включён. Папка шлюза: {self.sym.service_desk.dir}")
+                print("Сам бот запускается отдельно (в другой сессии Termux):")
+                print("  python -m gateway.telegram_bot --root " + str(self.sym.root))
+                return True
+        except (ServiceRulesError, WorkError) as exc:
+            print(f"[сервис] {exc}"); return True
+        print(self.SERVICE_USAGE); return True
+
+    def _service_try(self, rest):
+        head, _, text = rest.partition("|")
+        langs = head.split()
+        if len(langs) != 2 or not text.strip():
+            print("Usage: сервис проба <из> <на> | <текст>"); return True
+        rules, pilot, board = self.sym.service_rules, self.sym.autopilot, self.sym.work_board
+        text = text.strip()
+        ok, why = pilot.decide("translation", len(text), client="owner-test")
+        meta = {"src": langs[0].lower(), "dst": langs[1].lower(), "client": "owner-test"}
+        if ok:
+            w = board.create("translation", text, mode="within_rules", origin="owner",
+                             rules_fingerprint=rules.fingerprint(), meta=meta, title="проба автопилота")
+            w = pilot.run(w["work_id"])
+        else:
+            print(f"  Сам не возьмётся: {why}")
+            w = board.create("translation", text, origin="owner", meta=meta, title="проба (владельцу)")
+        print(self._work_line(w))
+        if w["status"] in ("verified", "result_ready"):
+            print("--- перевод ---"); print(self._preview(board.read_result(w["work_id"]), limit=1500))
+        if w["status"] == "verified":
+            print(f"  Проверки пройдены: {', '.join(w['proof']['checks'])} — клиенту ушло бы сразу.")
+        elif w["mode"] == "with_owner" and ok:
+            last = w["history"][-1].get("reason", "")
+            print(f"  Автопилот передал тебе: {last}")
         return True
 
     # ---------------------------------------------------- перенос на новое устройство

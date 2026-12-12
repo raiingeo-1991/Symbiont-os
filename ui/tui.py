@@ -204,6 +204,7 @@ class SimApp(App):
                         yield Button("Повтор", id="run_rerun", classes="small")
                         yield Button("Лечение", id="run_heal", classes="small")
                         yield Button("Закон", id="run_law", classes="small")
+                        yield Button("Стоп-кран", id="service_stop", variant="error", classes="small")
             with TabPane("Память и профиль", id="memory"):
                 with VerticalScroll():
                     yield Static(id="profile", classes="panel")
@@ -463,6 +464,15 @@ class SimApp(App):
             rows.append("Лечение: " + ", ".join(f"{ru.get(k, k)} {v}" for k, v in sorted(by.items())))
         else:
             rows.append("Лечение: кандидатов нет")
+        rules = getattr(s, "service_rules", None)
+        if rules is not None:
+            state = self._safe(lambda: ("принимает заказы" if rules.accepting() else
+                                        "остановлен стоп-краном" if rules.get()["stopped"] else
+                                        "правила не утверждены"), "?")
+            desk = getattr(s, "service_desk", None)
+            orders = self._safe(lambda: desk.orders(), []) or []
+            claims = sum(1 for _, c in orders if c)
+            rows.append(f"Сервис: {state}; заказов: {len(orders)}, сообщили об оплате: {claims}")
         llm = getattr(s, "llm_provider", None)
         rows.append(f"LLM: {getattr(llm, 'model', '?')} ({getattr(llm, 'url', '')})" if llm else
                     "LLM: не подключён (llm on <url> <model>)")
@@ -487,6 +497,10 @@ class SimApp(App):
     @on(Button.Pressed, "#run_heal")
     def _run_heal(self):
         self.put_in_chat("immunity heal 3")
+
+    @on(Button.Pressed, "#service_stop")
+    def _service_stop(self):
+        self.put_in_chat("сервис стоп")
 
     @on(Button.Pressed, "#run_law")
     def _run_law(self):

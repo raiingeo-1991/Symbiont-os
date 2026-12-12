@@ -1,0 +1,233 @@
+"""Telegram-шлюз Сима — отдельный процесс (этап 3).
+
+    export SYMBIONT_TG_TOKEN=…   # токен от @BotFather — только в Termux, не в чате
+    python -m gateway.telegram_bot --root symbiont_data
+
+Граница: этот процесс НЕ импортирует ядро Сима и не знает его ключей, памяти,
+кошелька и сети. Он только:
+* кладёт сообщения клиентов в  <root>/gateway/inbox/*.json;
+* отправляет ответы из          <root>/gateway/outbox/*.json.
+Клиент для Сима — анонимный код (хеш chat_id с солью шлюза). Связь кода с
+настоящим chat_id хранится только здесь, в gateway/bot_state.json.
+
+Формат для клиента:
+    ka pl            ← первая строка: с какого и на какой язык
+    текст…           ← дальше текст (или в той же строке после языков)
+    /paid <заказ> <номер платежа>
+    /status <заказ>
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+API = "https://api.telegram.org/bot{token}/{method}"
+LANGS = ("ru", "ka", "az", "tr", "en", "pl")
+MAX_TEXT = 4000
+ORDERS_PER_HOUR = 5
+MESSAGES_PER_HOUR = 30
+HELP = (
+    "Здравствуйте! Я принимаю заказы на перевод.\n"
+    "Языки: ru ka az tr en pl.\n\n"
+    "Напишите в первой строке пару языков, а ниже текст, например:\n"
+    "ka pl\nGamarjoba, me var Nino\n\n"
+    "Я отвечу ценой и тем, как оплатить.\n"
+    "После оплаты: /paid <номер заказа> <номер платежа>\n"
+    "Узнать состояние: /status <номер заказа>\n\n"
+    "Hello! Send a language pair on the first line (e.g. \"ka en\") and the text below it."
+)
+PAIR_RE = re.compile(r"^\s*(" + "|".join(LANGS) + r")\s*(?:[>\-→ ]|to)\s*(" + "|".join(LANGS) + r")\b[\s:]*",
+                     re.I)
+
+
+def parse(text: str):
+    """→ ("help"|"order"|"paid"|"status"|"unknown", данные)."""
+    text = (text or "").strip()
+    if not text:
+        return "unknown", {}
+    low = text.lower()
+    if low.startswith(("/start", "/help")):
+        return "help", {}
+    if low.startswith("/paid"):
+        parts = text.split()
+        return "paid", {"work_id": parts[1].lower() if len(parts) > 1 else "",
+                        "payment_ref": " ".join(parts[2:])[:60]}
+    if low.startswith("/status"):
+        parts = text.split()
+        return "status", {"work_id": parts[1].lower() if len(parts) > 1 else ""}
+    m = PAIR_RE.match(text)
+    if m:
+        body = text[m.end():].strip()
+        return "order", {"src": m.group(1).lower(), "dst": m.group(2).lower(), "text": body}
+    return "unknown", {}
+
+
+class Gateway:
+    def __init__(self, root, token, http=None, now=time.time):
+        self.dir = Path(root) / "gateway"
+        self.inbox = self.dir / "inbox"
+        self.outbox = self.dir / "outbox"
+        self.state_path = self.dir / "bot_state.json"
+        self.token = token
+        self.http = http or self._http
+        self.now = now
+        for d in (self.inbox, self.outbox):
+            d.mkdir(parents=True, exist_ok=True)
+        self.state = self._load()
+
+    # ------------------------------------------------------------ state
+
+    def _load(self):
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        data.setdefault("salt", secrets.token_hex(16))
+        data.setdefault("offset", 0)
+        data.setdefault("clients", {})        # код → chat_id
+        data.setdefault("hits", {})           # код → [время сообщений]
+        data.setdefault("orders", {})         # код → [время заказов]
+        return data
+
+    def _save(self):
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state), encoding="utf-8")
+        os.replace(tmp, self.state_path)
+
+    def client_code(self, chat_id) -> str:
+        code = hashlib.sha256(f"{self.state['salt']}:{chat_id}".encode()).hexdigest()[:16]
+        self.state["clients"][code] = chat_id
+        return code
+
+    def _rate_ok(self, code, bucket, limit):
+        now = self.now()
+        times = [t for t in self.state[bucket].get(code, []) if now - t < 3600]
+        ok = len(times) < limit
+        if ok:
+            times.append(now)
+        self.state[bucket][code] = times
+        return ok
+
+    # ------------------------------------------------------------ telegram
+
+    def _http(self, method, payload):
+        req = urllib.request.Request(API.format(token=self.token, method=method),
+                                     data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def send(self, chat_id, text):
+        for start in range(0, max(1, len(text)), MAX_TEXT):
+            self.http("sendMessage", {"chat_id": chat_id, "text": text[start:start + MAX_TEXT],
+                                      "disable_web_page_preview": True})
+
+    # ------------------------------------------------------------ inbox
+
+    def _to_inbox(self, item):
+        item["id"] = uuid.uuid4().hex
+        # Имя начинается со времени: стойка обрабатывает сообщения по порядку
+        # (заказ раньше, чем «/paid» к нему).
+        name = f"{time.time_ns():020d}-{item['id']}"
+        tmp = self.inbox / f".{name}.tmp"
+        tmp.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.inbox / f"{name}.json")
+
+    def on_message(self, message):
+        chat = message.get("chat") or {}
+        if chat.get("type") != "private":
+            return                                  # только личные сообщения
+        chat_id = chat.get("id")
+        text = message.get("text")
+        if chat_id is None:
+            return
+        code = self.client_code(chat_id)
+        if not self._rate_ok(code, "hits", MESSAGES_PER_HOUR):
+            return                                  # молча: не тратим силы на флуд
+        if not isinstance(text, str):
+            self.send(chat_id, "Я понимаю только текст. Файлы и фото пока не принимаю.")
+            return
+        kind, data = parse(text[:MAX_TEXT])
+        if kind == "help" or kind == "unknown":
+            self.send(chat_id, HELP)
+            return
+        if kind == "order":
+            if not data["text"]:
+                self.send(chat_id, "Под строкой с языками пришлите текст для перевода.")
+                return
+            if not self._rate_ok(code, "orders", ORDERS_PER_HOUR):
+                self.send(chat_id, "Слишком много заказов за час. Попробуйте позже.")
+                return
+            self._to_inbox({"type": "order", "client": code, **data, "at": self.now()})
+        elif kind == "paid":
+            self._to_inbox({"type": "paid_claim", "client": code, **data, "at": self.now()})
+        elif kind == "status":
+            self._to_inbox({"type": "status", "client": code, **data, "at": self.now()})
+
+    def poll_once(self, timeout=25):
+        resp = self.http("getUpdates", {"offset": self.state["offset"], "timeout": timeout,
+                                        "allowed_updates": ["message"]})
+        for update in resp.get("result", []):
+            self.state["offset"] = max(self.state["offset"], int(update["update_id"]) + 1)
+            if "message" in update:
+                try:
+                    self.on_message(update["message"])
+                except Exception as exc:          # один плохой апдейт не роняет шлюз
+                    print(f"[шлюз] ошибка сообщения: {type(exc).__name__}", file=sys.stderr)
+        self._save()
+
+    # ------------------------------------------------------------ outbox
+
+    def flush_outbox(self):
+        sent = 0
+        for path in sorted(self.outbox.glob("*.json")):
+            try:
+                item = json.loads(path.read_text(encoding="utf-8"))
+                chat_id = self.state["clients"].get(str(item.get("client", "")))
+                if chat_id is not None:
+                    self.send(chat_id, str(item.get("text", "")))
+                    sent += 1
+                path.unlink()
+            except Exception as exc:
+                print(f"[шлюз] не отправлено {path.name}: {type(exc).__name__}", file=sys.stderr)
+        return sent
+
+    def run(self):
+        print("[шлюз] работает. Остановить: Ctrl+C")
+        while True:
+            try:
+                self.flush_outbox()
+                self.poll_once(timeout=10)
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                print(f"[шлюз] сбой связи: {type(exc).__name__} — повтор через 10 с", file=sys.stderr)
+                time.sleep(10)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Telegram-шлюз Сима")
+    parser.add_argument("--root", default="symbiont_data")
+    args = parser.parse_args(argv)
+    token = os.environ.get("SYMBIONT_TG_TOKEN", "").strip()
+    if not re.fullmatch(r"\d+:[\w-]{30,}", token):
+        print("Нет токена бота. В Termux (не в чате): export SYMBIONT_TG_TOKEN=<токен от @BotFather>")
+        return 2
+    try:
+        Gateway(args.root, token).run()
+    except KeyboardInterrupt:
+        print("\n[шлюз] остановлен.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
