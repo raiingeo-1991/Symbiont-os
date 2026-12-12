@@ -63,10 +63,32 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+RUNTIME_PACKAGES = ("core", "pgi")          # pgi — внутри проекта с 12.12.2026
+
+
 def runtime_modules(project: Path) -> list[str]:
-    mods = sorted(p.relative_to(project).as_posix() for p in (project / "core").rglob("*.py")
-                  if "__pycache__" not in p.parts)
+    mods = []
+    for package in RUNTIME_PACKAGES:
+        if (project / package).is_dir():
+            mods += sorted(p.relative_to(project).as_posix() for p in (project / package).rglob("*.py")
+                           if "__pycache__" not in p.parts)
     return mods + [m for m in ("symbiont_core.py", "tsk.py") if (project / m).is_file()]
+
+
+def expand_modules(project: Path, names) -> list[str]:
+    """«pgi» или «core/sce» → все .py внутри; файл — как есть."""
+    out = []
+    known = set(runtime_modules(project))
+    for name in names:
+        name = str(name).strip().rstrip("/")
+        path = project / name
+        if path.is_dir():
+            out += [m for m in sorted(known) if m.startswith(name + "/")]
+        elif path.is_file():
+            out.append(name)
+        else:
+            raise FileNotFoundError(name)
+    return list(dict.fromkeys(out))
 
 
 def code_hash(project: Path) -> str:
@@ -214,7 +236,8 @@ class MutationDrill:
         mods = runtime_modules(workdir)
         rc.write_text("[run]\ndynamic_context = test_function\n"
                       f"data_file = {data_file}\n"
-                      "source = core,symbiont_core,tsk\n", encoding="utf-8")
+                      "source = " + ",".join([p for p in RUNTIME_PACKAGES if (workdir / p).is_dir()]
+                                             + ["symbiont_core", "tsk"]) + "\n", encoding="utf-8")
         subprocess.run([self.python, "-m", "coverage", "run", f"--rcfile={rc}", "-m", "pytest",
                         "-q", "-p", "no:cacheprovider", "tests"],
                        cwd=workdir, env=self._env(), capture_output=True, text=True, timeout=3 * 3600)
@@ -223,6 +246,7 @@ class MutationDrill:
         cov.load()
         cdata = cov.get_data()
         lines: dict[str, dict[str, list[str]]] = {}
+        index = self._test_index(workdir)
         for measured in cdata.measured_files():
             try:
                 rel = Path(measured).resolve().relative_to(workdir.resolve()).as_posix()
@@ -232,37 +256,52 @@ class MutationDrill:
                 continue
             per_line = {}
             for ln, ctxs in cdata.contexts_by_lineno(measured).items():
-                tests = sorted({t for t in (self._ctx_to_test(c, workdir) for c in ctxs) if t})
+                tests = sorted({t for t in (self._ctx_to_test(c, index) for c in ctxs) if t})
                 if tests:
                     per_line[str(ln)] = tests
             lines[rel] = per_line
         return {"mode": "coverage", "lines": lines}
 
     @staticmethod
-    def _ctx_to_test(ctx: str, workdir: Path) -> str | None:
+    def _test_index(workdir: Path) -> dict[str, str]:
+        """Имя тестового модуля → путь, включая подпапки (tests/pgi_kit/…)."""
+        index = {}
+        for path in sorted((workdir / "tests").rglob("test_*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            index.setdefault(path.stem, path.relative_to(workdir).as_posix())
+        return index
+
+    @staticmethod
+    def _ctx_to_test(ctx: str, index: dict[str, str]) -> str | None:
         parts = [p for p in ctx.split(".") if p]
-        if parts and parts[0] == "tests":
+        while parts and parts[0] not in index and parts[0] in ("tests", "pgi_kit"):
             parts = parts[1:]
-        if len(parts) < 2:
+        if len(parts) < 2 or parts[0] not in index:
             return None
-        mod = "tests/" + parts[0] + ".py"
-        if not (workdir / mod).is_file():
-            return None
-        return mod + "::" + "::".join(parts[1:])
+        return index[parts[0]] + "::" + "::".join(parts[1:])
 
     def _import_map(self, workdir: Path) -> dict:
         """Without coverage: a module is tested by the test files that import it."""
         self.log("coverage не установлен — грубый режим: тесты, которые импортируют модуль")
         by_module: dict[str, list[str]] = {}
-        tests = sorted(p.relative_to(workdir).as_posix() for p in (workdir / "tests").glob("test_*.py"))
+        tests = sorted(self._test_index(workdir).values())
         for mod in runtime_modules(workdir):
             dotted = mod[:-3].replace("/", ".")
+            if dotted.endswith(".__init__"):
+                dotted = dotted[: -len(".__init__")]
             short = dotted.split(".")[-1]
             users = []
             for t in tests:
                 text = (workdir / t).read_text(encoding="utf-8", errors="ignore")
-                if re.search(rf"\b{re.escape(dotted)}\b|from core(\.\w+)* import .*\b{re.escape(short)}\b",
-                             text):
+                package = dotted.split(".")[0]
+                # A test also reaches a module through its sub-package's __init__
+                # (``from pgi.contracts import X`` exercises pgi/contracts/*.py).
+                parents = [".".join(dotted.split(".")[:i]) for i in range(2, dotted.count(".") + 1)]
+                pattern = rf"\b{re.escape(dotted)}\b|from {package}(\.\w+)* import .*\b{re.escape(short)}\b"
+                if parents:
+                    pattern += "|" + "|".join(rf"from {re.escape(x)} import\b" for x in parents)
+                if re.search(pattern, text):
                     users.append(t)
             by_module[mod] = users
         return {"mode": "imports", "modules": by_module}
@@ -305,7 +344,8 @@ class MutationDrill:
         started_at = datetime.now(timezone.utc).isoformat()
         seed = int(seed if seed is not None else time.time())
         rng = random.Random(seed)
-        modules = list(modules or [m for m in DEFAULT_MODULES if (self.project / m).is_file()])
+        modules = expand_modules(self.project, modules) if modules else \
+            [m for m in DEFAULT_MODULES if (self.project / m).is_file()]
         report: dict[str, Any] = {"version": VERSION, "started_at": started_at, "seed": seed,
                                   "modules": modules, "results": [], "findings": []}
         with tempfile.TemporaryDirectory(prefix="sym-mutation-") as tmp:

@@ -193,3 +193,49 @@ def test_shell_rejects_unknown_module(capsys):
     shell._ask_owner = lambda q: "да"
     shell.execute("immunity mutate core/nope.py")
     assert "Нет таких файлов" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------ pgi inside the project
+
+CONTRACT = '''\
+def within_boundary(value, limit):
+    return value <= limit
+'''
+
+
+def make_pgi_project(tmp_path):
+    root = make_project(tmp_path)
+    (root / "pgi" / "contracts").mkdir(parents=True)
+    (root / "pgi" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "pgi" / "contracts" / "__init__.py").write_text(
+        "from pgi.contracts.boundary import within_boundary\n", encoding="utf-8")
+    (root / "pgi" / "contracts" / "boundary.py").write_text(CONTRACT, encoding="utf-8")
+    (root / "tests" / "pgi_kit").mkdir()
+    (root / "tests" / "pgi_kit" / "test_boundary.py").write_text(
+        "from pgi.contracts import within_boundary\n\n"
+        "def test_inside():\n    assert within_boundary(1, 2)\n", encoding="utf-8")
+    return root
+
+
+def test_pgi_is_a_runtime_package_and_folders_expand(tmp_path):
+    from mutation_drill import expand_modules, runtime_modules
+    root = make_pgi_project(tmp_path)
+    assert "pgi/contracts/boundary.py" in runtime_modules(root)
+    assert expand_modules(root, ["pgi"]) == ["pgi/__init__.py", "pgi/contracts/__init__.py",
+                                            "pgi/contracts/boundary.py"]
+    with pytest.raises(FileNotFoundError):
+        expand_modules(root, ["nope"])
+
+
+@pytest.mark.parametrize("coverage_mode", [True, False])
+def test_drill_checks_pgi_tests(tmp_path, monkeypatch, coverage_mode):
+    if coverage_mode and not MutationDrill.coverage_available():
+        pytest.skip("coverage not installed")
+    if not coverage_mode:
+        monkeypatch.setattr(MutationDrill, "coverage_available", staticmethod(lambda: False))
+    root = make_pgi_project(tmp_path)
+    report = MutationDrill(root, tmp_path / "r", test_timeout=60).run(modules=["pgi"], count=50, seed=1)
+    statuses = {(r["module"], r["old"].strip()): r["status"] for r in report["results"]}
+    # the boundary test checks only one side: value == limit is never tested
+    assert statuses[("pgi/contracts/boundary.py", "<=")] == "survived"
+    assert statuses[("pgi/contracts/boundary.py", "value <= limit")] == "killed"   # return -> None

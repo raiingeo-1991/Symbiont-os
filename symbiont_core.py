@@ -4576,9 +4576,10 @@ class Shell:
             else:
                 modules.append(w)
         project = Path(__file__).resolve().parent
-        missing = [m for m in modules if not (project / m).is_file()]
+        missing = [m for m in modules if not (project / m.rstrip("/")).exists()]
         if missing:
-            print(f"[иммунитет] Нет таких файлов: {', '.join(missing)} (пример: core/economy.py)")
+            print(f"[иммунитет] Нет таких файлов или папок: {', '.join(missing)} "
+                  "(пример: core/economy.py, pgi)")
             return True
         print("[иммунитет] Мутационные учения: Сим портит КОПИЮ своего кода и смотрит,")
         print("  заметят ли тесты. Живой код не трогается, ничего не чинится.")
