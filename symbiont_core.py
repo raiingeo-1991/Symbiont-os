@@ -4296,7 +4296,7 @@ class Shell:
         print("  Ключ TSK выводится из secret.key Ядра — тот же файл, что хранит личность Сима.")
         print("  Восстановить TSK можно из резервной копии symbiont_data или из фразы восстановления.")
         print("  Отпечаток ключа запишется в журнал событий; подменённый файл TSK не будет принят.")
-        answer = input("  Включить TSK? Напиши «да»: ").strip().lower()
+        answer = str(self._ask_owner("Включить TSK? Напиши «да»")).strip().lower()
         if answer != "да":
             print("  Отменено.")
             return True
@@ -4388,7 +4388,7 @@ class Shell:
         print("[PGI] Проверка решения в изоляции")
         print("  Тесты будут запущены во временных копиях проекта. Живые файлы не меняются.")
         print("  Это не песочница ОС: запускай только своё доверенное исправление.")
-        if input("  Запустить проверку? Напиши «да»: ").strip().lower() != "да":
+        if str(self._ask_owner("Запустить проверку? Напиши «да»")).strip().lower() != "да":
             print("  Отменено.")
             return True
         result = PGISolutionCheck(CandidateLab(project)).check(
@@ -4794,7 +4794,7 @@ class Shell:
         print("[иммунитет] P2P-полигон: Сим атакует временную копию своей сети.")
         print("  Одноразовые ключи (не твои), только 127.0.0.1, маяки в сеть не рассылаются.")
         print("  Займёт около минуты.")
-        if input("  Запустить? Напиши «да»: ").strip().lower() != "да":
+        if str(self._ask_owner("Запустить? Напиши «да»")).strip().lower() != "да":
             print("  Отменено.")
             return True
         try:
@@ -4826,7 +4826,7 @@ class Shell:
     def _cmd_immunity_drill(self):
         print("[иммунитет] Учебный полигон: Сим ломает КОПИИ своих данных и смотрит, как запускается.")
         print("  Живые данные не трогаются. Займёт несколько минут.")
-        if input("  Запустить? Напиши «да»: ").strip().lower() != "да":
+        if str(self._ask_owner("Запустить? Напиши «да»")).strip().lower() != "да":
             print("  Отменено.")
             return True
         try:
@@ -5770,6 +5770,8 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--root", default=str(ROOT_DIR))
     parser.add_argument("--restore", default=None)
+    parser.add_argument("--tui", action="store_true",
+                        help="терминальный интерфейс с вкладками (нужно: pip install textual)")
     parser.add_argument("--import-transfer", default=None,
                         help="загрузить Сима из файла переноса (.symtr) в пустую папку данных")
     args = parser.parse_args()
@@ -5810,6 +5812,15 @@ def main():
     except Exception as exc:
         print(startup_failure_message(exc, Path(args.root)))
         raise SystemExit(2)
+    if args.tui:
+        try:
+            from ui import tui
+        except ImportError:
+            sym.close()
+            print("Для интерфейса нужна библиотека Textual: pip install textual")
+            raise SystemExit(2)
+        tui.run(sym)
+        return
     Shell(sym).run()
 
 
