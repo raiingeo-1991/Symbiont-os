@@ -2916,6 +2916,83 @@ class Symbiont:
             report["evidence"] = MutationDrill.record(report, self.immune_memory, self.sis_integrity)
         return report
 
+    # ------------------------------------------------ лечение: Сим пишет тесты для своих дыр
+
+    def _heal_lab(self, log=None):
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "active_immunity"))
+        from heal_lab import HealLab
+        reports = self.root / "immune_reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        return HealLab(Path(__file__).resolve().parent, reports, log=log)
+
+    def heal_open_findings(self):
+        """Пропущенные поломки из последних мутационных учений, ещё без кандидата."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "active_immunity"))
+        from mutation_drill import MutationDrill
+        reports = self.root / "immune_reports"
+        drill = MutationDrill(Path(__file__).resolve().parent, reports)
+        lab = self._heal_lab()
+        taken = {(c["finding"]["module"], c["finding"]["line"], c["finding"].get("id"))
+                 for c in lab.candidates() if c["status"] in ("ready", "applied", "rejected")}
+        cache = {}
+        cache_path = reports / "mutation_coverage_cache.json"
+        if cache_path.is_file():
+            try:
+                cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            except Exception:
+                cache = {}
+        for path in reversed(drill.previous_reports()):
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            out = []
+            for r in report.get("results", []):
+                if r.get("status") != "survived":
+                    continue
+                if (r["module"], r["line"], r["id"]) in taken:
+                    continue
+                out.append(({"module": r["module"], "line": r["line"], "id": r["id"],
+                             "source_line": r["source_line"], "point": r["point"]},
+                            MutationDrill.tests_for(cache, r["module"], r["line"]) if cache else []))
+            return out
+        return []
+
+    def heal_prepare(self, count=3, attempts=3, log=None):
+        lab = self._heal_lab(log=log)
+        prepared = []
+        for finding, tests in self.heal_open_findings()[:max(1, int(count))]:
+            data = lab.prepare(self.llm_provider, finding, tests, attempts=attempts)
+            prepared.append(data)
+            try:
+                self.journal.append("immunity.heal.prepared", {
+                    "candidate": data["id"], "module": finding["module"], "line": finding["line"],
+                    "status": data["status"], "attempts": len(data["attempts"]),
+                    "code_sha256": data["code_sha256"]})
+            except Exception:
+                pass
+        return prepared
+
+    def heal_apply(self, cid):
+        """Только по «да» владельца: тест пишется в tests/immune/ и проверяется заново."""
+        if not self.devices.is_primary():
+            raise RuntimeError("Применять можно только на главном устройстве")
+        lab = self._heal_lab()
+        try:
+            data = lab.apply(cid, confirmed_by_owner=True)
+        except Exception as exc:
+            try:
+                self.journal.append("immunity.heal.apply_failed", {"candidate": cid, "reason": str(exc)[:200]})
+            except Exception:
+                pass
+            raise
+        try:
+            self.journal.append("immunity.heal.applied", {"candidate": cid, "path": data["applied_path"],
+                                                          "code_sha256": data["code_sha256"]})
+        except Exception:
+            pass
+        return data
+
     def start_autonomous_immunity(self):
         """Start the autonomous immunity loop unless the owner turned it off."""
         flag = os.getenv("SYMBIONT_IMMUNITY_AUTONOMOUS", "1").strip().lower()
@@ -4554,11 +4631,14 @@ class Shell:
             return self._cmd_immunity_drill()
         if action == "p2p":
             return self._cmd_immunity_p2p()
+        if action.split(" ", 1)[0] in ("heal", "лечение"):
+            return self._cmd_immunity_heal(arg.strip().split()[1:])
         if action.split(" ", 1)[0] in ("mutate", "мутации"):
             return self._cmd_immunity_mutate(arg.strip().split()[1:])
         if action != "scan":
             print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | "
-                  "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор")
+                  "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор | "
+                  "immunity heal [N | список | показать <id> | применить <id> | отклонить <id>]")
             return True
         print(json.dumps(
             self.sym.run_immunity_scan(),
@@ -4627,6 +4707,87 @@ class Shell:
         if report.get("evidence"):
             print(f"  Записано в иммунную память и SIS: {report['evidence']['findings_recorded']}")
         print(f"  Отчёт: {report.get('report_path')}")
+        return True
+
+    HEAL_STATUS_RU = {"ready": "готов, ждёт тебя", "failed": "не получился", "applied": "применён",
+                      "rejected": "отклонён", "rolled_back": "откатан"}
+
+    def _cmd_immunity_heal(self, words):
+        sub = words[0].lower() if words else ""
+        cid = words[1] if len(words) > 1 else ""
+        try:
+            lab = self.sym._heal_lab()
+            if sub in ("список", "list"):
+                items = lab.candidates()
+                if not items:
+                    print("[лечение] Кандидатов нет. Сначала: immunity mutate, потом immunity heal")
+                for c in items:
+                    f = c["finding"]
+                    print(f"  {c['id']}  {f['module']}:{f['line']}  — {self.HEAL_STATUS_RU.get(c['status'], c['status'])}"
+                          f" (попыток: {len(c['attempts'])})")
+                return True
+            if sub in ("показать", "show"):
+                c = lab.get(cid)
+                f = c["finding"]
+                print(f"[лечение] {c['id']} для {f['module']}:{f['line']}  | {f['source_line'][:80]}")
+                print(f"  Дыра: «{f['point']['old'].strip()}» → «{f['point']['new'].strip()}» тесты не замечали")
+                print(f"  Статус: {self.HEAL_STATUS_RU.get(c['status'], c['status'])}, модель: {c.get('model')}")
+                for a in c["attempts"]:
+                    print(f"  попытка {a['attempt']}: {a['stage']} — {a['detail'].splitlines()[0][:90]}")
+                print("--- тест ---")
+                print(c["code"])
+                return True
+            if sub in ("применить", "apply"):
+                c = lab.get(cid)
+                if c["status"] != "ready":
+                    print(f"[лечение] {cid}: {self.HEAL_STATUS_RU.get(c['status'], c['status'])} — применять нечего")
+                    return True
+                print(c["code"])
+                answer = self._ask_owner(
+                    f"Добавить этот тест в проект (tests/immune/test_heal_{cid}.py)? Рабочий код Сима "
+                    "не меняется. После добавления Сим проверит его ещё раз в чистой копии. (да / нет)")
+                if str(answer).strip().lower() not in ("да", "д", "yes"):
+                    print("Не применено."); return True
+                data = self.sym.heal_apply(cid)
+                print(f"[лечение] Применён и проверен: {data['applied_path']}")
+                print("  Закрепи в git, когда будешь готов: git add tests/immune && git commit")
+                print("  Проверить, закрылась ли дыра: immunity mutate повтор")
+                return True
+            if sub in ("отклонить", "reject"):
+                lab.reject(cid)
+                print(f"[лечение] {cid} отклонён."); return True
+            if sub and not sub.isdigit():
+                print("Usage: immunity heal [N] | список | показать <id> | применить <id> | отклонить <id>")
+                return True
+        except Exception as exc:
+            print(f"[лечение] {exc}")
+            return True
+
+        count = int(sub) if sub.isdigit() else 3
+        open_items = self.sym.heal_open_findings()
+        if not open_items:
+            print("[лечение] Лечить нечего: нет пропущенных поломок без кандидата. Сначала: immunity mutate")
+            return True
+        if getattr(self.sym, "llm_provider", None) is None:
+            print("[лечение] Нужна модель: llm on <url> <model>. Чем сильнее модель, тем лучше тесты.")
+            return True
+        count = max(1, min(count, len(open_items)))
+        print(f"[лечение] Сим попросит LLM написать тесты для {count} дыр из {len(open_items)}.")
+        print("  Каждый тест проверяется в одноразовой копии: проходит на настоящем коде и ловит")
+        print("  поломку. Если нет — Сим отправит модели ошибку и попробует ещё (до 3 раз).")
+        print("  Код модели запускается в копии, но это не песочница — запускай с доверенной моделью.")
+        answer = self._ask_owner("Начать? (да / нет)")
+        if str(answer).strip().lower() not in ("да", "д", "yes"):
+            print("  Отменено."); return True
+        try:
+            done = self.sym.heal_prepare(count=count, log=lambda m: print(m, flush=True))
+        except Exception as exc:
+            print(f"[лечение] {exc}"); return True
+        ready = [c for c in done if c["status"] == "ready"]
+        print(f"[лечение] Готово кандидатов: {len(ready)} из {len(done)}.")
+        for c in ready:
+            print(f"  {c['id']}  {c['finding']['module']}:{c['finding']['line']} — посмотреть: "
+                  f"immunity heal показать {c['id']}")
         return True
 
     def _cmd_immunity_p2p(self):
