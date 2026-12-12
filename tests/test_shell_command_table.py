@@ -17,6 +17,7 @@ EXPECTED_COMMANDS = {
     "знакомство", "onboarding", "обо", "owner", "закон", "law",
     "мышление", "sce",
     "доход", "income", "порог", "threshold",
+    "работа", "work",
 }
 
 

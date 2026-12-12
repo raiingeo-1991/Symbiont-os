@@ -1184,6 +1184,7 @@ from core.economy import Economy, EconomyStateError  # noqa: E402,F401
 from core.income_ledger import (  # noqa: E402,F401
     IncomeLedger, IncomeLedgerError, IncomeLedgerStateError, format_amount, parse_amount,
 )
+from core.work import WorkBoard, WorkError, WorkStateError, STATUS_RU as WORK_STATUS_RU  # noqa: E402,F401
 
 
 # ============================================================
@@ -1683,6 +1684,9 @@ class Symbiont:
         self._journal_subscriptions.append(self.economy._index_journal_event)
         # Реальный доход владельца (этап 1). Отдельно от SYM: Economy ≠ IncomeLedger.
         self.income = IncomeLedger(self.root / "income.json", self.journal)
+        # Единица работы (этап 1: только with_owner). Текст клиента — в work_private/.
+        self.work_board = WorkBoard(self.root / "work.json", self.journal,
+                                    self.root / "work_private")
 
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
@@ -3248,6 +3252,7 @@ class Symbiont:
             },
             "economy": self.economy.snapshot(),
             "income": self.income.status(),
+            "work": self.work_board.status(),
             "journal": journal_status,
             "immune_memory": immune_memory_status,
             "sis_integrity": sis_integrity_status,
@@ -3435,6 +3440,8 @@ class Shell:
         'доход': "_cmd_income",
         'income': "_cmd_income",
         'порог': "_cmd_threshold",
+        'работа': "_cmd_work",
+        'work': "_cmd_work",
         'threshold': "_cmd_threshold",
         'verify': "_cmd_verify",
         'speak': "_cmd_speak",
@@ -4738,6 +4745,195 @@ class Shell:
               f"в среднем за {new['days']} дн.")
         return True
 
+    # ---------------------------------------------------- работа (Work, этап 1)
+
+    WORK_USAGE = """Работа — заказы с твоей проверкой (режим with_owner):
+  работа                                   — активные заказы
+  работа все                               — включая оплаченные и отменённые
+  работа новая <вид> [<цена> <валюта>] <файл>   — заказ из файла
+  работа новая <вид> [<цена> <валюта>] | <текст> — заказ из короткого текста
+  работа показать <id>                     — карточка и начало текста
+  работа начать <id>
+  работа результат <id> <файл>             — положить готовый перевод
+  работа проверить <id>                    — ты читаешь результат и одобряешь
+  работа сдать <id>                        — отдал клиенту
+  работа оплачено <id> <платёж> [<сумма> <валюта>] — записать доход и закрыть
+  работа отменить <id> [причина]
+  работа удалить-данные <id>               — стереть текст клиента у закрытой работы
+  работа виды [добавить <вид>]             — утверждённые виды работы
+Пример: работа новая translation 20 PLN ~/storage/downloads/cv.txt"""
+
+    @staticmethod
+    def _work_line(w):
+        price = format_amount(w["price"]["cents"], w["price"]["currency"]) if w["price"] else "без цены"
+        title = f" «{w['title']}»" if w.get("title") else ""
+        return f"{w['work_id']}  {w['kind']}{title}  {price}  — {WORK_STATUS_RU[w['status']]}"
+
+    @staticmethod
+    def _preview(data, limit=600):
+        text = data.decode("utf-8", errors="replace")
+        return text if len(text) <= limit else text[:limit] + f"\n… (ещё {len(text) - limit} симв.)"
+
+    @staticmethod
+    def _user_path(raw):
+        return Path(os.path.expanduser(raw.strip()))
+
+    def _cmd_work(self, arg):
+        board = self.sym.work_board
+        arg = (arg or "").strip()
+        sub, _, rest = arg.partition(" ")
+        sub = sub.lower(); rest = rest.strip()
+        try:
+            if sub in ("", "список", "list", "все", "all"):
+                works = board.list(include_finished=sub in ("все", "all"))
+                if not works:
+                    print("Заказов нет. Новый: работа новая <вид> [<цена> <валюта>] <файл>")
+                for w in works:
+                    print(self._work_line(w))
+                return True
+            if sub in ("помощь", "help"):
+                print(self.WORK_USAGE); return True
+            if sub in ("новая", "new"):
+                return self._work_new(rest)
+            if sub in ("виды", "kinds"):
+                parts = rest.split()
+                if len(parts) == 2 and parts[0].lower() in ("добавить", "add"):
+                    answer = self._ask_owner(f"Утвердить вид работы «{parts[1]}»? (да / нет)")
+                    if answer.strip().lower() in ("да", "yes", "y", "д"):
+                        board.approve_kind(parts[1])
+                print("Утверждённые виды: " + ", ".join(board.kinds)); return True
+
+            work_id, _, tail = rest.partition(" ")
+            tail = tail.strip()
+            if not work_id:
+                print(self.WORK_USAGE); return True
+            if sub in ("показать", "show"):
+                w = board.get(work_id)
+                print(self._work_line(w))
+                print(f"Создана: {w['created_at'][:16]} | вход: {w['input']['bytes']} байт")
+                if w.get("reject_reasons"):
+                    print("Замечания: " + "; ".join(r["reason"] or "—" for r in w["reject_reasons"]))
+                if not w["input"].get("purged_at"):
+                    print("--- текст заказа ---")
+                    print(self._preview(board.read_input(work_id)))
+                    print(f"(файл: {board.private_path(work_id, 'input')})")
+                return True
+            if sub in ("начать", "start"):
+                print(self._work_line(board.start(work_id))); return True
+            if sub in ("результат", "result"):
+                if not tail:
+                    print("Usage: работа результат <id> <файл>"); return True
+                path = self._user_path(tail)
+                w = board.submit_result(work_id, path)
+                print(self._work_line(w))
+                print("Теперь прочитай и одобри: работа проверить " + w["work_id"]); return True
+            if sub in ("проверить", "verify"):
+                return self._work_verify(work_id)
+            if sub in ("сдать", "deliver"):
+                print(self._work_line(board.deliver(work_id))); return True
+            if sub in ("оплачено", "paid"):
+                return self._work_paid(work_id, tail)
+            if sub in ("отменить", "cancel"):
+                answer = self._ask_owner(f"Отменить работу {work_id}? (да / нет)")
+                if answer.strip().lower() in ("да", "yes", "y", "д"):
+                    print(self._work_line(board.cancel(work_id, tail)))
+                else:
+                    print("Не отменено.")
+                return True
+            if sub in ("удалить-данные", "purge"):
+                answer = self._ask_owner(
+                    f"Стереть текст клиента и результат работы {work_id}? Это нельзя отменить. (да / нет)")
+                if answer.strip().lower() in ("да", "yes", "y", "д"):
+                    board.purge_private(work_id)
+                    print("Данные стёрты, хеши остались для истории.")
+                else:
+                    print("Ничего не стёрто.")
+                return True
+        except (WorkError, IncomeLedgerError) as exc:
+            print(f"[работа] {exc}"); return True
+        print(self.WORK_USAGE)
+        return True
+
+    def _work_new(self, rest):
+        text = None
+        if "|" in rest:
+            rest, _, text = rest.partition("|")
+            text = text.strip()
+        parts = rest.split()
+        if not parts or (text is None and len(parts) < 2):
+            print(self.WORK_USAGE); return True
+        kind = parts[0]
+        price_cents = currency = None
+        tail = parts[1:]
+        if len(tail) >= 2 and tail[1].isalpha() and len(tail[1]) == 3:
+            price_cents = parse_amount(tail[0]); currency = tail[1]
+            tail = tail[2:]
+        if text is not None:
+            if tail:
+                print(self.WORK_USAGE); return True
+            source = text
+        else:
+            if len(tail) != 1:
+                print(self.WORK_USAGE); return True
+            source = self._user_path(tail[0])
+        w = self.sym.work_board.create(kind, source, price_cents=price_cents, currency=currency)
+        print("Создана: " + self._work_line(w))
+        print(f"Дальше: работа начать {w['work_id']}")
+        return True
+
+    def _work_verify(self, work_id):
+        board = self.sym.work_board
+        w = board.get(work_id)
+        seen = w.get("proof", {}).get("result_sha256", "")
+        if w["status"] != "result_ready" or not seen:
+            print(f"[работа] Проверять нечего: {WORK_STATUS_RU[w['status']]}"); return True
+        print("--- результат ---")
+        print(self._preview(board.read_result(work_id), limit=2000))
+        print(f"(полностью: {board.private_path(work_id, 'result')})")
+        answer = self._ask_owner(
+            "Ты сам прочитал результат и он готов для клиента? (да / доработать / позже)")
+        answer = answer.strip().lower()
+        if answer in ("да", "yes", "y", "д"):
+            w = board.verify(work_id, confirmed_by_owner=True, seen_sha256=seen)
+            print(self._work_line(w)); print(f"Дальше: работа сдать {w['work_id']}")
+        elif answer in ("доработать", "нет", "no", "rework"):
+            reason = self._ask_owner("Что исправить? (коротко)")
+            w = board.reject(work_id, reason if reason.strip().lower() != "стоп" else "")
+            print(self._work_line(w)); print(f"Дальше: работа начать {w['work_id']}")
+        else:
+            print("Оставил как есть, проверишь позже.")
+        return True
+
+    def _work_paid(self, work_id, tail):
+        board = self.sym.work_board
+        parts = tail.split()
+        if len(parts) not in (1, 3):
+            print("Usage: работа оплачено <id> <платёж> [<сумма> <валюта>]"); return True
+        w = board.get(work_id)
+        if w["status"] != "delivered":
+            print(f"[работа] Оплату отмечают после сдачи, сейчас: {WORK_STATUS_RU[w['status']]}")
+            return True
+        ref = parts[0]
+        if len(parts) == 3:
+            cents, currency = parse_amount(parts[1]), parts[2].upper()
+        elif w["price"]:
+            cents, currency = w["price"]["cents"], w["price"]["currency"]
+        else:
+            print("У работы нет цены — укажи сумму: работа оплачено <id> <платёж> <сумма> <валюта>")
+            return True
+        label = format_amount(cents, currency)
+        answer = self._ask_owner(
+            f"Ты получил {label} за работу {w['work_id']}, платёж «{ref}»? (да / нет)")
+        if answer.strip().lower() not in ("да", "yes", "y", "д"):
+            print("Не записано."); return True
+        self.sym.income.record_income(cents, currency, ref, confirmed_by_owner=True,
+                                      work_id=w["work_id"], note=w.get("title", ""))
+        w = board.mark_paid(w["work_id"], ref, self.sym.income)
+        print(self._work_line(w))
+        for line in self._income_summary_lines():
+            print(line)
+        return True
+
     def _cmd_verify(self, arg):
         valid, count = self.sym.journal.verify()
         print(f"Journal {'OK' if valid else 'FAILED'}: {count} events"); return True
@@ -4847,6 +5043,7 @@ class Shell:
   immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
   доход [список | <сумма> <валюта> <платёж> [заметка]] — реальный доход
   порог [<сумма> <валюта> [дней]] — цель дохода (по умолчанию 4 USD за 14 дн.)
+  работа [помощь]     — заказы: новая → начать → результат → проверить → сдать → оплачено
   food / balance / status / verify / exit
 """)
 
