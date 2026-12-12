@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import os
 import sqlite3
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -21,6 +24,26 @@ class Quest:
     created_at: str = field(default_factory=now_iso)
     completed_at: Optional[str] = None
     required_rank: str = ""
+    # Этап 2: квест — это список действий-Work. У делегированного квеста одно
+    # действие (work_id), у собственного — шаги (steps).
+    work_id: Optional[str] = None
+    steps: List[str] = field(default_factory=list)
+    result_sha256: Optional[str] = None
+    verified_at: Optional[str] = None
+
+
+# Статусы квеста. «verified» отдельно от «result_ready» — Закон, ст. 14:
+# записанный результат ещё не доказанный, награда — только за проверенный.
+QUEST_STATUS_RU = {
+    "open": "открыт",
+    "result_ready": "результат ждёт твоей проверки",
+    "verified": "проверен, ждёт выплаты соседу",
+    "completed": "выполнен и оплачен",
+    "rejected": "результат отклонён, награда возвращена",
+    "failed": "сосед недоступен, награда возвращена",
+    "frozen": "заморожен — нужен разбор",
+}
+QUEST_TASK_KIND = "quest_task"
 
 
 @dataclass(frozen=True)
@@ -44,6 +67,8 @@ class QuestBoardContext:
     get_balance: Callable[[], float]
     send_to_peer: Callable[[str, Dict[str, Any]], Any]
     finalize_payment: Callable[..., Any]
+    # Этап 2 (необязательно для старых контекстов): доска работ Work.
+    work_board: Callable[[], Any] = lambda: None
 
 
 class QuestBoard:
@@ -53,13 +78,19 @@ class QuestBoard:
         self.context = context
         self.lock = threading.RLock(); self.quests: Dict[str, Quest] = {}
         self._incoming_lock = threading.RLock()
+        self._quests_path = None
+        self._quests_error = None
         self._incoming_status = {}
         self._incoming_history_error = None
+        self._pending_results: Dict[str, str] = {}
         journal_path = self.context.journal_path()
         self._incoming_db_path = (
             Path(str(journal_path) + ".incoming.sqlite3")
             if journal_path is not None else None
         )
+        if journal_path is not None:
+            self._quests_path = Path(str(journal_path) + ".quests.json")
+            self._load_quests()
         try:
             if self._incoming_db_path is None:
                 raise RuntimeError("durable quest claim storage requires a file-backed EventJournal")
@@ -132,6 +163,50 @@ class QuestBoard:
             )
             db.commit()
 
+    # ------------------------------------------------------------ persistence (этап 2)
+
+    def _load_quests(self):
+        path = self._quests_path
+        if path is None or not path.exists():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            known = {f.name for f in fields(Quest)}
+            for item in data.get("quests", []):
+                q = Quest(**{k: v for k, v in item.items() if k in known})
+                if q.status not in QUEST_STATUS_RU:
+                    raise ValueError(f"unknown quest status {q.status}")
+                self.quests[q.quest_id] = q
+        except Exception as exc:
+            # Не перезаписывать то, что не смогли прочитать.
+            self._quests_error = f"{type(exc).__name__}: {exc}"
+
+    def _save_quests(self):
+        if self._quests_path is None or self._quests_error is not None:
+            return
+        with self.lock:
+            data = {"version": 1, "quests": [asdict(q) for q in self.quests.values()]}
+        tmp = self._quests_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self._quests_path)
+
+    def _board(self):
+        try:
+            return self.context.work_board()
+        except Exception:
+            return None
+
+    def get(self, quest_id):
+        with self.lock:
+            q = self.quests.get(str(quest_id).strip())
+        if q is None:
+            raise KeyError(f"Нет квеста {quest_id}")
+        return q
+
+    def list(self):
+        with self.lock:
+            return sorted(self.quests.values(), key=lambda q: q.created_at)
+
     def create(self, title, description, reward, creator, required_rank=""):
         if reward < 0: raise ValueError("Reward >= 0")
         q = Quest("quest-" + uuid.uuid4().hex[:10], title.strip(), description.strip(),
@@ -139,6 +214,57 @@ class QuestBoard:
         with self.lock:
             self.quests[q.quest_id] = q
             self.context.append_event("quest.created", asdict(q))
+        self._save_quests()
+        return q
+
+    # ------------------------------------------------------------ шаги квеста (этап 2)
+
+    def add_step(self, quest_id, kind, input_data, title=""):
+        """Действие квеста = Work с quest_id. Проверка — как у любой работы."""
+        board = self._board()
+        if board is None:
+            raise RuntimeError("Доска работ недоступна")
+        q = self.get(quest_id)
+        if q.work_id is not None:
+            raise ValueError("У делегированного квеста одно действие — его выполняет сосед")
+        if q.status not in ("open",):
+            raise ValueError(f"Квест уже {QUEST_STATUS_RU.get(q.status, q.status)}")
+        w = board.create(kind, input_data, quest_id=q.quest_id, title=title)
+        with self.lock:
+            q.steps.append(w["work_id"])
+            self.context.append_event("quest.step.added", {
+                "quest_id": q.quest_id, "work_id": w["work_id"], "kind": w["kind"]})
+        self._save_quests()
+        return w
+
+    def step_status(self, quest_id):
+        """[(work_id, статус Work)] и «проверен ли квест целиком»."""
+        q = self.get(quest_id)
+        board = self._board()
+        steps = []
+        for wid in q.steps:
+            try:
+                steps.append((wid, board.get(wid)["status"]))
+            except Exception:
+                steps.append((wid, "missing"))
+        done = {"verified", "delivered", "paid"}
+        verified = bool(steps) and all(st in done for _, st in steps)
+        return steps, verified
+
+    def refresh_local_status(self, quest_id):
+        """Собственный квест становится «проверен», когда проверены все шаги."""
+        q = self.get(quest_id)
+        if q.work_id is not None or not q.steps or q.status != "open":
+            return q
+        _, verified = self.step_status(quest_id)
+        if verified:
+            with self.lock:
+                q.status = "verified"
+                q.verified_at = now_iso()
+                q.completed_at = q.verified_at
+                self.context.append_event("quest.verified", {"quest_id": q.quest_id,
+                                                             "steps": list(q.steps)})
+            self._save_quests()
         return q
 
     def delegate(self, title, description, reward, peer_id, required_rank=""):
@@ -220,6 +346,19 @@ class QuestBoard:
         with self.lock:
             self.quests[q.quest_id] = q
 
+        # Этап 2: делегирование передаёт Work. Действие существует с самого начала.
+        board = self._board()
+        work = None
+        if board is not None:
+            try:
+                work = board.create(QUEST_TASK_KIND, q.description or q.title,
+                                    quest_id=q.quest_id, title=q.title[:200], assignee=peer_id)
+                board.start(work["work_id"])
+                q.work_id = work["work_id"]
+            except Exception:
+                work = None
+        self._save_quests()
+
         packet = {
             "action": "QUEST_OFFER",
             "quest_id": q.quest_id,
@@ -229,56 +368,133 @@ class QuestBoard:
             "creator": q.creator,
             "required_rank": required_rank,
         }
+        if work is not None:
+            packet["work_id"] = work["work_id"]
+            packet["kind"] = work["kind"]
+            packet["input_sha256"] = work["input"]["sha256"]
 
         resp = self.context.send_to_peer(peer_id, packet)
 
         if resp and resp.get("status") == "COMPLETED":
-            payment_packet = {
-                "action": "QUEST_PAYMENT",
-                "quest_id": q.quest_id,
-                "creator": q.creator,
-                "worker": peer_id,
-                "reward": q.reward,
-                "currency": CURRENCY,
-            }
-
-            payment_resp = self.context.send_to_peer(peer_id, payment_packet)
-
-            if payment_resp and payment_resp.get("status") == "PAYMENT_RECEIVED":
-                finalized = self.context.finalize_payment(
-                    q.quest_id,
-                    worker_node=peer_id,
-                )
-
-                if finalized is not False:
-                    q.status = "completed"
-                    q.assignee = peer_id
-                    q.completed_at = now_iso()
-                    self.context.append_event(
-                        "quest.delegated.done",
-                        {
-                            "quest_id": q.quest_id,
-                            "peer": peer_id,
-                            "result": resp.get("result", "")[:500],
-                        },
-                    )
-                    return q, resp.get("result", "")
-
-                settlement.freeze(
-                    q.quest_id,
-                    "Quest completed and payment received but escrow finalization failed",
-                )
-                return q, "Квест выполнен, выплата получена, но escrow не финализирован"
-
-            settlement.freeze(
-                q.quest_id,
-                "Quest completed but worker payment was not confirmed",
-            )
-            return q, "Квест выполнен, но выплата не подтверждена"
+            # Закон, ст. 14: записанный результат — ещё не доказанный.
+            # Награда остаётся в эскроу до проверки владельцем.
+            result = str(resp.get("result", ""))
+            q.assignee = peer_id
+            q.result_sha256 = hashlib.sha256(result.encode("utf-8")).hexdigest()
+            stored = False
+            if work is not None:
+                try:
+                    board.submit_result(work["work_id"], result or "(пустой ответ)",
+                                        produced_by=f"peer:{peer_id}"[:200])
+                    stored = True
+                except Exception:
+                    stored = False
+            if not stored:
+                self._pending_results[q.quest_id] = result
+            q.status = "result_ready"
+            self.context.append_event("quest.delegated.result_ready", {
+                "quest_id": q.quest_id, "peer": peer_id, "work_id": q.work_id,
+                "result_sha256": q.result_sha256})
+            self._save_quests()
+            return q, f"Результат получен, награда ждёт в эскроу. Проверь: квест проверить {q.quest_id}"
 
         # Peer unavailable / rejected: return reserved reward.
         settlement.refund(q.quest_id)
+        q.status = "failed"
+        if work is not None:
+            try:
+                board.cancel(work["work_id"], "сосед недоступен")
+            except Exception:
+                pass
+        self._save_quests()
         return q, "Пир недоступен"
+
+    # ------------------------------------------------------------ проверка результата (этап 2)
+
+    def result_text(self, quest_id):
+        q = self.get(quest_id)
+        board = self._board()
+        if q.work_id and board is not None:
+            try:
+                return board.read_result(q.work_id).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        return self._pending_results.get(q.quest_id)
+
+    def verify_result(self, quest_id, *, confirmed_by_owner=False, seen_sha256=""):
+        """Владелец проверил результат соседа. Только после этого — выплата."""
+        if confirmed_by_owner is not True:
+            raise PermissionError("Проверить результат квеста может только владелец")
+        q = self.get(quest_id)
+        if q.status != "result_ready":
+            raise ValueError(f"Квест {QUEST_STATUS_RU.get(q.status, q.status)} — проверять нечего")
+        if not q.result_sha256 or seen_sha256 != q.result_sha256:
+            raise ValueError("Результат изменился после просмотра — посмотри ещё раз")
+        board = self._board()
+        if q.work_id and board is not None:
+            w = board.get(q.work_id)
+            board.verify(q.work_id, confirmed_by_owner=True,
+                         seen_sha256=w["proof"]["result_sha256"])
+        with self.lock:
+            q.status = "verified"
+            q.verified_at = now_iso()
+            self.context.append_event("quest.result.verified", {
+                "quest_id": q.quest_id, "work_id": q.work_id, "result_sha256": q.result_sha256})
+        self._save_quests()
+        return self.pay(quest_id)
+
+    def pay(self, quest_id):
+        """Выплата за проверенный результат. Можно повторить, если сосед был недоступен."""
+        q = self.get(quest_id)
+        if q.status != "verified" or not q.assignee:
+            raise ValueError(f"Квест {QUEST_STATUS_RU.get(q.status, q.status)} — платить нечего")
+        settlement = self.context.get_settlement()
+        payment_packet = {
+            "action": "QUEST_PAYMENT", "quest_id": q.quest_id, "creator": q.creator,
+            "worker": q.assignee, "reward": q.reward, "currency": CURRENCY,
+        }
+        payment_resp = self.context.send_to_peer(q.assignee, payment_packet)
+        if not (payment_resp and payment_resp.get("status") == "PAYMENT_RECEIVED"):
+            self.context.append_event("quest.payment.pending", {"quest_id": q.quest_id,
+                                                                "peer": q.assignee})
+            return q, "Сосед сейчас недоступен — награда ждёт в эскроу. Повтори: квест оплатить " + q.quest_id
+        finalized = self.context.finalize_payment(q.quest_id, worker_node=q.assignee)
+        if finalized is False:
+            if settlement is not None:
+                settlement.freeze(q.quest_id,
+                                  "Verified quest paid but escrow finalization failed")
+            q.status = "frozen"
+            self._save_quests()
+            return q, "Выплата получена соседом, но эскроу не закрыт — квест заморожен"
+        with self.lock:
+            q.status = "completed"
+            q.completed_at = now_iso()
+            self.context.append_event("quest.delegated.done", {
+                "quest_id": q.quest_id, "peer": q.assignee, "work_id": q.work_id,
+                "result_sha256": q.result_sha256, "verified_at": q.verified_at})
+        self._save_quests()
+        return q, "Проверено и оплачено"
+
+    def reject_result(self, quest_id, reason=""):
+        """Владелец не принял результат: работа отменяется, награда возвращается."""
+        q = self.get(quest_id)
+        if q.status != "result_ready":
+            raise ValueError(f"Квест {QUEST_STATUS_RU.get(q.status, q.status)} — отклонять нечего")
+        settlement = self.context.get_settlement()
+        refunded = settlement.refund(q.quest_id) if settlement is not None else False
+        board = self._board()
+        if q.work_id and board is not None:
+            try:
+                board.reject(q.work_id, reason[:200])
+                board.cancel(q.work_id, "результат квеста отклонён владельцем")
+            except Exception:
+                pass
+        with self.lock:
+            q.status = "rejected" if refunded is not False else "frozen"
+            self.context.append_event("quest.result.rejected", {
+                "quest_id": q.quest_id, "reason": str(reason)[:200], "refunded": refunded is not False})
+        self._save_quests()
+        return q
 
     def handle_incoming(self, packet):
         # Serialize claim/check/execute within this Core process. The durable
@@ -379,10 +595,11 @@ class QuestBoard:
             }
 
         try:
-            self.context.append_event(
-                "quest.incoming.started",
-                {"quest_id": quest_id, "from": sender},
-            )
+            started = {"quest_id": quest_id, "from": sender}
+            work_id = packet.get("work_id")
+            if isinstance(work_id, str) and 0 < len(work_id) <= 64:
+                started["work_id"] = work_id          # этап 2: действие-Work заказчика
+            self.context.append_event("quest.incoming.started", started)
         except Exception:
             # The durable SQLite claim remains started: fail closed on retry.
             raise

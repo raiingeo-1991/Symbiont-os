@@ -152,3 +152,20 @@ def test_exit_command_closes_app(sym):
                 await asyncio.sleep(0.05)
             assert app._closed
     run(go())
+
+
+def test_orders_tab_lists_quests(sym):
+    sym.quests.create("Экспедиция", "", 0, sym.identity.id())
+
+    async def go():
+        app = SimApp(sym, Shell(sym))
+        async with app.run_test(size=(110, 45)) as pilot:
+            await wait_for(pilot, lambda: "Symbiont Core" in log_text(app))
+            await pilot.press("f2")
+            table = app.query_one("#quests", DataTable)
+            assert await wait_for(pilot, lambda: table.row_count == 1)
+            table.focus()
+            await pilot.press("enter")
+            card = app.query_one("#workcard", Static)
+            assert await wait_for(pilot, lambda: "квест показать" in str(card.render()))
+    run(go())

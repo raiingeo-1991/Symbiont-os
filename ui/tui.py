@@ -152,6 +152,7 @@ class SimApp(App):
     .panel { border: round $secondary; padding: 0 1; height: auto; margin-bottom: 1; }
     #goal { width: 100%; }
     #works { height: auto; max-height: 14; }
+    #quests { height: auto; max-height: 10; margin-top: 1; }
     #workcard { height: auto; }
     #memresults { height: auto; max-height: 20; }
     Button.small { min-width: 10; margin-right: 1; }
@@ -189,6 +190,7 @@ class SimApp(App):
                     yield Static(id="income", classes="panel")
                     yield ProgressBar(total=100, show_eta=False, id="goal")
                     yield DataTable(id="works", cursor_type="row", zebra_stripes=True)
+                    yield DataTable(id="quests", cursor_type="row", zebra_stripes=True)
                     yield Static("Выбери заказ — покажу следующий шаг.", id="workcard", classes="panel")
                     with Horizontal():
                         yield Button("Шаг в чат", id="step_to_chat", classes="small")
@@ -218,6 +220,7 @@ class SimApp(App):
                                                                          else "ВТОРОСТЕПЕННОЕ устройство")
         works = self.query_one("#works", DataTable)
         works.add_columns("№", "вид", "цена", "статус", "создана")
+        self.query_one("#quests", DataTable).add_columns("квест", "название", "SYM", "статус")
         mem = self.query_one("#memresults", DataTable)
         mem.add_columns("вид", "важн.", "текст")
         self.query_one("#chatinput", ChatInput).focus()
@@ -363,6 +366,32 @@ class SimApp(App):
             price = format_amount(w["price"]["cents"], w["price"]["currency"]) if w["price"] else "—"
             table.add_row(w["work_id"], w["kind"], price, STATUS_RU.get(w["status"], w["status"]),
                           w["created_at"][:10], key=w["work_id"])
+        self._refresh_quests()
+
+    def _refresh_quests(self):
+        table = self.query_one("#quests", DataTable)
+        table.clear()
+        board = getattr(self.sym, "quests", None)
+        if board is None or not hasattr(board, "list"):
+            return
+        from core.quest_board import QUEST_STATUS_RU
+        for q in self._safe(board.list, []) or []:
+            table.add_row(q.quest_id, q.title[:28], f"{q.reward:g}",
+                          QUEST_STATUS_RU.get(q.status, q.status), key=q.quest_id)
+
+    @on(DataTable.RowSelected, "#quests")
+    def _quest_selected(self, event: DataTable.RowSelected):
+        qid = str(event.row_key.value)
+        q = self._safe(lambda: self.sym.quests.get(qid))
+        if not q:
+            return
+        from core.quest_board import QUEST_STATUS_RU
+        step = {"result_ready": f"квест проверить {qid}", "verified": f"квест оплатить {qid}",
+                "open": f"квест показать {qid}"}.get(q.status, "")
+        self._next_command = step
+        self.query_one("#workcard", Static).update(Text(
+            f"{qid} · «{q.title}» · {QUEST_STATUS_RU.get(q.status, q.status)}\n"
+            + (f"Следующий шаг: {step}" if step else "Квест закрыт.")))
 
     @on(DataTable.RowSelected, "#works")
     def _work_selected(self, event: DataTable.RowSelected):

@@ -420,11 +420,16 @@ def _check_network(sym, guard):
 
 def _check_economy(sym, guard):
     economy = getattr(sym, "economy", None)
+    quests = getattr(sym, "quests", None)
     problems = []
     if economy is not None and hasattr(economy, "settle_quest_reward"):
         problems.append("settle_quest_reward начисляет награду мимо эскроу")
-    problems.append("у квеста нет статуса проверенного результата")
-    return _result(DEVIATION, "; ".join(problems))
+    if quests is None or not callable(getattr(quests, "verify_result", None)):
+        problems.append("у квеста нет статуса проверенного результата")
+    if problems:
+        return _result(DEVIATION, "; ".join(problems))
+    return _result(PASS, "награда за квест — только через эскроу и только после проверки "
+                         "результата владельцем (статус «проверен»)")
 
 
 def _check_law_itself(sym, guard):

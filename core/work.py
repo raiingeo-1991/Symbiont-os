@@ -73,6 +73,8 @@ MODE_WITH_OWNER = "with_owner"
 MODE_WITHIN_RULES = "within_rules"          # этап 3, пока запрещён
 ORIGINS = {"owner"}                         # gateway / peer — следующие этапы
 DEFAULT_KINDS = ["translation"]
+# Системные виды: их создаёт сам Сим по команде владельца (квест соседу).
+SYSTEM_KINDS = ("quest_task",)
 
 MAX_DATA_BYTES = 1_000_000                  # вход или результат — до 1 МБ
 _MAX_TEXT = 200
@@ -245,7 +247,7 @@ class WorkBoard:
     # ------------------------------------------------------------ lifecycle
 
     def create(self, kind, input_data, *, price_cents=None, currency=None,
-               mode=MODE_WITH_OWNER, origin="owner", quest_id="", title=""):
+               mode=MODE_WITH_OWNER, origin="owner", quest_id="", title="", assignee="self"):
         """Новая работа. input_data — текст, bytes или Path к файлу клиента."""
         if mode != MODE_WITH_OWNER:
             raise WorkError("Пока доступен только режим with_owner (автономный — этап 3)")
@@ -255,10 +257,11 @@ class WorkBoard:
         price = _price(price_cents, currency)
         title = _text(title, "title")
         quest_id = _text(quest_id, "quest_id")
+        assignee = _text(assignee, "assignee", required=True)
         data = _read_data(input_data)
 
         with self.lock:
-            if kind not in self.kinds:
+            if kind not in self.kinds and kind not in SYSTEM_KINDS:
                 raise WorkError(f"Вид «{kind}» не утверждён. Утверди: работа виды добавить {kind}")
             work_id = self._new_id()
             folder = self._work_dir(work_id)
@@ -270,7 +273,7 @@ class WorkBoard:
                 "kind": kind, "title": title, "mode": mode,
                 "input": {"ref": f"work_private/{work_id}/input", "sha256": sha256_bytes(data),
                           "bytes": len(data)},
-                "assignee": "self", "status": CREATED,
+                "assignee": assignee, "status": CREATED,
                 "proof": {}, "verified_by": "",
                 "price": price, "reward_sym_milli": 0, "contributions": [],
                 "payment_ref": "", "reject_reasons": [],

@@ -1757,6 +1757,7 @@ class Symbiont:
             get_balance=lambda: self.economy.snapshot()["balance"],
             send_to_peer=lambda peer_id, packet: self.p2p.send_to(peer_id, packet),
             finalize_payment=lambda *args, **kwargs: self.economy.finalize_quest_payment(*args, **kwargs),
+            work_board=lambda: getattr(self, "work_board", None),
         )
         self.quests = QuestBoard(quest_context)
         # TSK is optional and non-destructive:
@@ -5078,8 +5079,20 @@ class Shell:
                   f"{p.address}:{p.tcp_port} [{human_ago(unix_time() - p.last_seen)}]")
         return True
 
+    QUEST_USAGE = """Квесты (этап 2: квест = действия-Work, награда — после проверки):
+  квест                                    — список квестов
+  квест показать <id>                      — карточка, шаги, результат
+  квест <название> | <описание> | <награда> | <пир> [| <ранг>]   — отдать соседу
+  квест <название> | <описание>            — свой квест без соседа
+  квест шаг <id> <вид> | <текст>           — добавить действие в свой квест
+  квест проверить <id>                     — прочитать результат соседа и решить
+  квест оплатить <id>                      — повторить выплату за проверенный"""
+
     def _cmd_quest(self, arg):
-        if "|" in arg:
+        from core.quest_board import QUEST_STATUS_RU
+        board = self.sym.quests
+        arg = (arg or "").strip()
+        if "|" in arg and arg.split(" ", 1)[0].lower() not in ("шаг", "step"):
             parts = [p.strip() for p in arg.split("|")]
             title = parts[0] if len(parts) > 0 else "Квест"
             desc = parts[1] if len(parts) > 1 else ""
@@ -5087,14 +5100,87 @@ class Shell:
             except Exception: reward = 5.0
             rank = parts[4] if len(parts) > 4 else ""
             if len(parts) < 4:
-                q = self.sym.quests.create(title, desc, reward, self.sym.identity.id(), rank)
-                print(f"Квест создан: {q.quest_id} (не делегирован)"); return True
+                q = board.create(title, desc, reward, self.sym.identity.id(), rank)
+                print(f"Квест создан: {q.quest_id} (свой). Шаги: квест шаг {q.quest_id} <вид> | <текст>")
+                return True
             peer_id = parts[3]
-            q, result = self.sym.quests.delegate(title, desc, reward, peer_id, rank)
-            if q: print(f"Квест {q.quest_id}: {result[:200]}")
+            q, result = board.delegate(title, desc, reward, peer_id, rank)
+            if q: print(f"Квест {q.quest_id}: {result[:300]}")
             else: print(f"Не удалось: {result}")
             return True
-        print("quest <title> | <desc> | <reward> | <peer_id> | <rank>"); return True
+        sub, _, rest = arg.partition(" ")
+        sub = sub.lower(); rest = rest.strip()
+        try:
+            if sub in ("", "список", "list"):
+                quests = board.list()
+                if not quests:
+                    print("Квестов нет."); print(self.QUEST_USAGE); return True
+                for q in quests:
+                    if q.steps and q.status == "open":
+                        board.refresh_local_status(q.quest_id)
+                    who = f" → {q.assignee[:12]}" if q.assignee else ""
+                    print(f"  {q.quest_id}  «{q.title[:40]}»  {q.reward:g} SYM{who} — "
+                          f"{QUEST_STATUS_RU.get(q.status, q.status)}")
+                return True
+            if sub in ("помощь", "help"):
+                print(self.QUEST_USAGE); return True
+            if sub in ("показать", "show"):
+                q = board.get(rest)
+                print(f"{q.quest_id} «{q.title}» — {QUEST_STATUS_RU.get(q.status, q.status)}")
+                print(f"  Награда: {q.reward:g} SYM | создан: {q.created_at[:16]}"
+                      + (f" | исполнитель: {q.assignee}" if q.assignee else ""))
+                if q.description:
+                    print(f"  Описание: {q.description[:300]}")
+                if q.work_id:
+                    print(f"  Действие: работа {q.work_id}")
+                if q.steps:
+                    steps, verified = board.step_status(q.quest_id)
+                    from core.work import STATUS_RU
+                    for wid, st in steps:
+                        print(f"  шаг {wid}: {STATUS_RU.get(st, st)}")
+                    print("  Все шаги проверены." if verified else "  Квест проверен, когда проверены все шаги.")
+                text = board.result_text(q.quest_id)
+                if text is not None and q.status == "result_ready":
+                    print("--- результат соседа ---"); print(self._preview(text.encode("utf-8"), limit=1500))
+                return True
+            if sub in ("шаг", "step"):
+                head, _, text = rest.partition("|")
+                words = head.split()
+                if len(words) != 2 or not text.strip():
+                    print("Usage: квест шаг <id> <вид> | <текст>"); return True
+                w = board.add_step(words[0], words[1], text.strip())
+                print(f"Шаг добавлен: работа {w['work_id']} ({w['kind']}). Дальше — как с любой работой:")
+                print(f"  работа начать {w['work_id']} → результат → проверить")
+                return True
+            if sub in ("проверить", "verify"):
+                q = board.get(rest)
+                if q.status != "result_ready":
+                    print(f"[квест] Проверять нечего: {QUEST_STATUS_RU.get(q.status, q.status)}"); return True
+                seen = q.result_sha256
+                text = board.result_text(q.quest_id) or ""
+                print(f"Квест «{q.title}» — результат от {q.assignee}:")
+                print("--- результат ---"); print(self._preview(text.encode("utf-8"), limit=3000))
+                answer = self._ask_owner(
+                    f"Результат верный и стоит {q.reward:g} SYM? (да / отклонить / позже)")
+                answer = str(answer).strip().lower()
+                if answer in ("да", "д", "yes"):
+                    q, message = board.verify_result(q.quest_id, confirmed_by_owner=True, seen_sha256=seen)
+                    print(f"[квест] {message} — {QUEST_STATUS_RU.get(q.status, q.status)}")
+                elif answer in ("отклонить", "нет", "reject"):
+                    reason = self._ask_owner("Почему? (коротко)")
+                    q = board.reject_result(q.quest_id, "" if str(reason).strip().lower() == "стоп" else reason)
+                    print(f"[квест] {QUEST_STATUS_RU.get(q.status, q.status)}")
+                else:
+                    print("Оставил как есть — награда ждёт в эскроу.")
+                return True
+            if sub in ("оплатить", "pay"):
+                q, message = board.pay(rest)
+                print(f"[квест] {message}")
+                return True
+        except (KeyError, ValueError, PermissionError, RuntimeError, WorkError) as exc:
+            print(f"[квест] {exc.args[0] if exc.args else exc}")
+            return True
+        print(self.QUEST_USAGE); return True
 
     def _cmd_tools(self, arg):
         print("Инструменты:", ", ".join(self.sym.tools.list_tools())); return True
