@@ -325,17 +325,24 @@ class WorkBoard:
             self._commit("work.status", payload)
             return copy.deepcopy(work)
 
-    def submit_result(self, work_id, result_data):
-        """Положить результат. Можно заменить, пока владелец не проверил."""
+    def submit_result(self, work_id, result_data, produced_by="owner"):
+        """Положить результат. Можно заменить, пока владелец не проверил.
+
+        produced_by — кто сделал: "owner" или "llm:<модель>" для черновика.
+        Кто бы ни сделал, клиенту результат уходит только после verify().
+        """
+        produced_by = _text(produced_by, "produced_by", required=True)
         data = _read_data(result_data)
         digest = sha256_bytes(data)
         with self._tx():
             work = self._get(work_id)
-            payload = self._move(work, RESULT_READY, {"result_sha256": digest})
+            payload = self._move(work, RESULT_READY, {"result_sha256": digest,
+                                                      "produced_by": produced_by})
             atomic_write_bytes(self._work_dir(work["work_id"]) / "result", data)
             # Если сохранение состояния упадёт, файл результата останется, но
             # статус откатится — повторная сдача просто перезапишет файл.
-            work["proof"] = {"result_sha256": digest, "result_bytes": len(data), "checks": []}
+            work["proof"] = {"result_sha256": digest, "result_bytes": len(data), "checks": [],
+                             "produced_by": produced_by}
             work["verified_by"] = ""
             self._commit("work.status", payload)
             return copy.deepcopy(work)

@@ -1185,6 +1185,7 @@ from core.income_ledger import (  # noqa: E402,F401
     IncomeLedger, IncomeLedgerError, IncomeLedgerStateError, format_amount, parse_amount,
 )
 from core.work import WorkBoard, WorkError, WorkStateError, STATUS_RU as WORK_STATUS_RU  # noqa: E402,F401
+from core.draft_tool import DraftError, translate_draft  # noqa: E402,F401
 
 
 # ============================================================
@@ -4856,6 +4857,8 @@ class Shell:
   работа показать <id>                     — карточка и начало текста
   работа начать <id>
   работа результат <id> <файл>             — положить готовый перевод
+  работа черновик <id> <из> <на>           — черновик перевода от LLM (ka pl, ru en…)
+  работа правка <id>                       — ты поправил файл результата руками
   работа проверить <id>                    — ты читаешь результат и одобряешь
   работа сдать <id>                        — отдал клиенту
   работа оплачено <id> <платёж> [<сумма> <валюта>] — записать доход и закрыть
@@ -4928,6 +4931,16 @@ class Shell:
                 w = board.submit_result(work_id, path)
                 print(self._work_line(w))
                 print("Теперь прочитай и одобри: работа проверить " + w["work_id"]); return True
+            if sub in ("черновик", "draft"):
+                return self._work_draft(work_id, tail)
+            if sub in ("правка", "edited"):
+                w = board.get(work_id)
+                if w["status"] != "result_ready":
+                    print(f"[работа] Править нечего: {WORK_STATUS_RU[w['status']]}"); return True
+                w = board.submit_result(work_id, board.private_path(work_id, "result"),
+                                        produced_by="owner")
+                print(self._work_line(w))
+                print("Правка учтена. Теперь: работа проверить " + w["work_id"]); return True
             if sub in ("проверить", "verify"):
                 return self._work_verify(work_id)
             if sub in ("сдать", "deliver"):
@@ -4982,12 +4995,43 @@ class Shell:
         print(f"Дальше: работа начать {w['work_id']}")
         return True
 
+    def _work_draft(self, work_id, tail):
+        board = self.sym.work_board
+        langs = tail.split()
+        if len(langs) != 2:
+            print("Usage: работа черновик <id> <из> <на>   (пример: работа черновик w1a2b3c ka pl)")
+            return True
+        w = board.get(work_id)
+        if w["status"] != "in_progress":
+            print(f"[работа] Черновик делается для работы «в работе», сейчас: "
+                  f"{WORK_STATUS_RU[w['status']]}. Сначала: работа начать {w['work_id']}")
+            return True
+        provider = getattr(self.sym, "llm_provider", None)
+        text = board.read_input(work_id).decode("utf-8", errors="replace")
+
+        def progress(n, total):
+            print(f"  перевожу кусок {n} из {total}…", flush=True)
+
+        try:
+            draft = translate_draft(provider, text, langs[0], langs[1], progress=progress)
+        except DraftError as exc:
+            print(f"[черновик] {exc}"); return True
+        model = getattr(provider, "model", "?")
+        w = board.submit_result(work_id, draft, produced_by=f"llm:{model}")
+        print(self._work_line(w))
+        print(f"Черновик от {model} лежит в: {board.private_path(work_id, 'result')}")
+        print("Прочитай его. Если поправишь файл руками — работа правка " + w["work_id"])
+        print("Потом: работа проверить " + w["work_id"])
+        return True
+
     def _work_verify(self, work_id):
         board = self.sym.work_board
         w = board.get(work_id)
         seen = w.get("proof", {}).get("result_sha256", "")
         if w["status"] != "result_ready" or not seen:
             print(f"[работа] Проверять нечего: {WORK_STATUS_RU[w['status']]}"); return True
+        if str(w.get("proof", {}).get("produced_by", "")).startswith("llm:"):
+            print("ВНИМАНИЕ: это черновик модели — прочитай целиком, а не только начало.")
         print("--- результат ---")
         print(self._preview(board.read_result(work_id), limit=2000))
         print(f"(полностью: {board.private_path(work_id, 'result')})")
