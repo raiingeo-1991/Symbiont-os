@@ -385,10 +385,6 @@ class Economy:
 
             return True
 
-    def settle_quest_reward(self, quest_id, reward, from_node="network"):
-        self.credit(reward, f"Quest reward #{quest_id}")
-        return self.wallet.balance
-
     def finalize_quest_payment(self, quest_id, worker_node=""):
         """Finalize an already-paid quest without refunding the creator."""
         quest_id = str(quest_id)
