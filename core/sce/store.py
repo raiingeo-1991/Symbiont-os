@@ -25,6 +25,7 @@ import json
 import os
 import threading
 import time
+import hashlib
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -72,6 +73,14 @@ def link_title(store: "KnowledgeStore", link: Dict[str, Any]) -> str:
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+def _stable_id(prefix: str, content: str, taken) -> str:
+    """Id из содержимого: одинаковые данные дают одинаковые id, а значит и
+    одинаковый порядок обдумывания (раньше он зависел от случайного uuid).
+    При совпадении с уже занятым id — случайный, как раньше."""
+    candidate = f"{prefix}-{hashlib.sha256(content.encode('utf-8')).hexdigest()[:12]}"
+    return _new_id(prefix) if candidate in taken else candidate
 
 
 class KnowledgeStore:
@@ -524,7 +533,7 @@ class KnowledgeStore:
                 existing = self.concept_by_key.get(key)
             if existing is not None:
                 return self.concepts[existing]
-            concept_id = _new_id("concept")
+            concept_id = _stable_id("concept", "concept|" + key, self.concepts)
             self._emit("concept.created", {"concept": {
                 "concept_id": concept_id, "key": key, "name": name, "created_at": now_iso(),
                 "origin": origin, "members": sorted(members),
@@ -604,7 +613,7 @@ class KnowledgeStore:
                 falsifiers=falsifiers,
                 context={"condition": condition, "origin": origin} if condition else {"origin": origin},
             )
-            link_id = _new_id("link")
+            link_id = _stable_id("link", f"link|{a['key']}|{key}|{b['key']}", self.links)
             self._emit("link.created", {"link": {
                 "link_id": link_id, "a": a_id, "b": b_id, "relation": relation,
                 "causal": causal, "record_id": record.record_id, "created_at": now_iso(),

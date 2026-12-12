@@ -139,20 +139,32 @@ class SCEngine:
     # ------------------------------------------------------------ think
 
     def _pick_focus(self, view: GraphView) -> (Optional[str], str):
+        # Сколько раз каждое понятие уже обдумывали. При равной важности берётся
+        # обдуманное реже всего — иначе мысль застревала на одном понятии
+        # (раньше выбор зависел от случайного id и всегда падал на один конец связи).
+        tries: Dict[str, int] = {}
+        for ev in self.store.events("thought"):
+            focus = ev["data"].get("focus")
+            if focus:
+                tries[focus] = tries.get(focus, 0) + 1
+
+        def least_tried(candidates):
+            return min(candidates, key=lambda c: (tries.get(c, 0), view.name(c), c))
+
         # 1. Очередь исследований (Закон и безопасность — первыми).
         item = self.cycle.queue.next()
         if item is not None and item.subject.startswith("link:"):
             link = next((l for l in self.store.links.values() if l["record_id"] == item.record_id), None)
             if link:
-                return link["a"], f"вопрос из очереди: {item.statement}"
+                return least_tried([link["a"], link["b"]]), f"вопрос из очереди: {item.statement}"
         # 2. Оспоренное важнее повторяющегося, повторяющееся — важнее одиночного.
-        conflicts = sorted({lv.a for lv in view.links.values() if lv.status == CONFLICT})
+        conflicts = {c for lv in view.links.values() if lv.status == CONFLICT for c in (lv.a, lv.b)
+                     if c in view.concepts}
         if conflicts:
-            return conflicts[0], "есть противоречие"
-        tried = {ev["data"].get("focus") for ev in self.store.events("thought")}
-        ranked = sorted(view.concepts, key=lambda c: (c in tried, -len(view.links_of(c)), c))
+            return least_tried(conflicts), "есть противоречие"
+        ranked = sorted(view.concepts, key=lambda c: (c in tries, -len(view.links_of(c)), c))
         if ranked:
-            return ranked[0], "ещё не обдумано" if ranked[0] not in tried else "больше всего связей"
+            return ranked[0], "ещё не обдумано" if ranked[0] not in tries else "больше всего связей"
         return None, "нечего обдумывать"
 
     def think(self, steps: int = 1, *, background: bool = False, focus: Optional[str] = None,

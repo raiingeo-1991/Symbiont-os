@@ -244,7 +244,7 @@ import core.body_registry as _body_registry  # noqa: E402
 _body_registry.set_hardware_body_getter(lambda: BODY)  # late-bound: reads this module's BODY
 from core.agent_profile import AgentProfile  # noqa: E402,F401
 from core.owner_profile import OwnerProfile  # noqa: E402,F401
-from core.onboarding import Onboarding, style_for  # noqa: E402,F401
+from core.onboarding import Onboarding, extract_name, style_for  # noqa: E402,F401
 from core import law as law_module  # noqa: E402
 from core.device_registry import DeviceRegistry  # noqa: E402,F401
 from core.symbiont_identity import Identity, IdentityError  # noqa: E402,F401
@@ -3598,6 +3598,7 @@ class Shell:
             for fault in self.sym.startup_faults():
                 print(f"[сбой] {fault}")
             self._offer_onboarding()
+            self._offer_name_fix()
             if not self.sym.p2p.start():
                 print(
                     "[security] P2P не запущен: обязательная проверка безопасности "
@@ -3664,6 +3665,32 @@ class Shell:
             self._cmd_onboarding("")
         else:
             self._say_as_sim("Хорошо. Когда захочешь — напиши «знакомство».")
+
+    def _offer_name_fix(self, interactive=None):
+        """Имя, сохранённое целой фразой («меня зовут Мамед») до появления
+        extract_name, предлагается исправить. Без «да» владельца ничего не меняется."""
+        owner = getattr(self.sym, "owner", None)
+        name = owner.name() if owner is not None else None
+        if not name:
+            return False
+        cleaned = extract_name(name)
+        if not cleaned or cleaned == name or len(cleaned.split()) >= len(str(name).split()):
+            return False
+        if interactive is None:
+            try:
+                interactive = sys.stdin.isatty()
+            except Exception:
+                interactive = False
+        if not interactive:
+            return False
+        answer = self._ask_owner(f"Твоё имя у меня записано как «{name}». "
+                                 f"Исправить на «{cleaned}»? (да / нет)")
+        if str(answer).strip().lower() in ("да", "д", "yes", "ок", "ok"):
+            owner.update({"name": cleaned}, source="owner_name_fix")
+            self._say_as_sim(f"Исправил. Приятно познакомиться, {cleaned}!")
+            return True
+        self._say_as_sim("Хорошо, оставляю как есть.")
+        return False
 
     def _cmd_onboarding(self, arg):
         def apply_style(length, tone):
