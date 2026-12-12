@@ -1,0 +1,117 @@
+[
+  {
+    "archive": "PGI_Integration_Kit_v0.1.zip",
+    "sha256": "950f31e0b367acffeb1344b071f648d0ab49b5e9eb520fa1e71f4c48bbb2cf21",
+    "bytes": 15358
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.2.zip",
+    "sha256": "021e5bdd1c1f658b8441e8c654fb5987f1cc7ab58e5b3ddcfe4695e2849e7cf0",
+    "bytes": 49081
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.3.zip",
+    "sha256": "030fd3a7d4cb30b2e529e2c6e326189e0cdf93ec8503203a0ca77f4906c99c01",
+    "bytes": 13601
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.4.zip",
+    "sha256": "fb5489d57dba4c83e08961cdd89dd41792cb8c353025953499cdd73125484f36",
+    "bytes": 51382
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.5.zip",
+    "sha256": "1717fc6e31e2cb98eeb8eb147e7bce966cbcb86a44242b1e0ba879327b0d80e0",
+    "bytes": 20331
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.6.zip",
+    "sha256": "74e6adf63b9f571a673b52a041d830a72525edfb649a5cc50e0466098db729ba",
+    "bytes": 68600
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.7.zip",
+    "sha256": "c584e7974c04bcbd0a51fc596a5da2f70d16e3d64dffe2420e56d8270d60fc46",
+    "bytes": 23418
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.8.zip",
+    "sha256": "038f5db26234a86cb73207ce9c6bb834ecc264ac455e21e8fd718eb5bd454b85",
+    "bytes": 104550
+  },
+  {
+    "archive": "PGI_Integration_Kit_v0.9.zip",
+    "sha256": "f6f8883327e669a2790e434b60e9230854f31eb238bf1250e60803c34d03017e",
+    "bytes": 32524
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.0.zip",
+    "sha256": "2dc93d57a0e748f7ca3f79703de90e0fd527304421498cac512bc8bd623fe5d1",
+    "bytes": 84544
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.1.zip",
+    "sha256": "69d3f851de92eb6962d72b6f1e785f78f575d85f73f12ee9b4b136d18f863956",
+    "bytes": 42793
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.2.zip",
+    "sha256": "90b3894b1fff2171182ba73912cbe17d01b3766f4e8cf68031583703b736f6d3",
+    "bytes": 42726
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.3.zip",
+    "sha256": "7ef694dfb978f5ba287a62f1a2aebfd151d60b0f0b6e4be8eab22e1420e36daa",
+    "bytes": 178694
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.4.zip",
+    "sha256": "83717881bfb178bbeda89d9672075a7aae08ba2b06aa18c067721061124522a5",
+    "bytes": 58429
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.5.zip",
+    "sha256": "4b298e1387b2d2e166ceb849380e9bd50c13a1294356b09d36bc393d829ea81b",
+    "bytes": 18279
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.6.zip",
+    "sha256": "91d10b4d0be8fd603fb8ab94db64da8d0ad47cdf983fccee7f6d5b7c0656802b",
+    "bytes": 32856
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.7.zip",
+    "sha256": "463240c9cbe17f26ec11c30ba681371178014c185bd02f5f886736c29bdd33d8",
+    "bytes": 13469
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.8.zip",
+    "sha256": "923f724e7ed0ad3d4b595febd2dd1f22e414fa00c46b50af389d33539bf92b99",
+    "bytes": 13423
+  },
+  {
+    "archive": "PGI_Integration_Kit_v1.9.zip",
+    "sha256": "e10b9d8294bca7d0da110686b1df3db7c2e0ad0873c18223f5216091f66315ea",
+    "bytes": 15477
+  },
+  {
+    "archive": "PGI_Integration_Kit_v2.0.zip",
+    "sha256": "76fe8cbb481fc3b77b3056428caadc37720e0c1d7befc57b545a20d6ef10cc4f",
+    "bytes": 14415
+  },
+  {
+    "archive": "PGI_Integration_Kit_v2.1.zip",
+    "sha256": "ab260d4234f6d4d34ac2d801ef28649ac76967f4a4001529b9eee79092eabdd8",
+    "bytes": 4874
+  },
+  {
+    "archive": "PGI_Integration_Kit_v2.2.zip",
+    "sha256": "4a23817dce23d29acd92764568804607b9b155a71c6be7edf474d7c47cec8a87",
+    "bytes": 14513
+  },
+  {
+    "archive": "PGI_Integration_Kit_v2.3.zip",
+    "sha256": "44bfc32c367bcc53334ffc0a8ac9f2f616c0cf2bae1f9d0d58aae2d371ba7f0b",
+    "bytes": 6121
+  }
+]
