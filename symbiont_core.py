@@ -2890,6 +2890,32 @@ class Symbiont:
             report["evidence"] = FaultDrill.record(report, self.immune_memory, self.sis_integrity)
         return report
 
+    def run_mutation_drill(self, *, modules=None, count=20, rerun=False, record=True, log=None,
+                           seed=None):
+        """Owner-started drill: mutate a COPY of the code, check that tests notice.
+        The live project is never modified; findings are suspicions only."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "experiments" / "active_immunity"))
+        from mutation_drill import MutationDrill
+        reports = self.root / "immune_reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        drill = MutationDrill(Path(__file__).resolve().parent, reports, log=log)
+        previous_score = drill.last_score()
+        only = None
+        if rerun:
+            only = drill.last_survivors()
+            if not only:
+                return {"status": "NOTHING_TO_RERUN", "findings": [], "results": []}
+        report = drill.run(modules=modules, count=count, only=only, seed=seed)
+        report["rerun"] = bool(rerun)
+        report["previous_score"] = previous_score
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        path = reports / f"mutation-drill-{stamp}.json"
+        atomic_write(path, json.dumps(report, ensure_ascii=False, indent=2))
+        report["report_path"] = str(path)
+        if record and self.immune_memory is not None and self.sis_integrity is not None:
+            report["evidence"] = MutationDrill.record(report, self.immune_memory, self.sis_integrity)
+        return report
+
     def start_autonomous_immunity(self):
         """Start the autonomous immunity loop unless the owner turned it off."""
         flag = os.getenv("SYMBIONT_IMMUNITY_AUTONOMOUS", "1").strip().lower()
@@ -4528,14 +4554,78 @@ class Shell:
             return self._cmd_immunity_drill()
         if action == "p2p":
             return self._cmd_immunity_p2p()
+        if action.split(" ", 1)[0] in ("mutate", "мутации"):
+            return self._cmd_immunity_mutate(arg.strip().split()[1:])
         if action != "scan":
-            print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | immunity p2p")
+            print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | "
+                  "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор")
             return True
         print(json.dumps(
             self.sym.run_immunity_scan(),
             ensure_ascii=False,
             indent=2,
         ))
+        return True
+
+    def _cmd_immunity_mutate(self, words):
+        rerun = bool(words) and words[0].lower() in ("повтор", "rerun")
+        count, modules = 20, []
+        for w in ([] if rerun else words):
+            if w.isdigit():
+                count = max(1, min(int(w), 500))
+            else:
+                modules.append(w)
+        project = Path(__file__).resolve().parent
+        missing = [m for m in modules if not (project / m).is_file()]
+        if missing:
+            print(f"[иммунитет] Нет таких файлов: {', '.join(missing)} (пример: core/economy.py)")
+            return True
+        print("[иммунитет] Мутационные учения: Сим портит КОПИЮ своего кода и смотрит,")
+        print("  заметят ли тесты. Живой код не трогается, ничего не чинится.")
+        if rerun:
+            print("  Режим «повтор»: только поломки, которые тесты пропустили в прошлый раз.")
+        else:
+            where = ", ".join(modules) if modules else "защитные модули"
+            print(f"  Мутаций: {count}, где: {where}. Первый запуск дольше — Сим учится,")
+            print("  какой тест какую строку проверяет (на телефоне это может занять 15–30 минут).")
+        answer = self._ask_owner("Запустить? (да / нет)")
+        if str(answer).strip().lower() not in ("да", "д", "yes"):
+            print("  Отменено."); return True
+        try:
+            report = self.sym.run_mutation_drill(modules=modules or None, count=count, rerun=rerun,
+                                                 log=lambda m: print("  " + m, flush=True))
+        except Exception as exc:
+            print(f"[иммунитет] Учения не выполнены: {type(exc).__name__}: {exc}")
+            return True
+        if report.get("status") == "NOTHING_TO_RERUN":
+            print("  Повторять нечего: в прошлых учениях тесты заметили всё (или учений ещё не было).")
+            return True
+        if report.get("test_map_mode") == "imports":
+            print("  Грубый режим (нет coverage). Точнее: pip install coverage")
+        score, prev = report.get("score"), report.get("previous_score")
+        trend = ""
+        if score is not None and prev is not None and not report.get("rerun"):
+            trend = f" (в прошлый раз {prev}%)"
+        print(f"  Тесты заметили {report.get('killed', 0)} из "
+              f"{report.get('killed', 0) + report.get('survived', 0)} поломок: "
+              f"{score if score is not None else '—'}%{trend}")
+        if report.get("points_uncovered"):
+            total = report["points_uncovered"] + report.get("points_covered", 0)
+            print(f"  Строк без единого теста среди мест для поломки: "
+                  f"{report['points_uncovered']} из {total}")
+        skipped = sum(r["status"] == "skip" for r in report.get("results", []))
+        if skipped:
+            print(f"  Пропущено {skipped}: код в этом месте изменился с прошлых учений")
+        missed = [f for f in report.get("findings", []) if f["rule_id"] == "RULE-TESTS-MISS-MUTATION"]
+        if missed:
+            print("  Тесты НЕ заметили (подозрения; часть может быть безвредна):")
+            for f in missed[:12]:
+                print(f"    - {f['module']}:{f['line']}  {f['change']}   | {f['source_line'][:70]}")
+            if len(missed) > 12:
+                print(f"    ... и ещё {len(missed) - 12}")
+        if report.get("evidence"):
+            print(f"  Записано в иммунную память и SIS: {report['evidence']['findings_recorded']}")
+        print(f"  Отчёт: {report.get('report_path')}")
         return True
 
     def _cmd_immunity_p2p(self):
