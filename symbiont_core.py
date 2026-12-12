@@ -1970,10 +1970,35 @@ class Symbiont:
             self._sync_permission_to_smsa(core_cap, value)
 
 
-    def _save_llm_config(self, provider, url="", model=""):
-        atomic_write(self.root / "llm.json",
-                     json.dumps({"provider": provider, "url": url, "model": model},
-                                ensure_ascii=False, indent=2))
+    LLM_KEY_ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+    LLM_MAX_TOKENS_RANGE = (16, 32768)
+    LLM_TEMPERATURE_RANGE = (0.0, 2.0)
+
+    def _save_llm_config(self, provider, url="", model="", settings=None):
+        # В файл попадает только ИМЯ переменной с ключом, никогда сам ключ.
+        data = {"provider": provider, "url": url, "model": model}
+        data.update(settings or {})
+        atomic_write(self.root / "llm.json", json.dumps(data, ensure_ascii=False, indent=2))
+
+    def _llm_settings(self):
+        p = self.llm_provider
+        return {
+            "max_tokens": getattr(p, "max_tokens", None),
+            "temperature": getattr(p, "temperature", None),
+            "api_key_env": getattr(self, "_llm_key_env", ""),
+        }
+
+    @classmethod
+    def _check_llm_settings(cls, max_tokens=None, temperature=None):
+        if max_tokens is not None:
+            lo, hi = cls.LLM_MAX_TOKENS_RANGE
+            if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not lo <= max_tokens <= hi:
+                raise ValueError(f"max_tokens — целое от {lo} до {hi}")
+        if temperature is not None:
+            lo, hi = cls.LLM_TEMPERATURE_RANGE
+            if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) \
+                    or not lo <= float(temperature) <= hi:
+                raise ValueError(f"temperature — число от {lo:g} до {hi:g}")
 
     def _load_llm_config(self):
         cfg = self.root / "llm.json"
@@ -1986,12 +2011,29 @@ class Symbiont:
             model = d.get("model", DEFAULT_LLM_MODEL)
             if provider and self.llm_url_problem(url):
                 return
+            max_tokens, temperature = d.get("max_tokens"), d.get("temperature")
+            try:
+                self._check_llm_settings(max_tokens, temperature)
+            except ValueError:
+                max_tokens = temperature = None
+            key_env = d.get("api_key_env") or ""
+            if key_env and not self.LLM_KEY_ENV_RE.match(key_env):
+                return
+            api_key = os.environ.get(key_env) if key_env else None
+            if key_env and not api_key:
+                self._llm_error = f"нет ключа в переменной {key_env} — LLM не подключён"
+                return
+            self._llm_key_env = key_env
             if provider == "openai":
-                self.llm_provider = OpenAIProvider(url=url, model=model)
+                kwargs = {"api_key": api_key}
+                if max_tokens is not None: kwargs["max_tokens"] = max_tokens
+                if temperature is not None: kwargs["temperature"] = temperature
+                self.llm_provider = OpenAIProvider(url=url, model=model, **kwargs)
                 self._tool_llm_adapter.set_provider(self.llm_provider)
                 self.mind.connect_llm(self.llm_provider)
             elif provider == "ollama":
-                self.llm_provider = OllamaProvider(url=url, model=model)
+                self.llm_provider = OllamaProvider(url=url, model=model,
+                                                   max_tokens=max_tokens, temperature=temperature)
                 self._tool_llm_adapter.set_provider(self.llm_provider)
                 self.mind.connect_llm(self.llm_provider)
         except Exception:
@@ -2018,29 +2060,57 @@ class Symbiont:
             return "незашифрованный http разрешён только для localhost — используй https"
         return f"схема «{parsed.scheme or 'нет'}» не поддерживается — нужен https"
 
-    def llm_enable(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL):
+    def llm_enable(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL, api_key_env=""):
         problem = self.llm_url_problem(url)
         if problem:
             return False, f"LLM не подключён: {problem}"
+        api_key = None
+        if api_key_env:
+            if not self.LLM_KEY_ENV_RE.match(api_key_env):
+                return False, "Имя переменной для ключа — латиница, цифры и _, например SYMBIONT_LLM_KEY"
+            api_key = os.environ.get(api_key_env)
+            if not api_key:
+                return False, (f"Переменная {api_key_env} пуста. Задай её в Termux сам "
+                               f"(не в чате) и перезапусти симбионта.")
         if OpenAIProvider is not None:
-            p = OpenAIProvider(url=url, model=model)
+            p = OpenAIProvider(url=url, model=model, api_key=api_key)
             if p.is_available():
                 self.llm_provider = p
+                self._llm_key_env = api_key_env
                 self._tool_llm_adapter.set_provider(p)
                 self.mind.connect_llm(p)
-                self._save_llm_config("openai", url, model)
-                return True, f"LLM: {url} / {model}"
+                self._save_llm_config("openai", url, model, self._llm_settings())
+                key_note = f" (ключ из {api_key_env})" if api_key_env else ""
+                return True, f"LLM: {url} / {model}{key_note}"
+        if api_key_env:
+            return False, f"LLM недоступен по {url} с ключом из {api_key_env}"
         p = OllamaProvider(url=url, model=model)
         if not p.is_available():
             return False, f"LLM недоступен по {url}"
         self.llm_provider = p
         self._tool_llm_adapter.set_provider(p)
         self.mind.connect_llm(p)
-        self._save_llm_config("ollama", url, model)
+        self._llm_key_env = ""
+        self._save_llm_config("ollama", url, model, self._llm_settings())
         return True, f"Ollama: {url} / {model}"
+
+    def llm_configure(self, max_tokens=None, temperature=None):
+        """Изменить длину ответа и температуру подключённого LLM."""
+        if self.llm_provider is None:
+            raise ValueError("LLM не подключён: сначала llm on <url> <model>")
+        self._check_llm_settings(max_tokens, temperature)
+        p = self.llm_provider
+        if max_tokens is not None:
+            p.max_tokens = max_tokens
+        if temperature is not None:
+            p.temperature = float(temperature)
+        self._save_llm_config(p.name, getattr(p, "url", ""), getattr(p, "model", ""),
+                              self._llm_settings())
+        return self._llm_settings()
 
 
     def llm_disable(self):
+        self._llm_key_env = ""
         self.llm_provider = None
         self._tool_llm_adapter.set_provider(None)
         self.mind.connect_llm(None)
@@ -2048,13 +2118,21 @@ class Symbiont:
 
     def llm_status(self):
         if self.llm_provider is None:
-            return {"enabled": False}
+            status = {"enabled": False}
+            if getattr(self, "_llm_error", None):
+                status["error"] = self._llm_error
+            return status
+        settings = self._llm_settings()
         return {
             "enabled": True,
             "name": self.llm_provider.name,
             "available": self.llm_provider.is_available(),
             "url": getattr(self.llm_provider, "url", "?"),
             "model": getattr(self.llm_provider, "model", "?"),
+            "max_tokens": settings["max_tokens"],
+            "temperature": settings["temperature"],
+            "api_key_env": settings["api_key_env"] or None,
+            "api_key_loaded": bool(getattr(self.llm_provider, "has_api_key", False)),
         }
 
     def speak(self, text): return self.mind.think(text)
@@ -4493,14 +4571,37 @@ class Shell:
             print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2)); return True
         if a.startswith("on"):
             parts = arg.split()
+            key_env = ""
+            for part in parts[1:]:
+                if part.lower().startswith(("ключ=", "key=")):
+                    key_env = part.split("=", 1)[1].strip()
+            parts = [x for x in parts if not x.lower().startswith(("ключ=", "key="))]
             url = parts[1] if len(parts) > 1 else DEFAULT_LLM_URL
             model = parts[2] if len(parts) > 2 else DEFAULT_LLM_MODEL
-            ok, msg = self.sym.llm_enable(url=url, model=model); print(msg); return True
+            ok, msg = self.sym.llm_enable(url=url, model=model, api_key_env=key_env)
+            print(msg); return True
+        if a.split(" ", 1)[0] in ("настройка", "config"):
+            parts = arg.split()
+            if len(parts) == 1:
+                if self.sym.llm_provider is None:
+                    print("LLM не подключён."); return True
+                print(json.dumps(self.sym._llm_settings(), ensure_ascii=False, indent=2)); return True
+            if len(parts) != 3 or parts[1].lower() not in ("max_tokens", "temperature"):
+                print("llm настройка [max_tokens <число> | temperature <число>]"); return True
+            try:
+                if parts[1].lower() == "max_tokens":
+                    settings = self.sym.llm_configure(max_tokens=int(parts[2]))
+                else:
+                    settings = self.sym.llm_configure(temperature=float(parts[2].replace(",", ".")))
+            except ValueError as exc:
+                print(f"[llm] {exc}"); return True
+            print(json.dumps(settings, ensure_ascii=False, indent=2)); return True
         if a == "off": self.sym.llm_disable(); print("LLM отключён."); return True
         if a == "models":
             if self.sym.llm_provider is None: print("LLM не подключён."); return True
             m = self.sym.llm_provider.list_models(); print("Модели:", m if m else "(нет)"); return True
-        print("llm [status|on <url> <model>|off|models]"); return True
+        print("llm [status | on <url> <model> [ключ=ПЕРЕМЕННАЯ] | off | models | "
+              "настройка [max_tokens N | temperature T]]"); return True
 
     def _cmd_name(self, arg):
         if not arg: print(f"Имя: {self.sym.profile.name()}"); return True

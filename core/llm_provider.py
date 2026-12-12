@@ -11,14 +11,16 @@ from core.constants import DEFAULT_LLM_MODEL, DEFAULT_LLM_URL
 class LLMProvider:
     name = "base"
     def is_available(self): return False
-    def chat(self, messages, timeout=60.0): return None
+    def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None): return None
     def list_models(self): return []
 
 
 class OllamaProvider(LLMProvider):
     name = "ollama"
-    def __init__(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL):
+    def __init__(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL, max_tokens=None, temperature=None):
         self.url = url.rstrip("/"); self.model = model
+        # None = настройки самой Ollama (как было раньше).
+        self.max_tokens = max_tokens; self.temperature = temperature
 
     def _post(self, path, payload, timeout):
         try:
@@ -43,8 +45,14 @@ class OllamaProvider(LLMProvider):
         if not d: return []
         return [m.get("name", "?") for m in d.get("models", [])]
 
-    def chat(self, messages, timeout=60.0):
+    def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None):
         payload = {"model": self.model, "messages": messages, "stream": False}
+        options = {}
+        n = self.max_tokens if max_tokens is None else max_tokens
+        t = self.temperature if temperature is None else temperature
+        if n is not None: options["num_predict"] = n
+        if t is not None: options["temperature"] = t
+        if options: payload["options"] = options
         d = self._post("/api/chat", payload, timeout)
         if not d: return None
         return d.get("message", {}).get("content", "")
