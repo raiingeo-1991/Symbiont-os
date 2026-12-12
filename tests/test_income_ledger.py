@@ -215,3 +215,43 @@ def test_threshold_empty_ledger(tmp_path):
     status = make(tmp_path).threshold_status(400, "USD", today="2026-12-14")
     assert status["window_total_cents"] == 0
     assert not status["passed"]
+
+
+# ------------------------------------------------------------ saved threshold
+
+def test_default_threshold_is_stage1_goal(tmp_path):
+    ledger = make(tmp_path)
+    assert ledger.threshold == {"cents": 400, "currency": "USD", "days": 14}
+    assert ledger.threshold_status(today="2026-12-14")["threshold_cents"] == 400
+
+
+def test_set_threshold_persists_and_is_used_by_default(tmp_path):
+    ledger = make(tmp_path)
+    ledger.set_threshold(1600, "pln", 7)
+    reopened = make(tmp_path)
+    assert reopened.threshold == {"cents": 1600, "currency": "PLN", "days": 7}
+    status = reopened.threshold_status(today="2026-12-14")
+    assert (status["currency"], status["days"], status["threshold_cents"]) == ("PLN", 7, 1600)
+
+
+@pytest.mark.parametrize("cents,currency,days", [(0, "USD", 14), (400, "XX", 14), (400, "USD", 0), (400, "USD", True)])
+def test_bad_threshold_is_rejected(tmp_path, cents, currency, days):
+    ledger = make(tmp_path)
+    with pytest.raises(IncomeLedgerError):
+        ledger.set_threshold(cents, currency, days)
+    assert ledger.threshold["cents"] == 400
+
+
+def test_corrupt_threshold_in_file_is_detected(tmp_path):
+    make(tmp_path).set_threshold(500, "USD")
+    path = tmp_path / "income.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["threshold"]["cents"] = 4.5
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(IncomeLedgerStateError):
+        make(tmp_path)
+
+
+def test_old_file_without_threshold_loads_with_default(tmp_path):
+    (tmp_path / "income.json").write_text('{"schema": 1, "entries": []}', encoding="utf-8")
+    assert make(tmp_path).threshold["cents"] == 400

@@ -16,6 +16,7 @@ EXPECTED_COMMANDS = {
     "body_info", "pgi", "tsk",
     "знакомство", "onboarding", "обо", "owner", "закон", "law",
     "мышление", "sce",
+    "доход", "income", "порог", "threshold",
 }
 
 

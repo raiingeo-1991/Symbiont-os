@@ -38,6 +38,7 @@ CONFIRMED_BY_OWNER = "owner"
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _MAX_AMOUNT_CENTS = 10_000_000_00  # 10 млн в одной записи — явно ошибка ввода
 _MAX_TEXT = 200
+DEFAULT_THRESHOLD = {"cents": 400, "currency": "USD", "days": 14}  # цель этапа 1
 
 
 class IncomeLedgerError(ValueError):
@@ -132,6 +133,7 @@ class IncomeLedger:
         self.lock = threading.RLock()
         self.entries = []          # список словарей, в порядке записи
         self._by_ref = {}          # payment_ref -> запись
+        self.threshold = dict(DEFAULT_THRESHOLD)
         self.last_journal_error = None
         self._load()
 
@@ -163,7 +165,25 @@ class IncomeLedger:
             by_ref[entry["payment_ref"]] = entry
             ids.add(entry["entry_id"])
             loaded.append(entry)
-        self.entries, self._by_ref = loaded, by_ref
+        threshold = data.get("threshold", DEFAULT_THRESHOLD)
+        try:
+            threshold = self._validate_threshold(threshold)
+        except IncomeLedgerError as exc:
+            raise IncomeLedgerStateError(f"Повреждён порог дохода: {exc}") from exc
+        self.entries, self._by_ref, self.threshold = loaded, by_ref, threshold
+
+    @staticmethod
+    def _validate_threshold(value):
+        if not isinstance(value, dict):
+            raise IncomeLedgerError("порог не объект")
+        days = value.get("days")
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 366:
+            raise IncomeLedgerError("days — целое число от 1 до 366")
+        return {
+            "cents": _check_cents(value.get("cents")),
+            "currency": _check_currency(value.get("currency")),
+            "days": days,
+        }
 
     @staticmethod
     def _validate_stored(item):
@@ -184,7 +204,8 @@ class IncomeLedger:
         }
 
     def _save(self):
-        state = {"schema": SCHEMA_VERSION, "entries": self.entries}
+        state = {"schema": SCHEMA_VERSION, "entries": self.entries,
+                 "threshold": self.threshold}
         atomic_write(self.path, json.dumps(state, ensure_ascii=False, indent=2))
 
     # ---------------------------------------------------------- writing
@@ -249,6 +270,25 @@ class IncomeLedger:
             # Доход уже сохранён; ошибку журнала видно в status().
             self.last_journal_error = f"{type(exc).__name__}: {exc}"
 
+    def set_threshold(self, cents, currency, days=14):
+        """Изменить цель (порог) дохода. Возвращает новый порог."""
+        new = self._validate_threshold({"cents": cents, "currency": currency, "days": days})
+        with self.lock:
+            old = self.threshold
+            self.threshold = new
+            try:
+                self._save()
+            except Exception:
+                self.threshold = old
+                raise
+            if self.journal is not None:
+                try:
+                    self.journal.append("income.threshold_set", dict(new))
+                    self.last_journal_error = None
+                except Exception as exc:
+                    self.last_journal_error = f"{type(exc).__name__}: {exc}"
+            return dict(new)
+
     # ---------------------------------------------------------- reading
 
     def daily_totals(self, currency):
@@ -270,15 +310,18 @@ class IncomeLedger:
             if (start is None or day >= start) and (end is None or day <= end)
         )
 
-    def threshold_status(self, threshold_cents, currency, days=14, today=None):
-        """Проверка порога этапа 1.
+    def threshold_status(self, threshold_cents=None, currency=None, days=None, today=None):
+        """Проверка порога этапа 1 (без аргументов — сохранённый порог).
 
         Порог пройден, если за последние ``days`` дней (включая сегодня)
         средний доход в день не ниже ``threshold_cents`` и журнал ведётся
         хотя бы ``days`` дней. Дни без дохода считаются как 0.
         """
-        threshold_cents = _check_cents(threshold_cents)
-        code = _check_currency(currency)
+        with self.lock:
+            saved = dict(self.threshold)
+        threshold_cents = _check_cents(saved["cents"] if threshold_cents is None else threshold_cents)
+        code = _check_currency(saved["currency"] if currency is None else currency)
+        days = saved["days"] if days is None else days
         if isinstance(days, bool) or not isinstance(days, int) or days < 1:
             raise IncomeLedgerError("days — целое число больше нуля")
         end = date.fromisoformat(_check_day(today))
@@ -314,6 +357,7 @@ class IncomeLedger:
             currencies = sorted({e["currency"] for e in self.entries})
             return {
                 "entries": len(self.entries),
+                "threshold": dict(self.threshold),
                 "totals_cents": {c: self.total(c) for c in currencies},
                 "last_journal_error": self.last_journal_error,
             }

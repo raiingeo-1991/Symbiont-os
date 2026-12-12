@@ -1181,6 +1181,9 @@ from core.quest_board import Quest, QuestBoardContext, QuestBoard  # noqa: E402,
 # ============================================================
 
 from core.economy import Economy, EconomyStateError  # noqa: E402,F401
+from core.income_ledger import (  # noqa: E402,F401
+    IncomeLedger, IncomeLedgerError, IncomeLedgerStateError, format_amount, parse_amount,
+)
 
 
 # ============================================================
@@ -1678,6 +1681,8 @@ class Symbiont:
         # Economy subscribes internally; retain its bound callback so shutdown
         # can detach it together with the other Core observers.
         self._journal_subscriptions.append(self.economy._index_journal_event)
+        # Реальный доход владельца (этап 1). Отдельно от SYM: Economy ≠ IncomeLedger.
+        self.income = IncomeLedger(self.root / "income.json", self.journal)
 
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
@@ -3242,6 +3247,7 @@ class Symbiont:
                 } if self.smsa is not None else {},
             },
             "economy": self.economy.snapshot(),
+            "income": self.income.status(),
             "journal": journal_status,
             "immune_memory": immune_memory_status,
             "sis_integrity": sis_integrity_status,
@@ -3426,6 +3432,10 @@ class Shell:
         'sync': "_cmd_sync",
         'food': "_cmd_food",
         'balance': "_cmd_balance",
+        'доход': "_cmd_income",
+        'income': "_cmd_income",
+        'порог': "_cmd_threshold",
+        'threshold': "_cmd_threshold",
         'verify': "_cmd_verify",
         'speak': "_cmd_speak",
         'голос': "_cmd_speak",
@@ -4641,6 +4651,93 @@ class Shell:
     def _cmd_balance(self, arg):
         s = self.sym.economy.snapshot(); print(f"Баланс: {s['balance']} {s['currency']}"); return True
 
+    # ---------------------------------------------------- реальный доход (этап 1)
+
+    def _income_summary_lines(self):
+        st = self.sym.income.threshold_status()
+        cur, need = st["currency"], st["threshold_cents"]
+        today = st["window_end"]
+        lines = [
+            f"Сегодня: {format_amount(st['per_day'][today], cur)}",
+            f"За {st['days']} дн. ({st['window_start']} — {today}): "
+            f"{format_amount(st['window_total_cents'], cur)}",
+            f"В среднем в день: {format_amount(st['average_cents'], cur)} "
+            f"(цель {format_amount(need, cur)})",
+        ]
+        if st["passed"]:
+            lines.append("Порог пройден ✓")
+        elif not st["enough_history"]:
+            lines.append(f"Порог: мало истории — {st['history_days']} из {st['days']} дн.")
+        else:
+            short = max(need * st["days"] - st["window_total_cents"], 0)
+            lines.append(f"Порог не пройден: не хватает {format_amount(short, cur)} за период")
+        return lines
+
+    def _cmd_income(self, arg):
+        usage = ("Usage: доход                       — сводка\n"
+                 "       доход список                — последние записи\n"
+                 "       доход <сумма> <валюта> <номер_платежа> [заметка]\n"
+                 "       пример: доход 4,50 USD fiverr-1234 резюме ka→pl")
+        parts = (arg or "").split(maxsplit=3)
+        if not parts:
+            for line in self._income_summary_lines():
+                print(line)
+            return True
+        if parts[0].lower() in ("список", "list"):
+            entries = self.sym.income.list_entries()[-10:]
+            if not entries:
+                print("Записей о доходе пока нет.")
+            for e in entries:
+                note = f" — {e['note']}" if e["note"] else ""
+                print(f"{e['received_on']}  {format_amount(e['amount_cents'], e['currency'])}"
+                      f"  [{e['payment_ref']}]{note}")
+            return True
+        if len(parts) < 3:
+            print(usage); return True
+        try:
+            cents = parse_amount(parts[0])
+            currency = parts[1].upper()
+            ref = parts[2]
+            note = parts[3] if len(parts) > 3 else ""
+            label = format_amount(cents, currency)
+        except IncomeLedgerError as exc:
+            print(f"[доход] {exc}"); print(usage); return True
+        answer = self._ask_owner(
+            f"Записать доход {label}, платёж «{ref}»? Это реальные деньги, "
+            f"которые ты уже получил. (да / нет)")
+        if answer.strip().lower() not in ("да", "yes", "y", "д"):
+            print("Не записано."); return True
+        try:
+            entry = self.sym.income.record_income(
+                cents, currency, ref, confirmed_by_owner=True, note=note)
+        except IncomeLedgerError as exc:
+            print(f"[доход] {exc}"); return True
+        print(f"Записано: {format_amount(entry['amount_cents'], entry['currency'])} "
+              f"за {entry['received_on']}")
+        for line in self._income_summary_lines():
+            print(line)
+        return True
+
+    def _cmd_threshold(self, arg):
+        parts = (arg or "").split()
+        if not parts:
+            for line in self._income_summary_lines():
+                print(line)
+            st = self.sym.income.threshold_status()
+            print(f"Дней с доходом не ниже цели: {st['days_meeting_threshold']} из {st['days']}")
+            return True
+        if len(parts) not in (2, 3):
+            print("Usage: порог | порог <сумма> <валюта> [дней]   (пример: порог 16 PLN 14)")
+            return True
+        try:
+            days = int(parts[2]) if len(parts) == 3 else 14
+            new = self.sym.income.set_threshold(parse_amount(parts[0]), parts[1], days)
+        except (IncomeLedgerError, ValueError) as exc:
+            print(f"[порог] {exc}"); return True
+        print(f"Цель: {format_amount(new['cents'], new['currency'])} в день, "
+              f"в среднем за {new['days']} дн.")
+        return True
+
     def _cmd_verify(self, arg):
         valid, count = self.sym.journal.verify()
         print(f"Journal {'OK' if valid else 'FAILED'}: {count} events"); return True
@@ -4748,6 +4845,8 @@ class Shell:
   immunity pgi        — записать находки PGI в иммунную память (как подозрения)
   immunity drill      — учебный полигон: сбои на копиях данных (по подтверждению)
   immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
+  доход [список | <сумма> <валюта> <платёж> [заметка]] — реальный доход
+  порог [<сумма> <валюта> [дней]] — цель дохода (по умолчанию 4 USD за 14 дн.)
   food / balance / status / verify / exit
 """)
 
