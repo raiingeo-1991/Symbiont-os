@@ -1186,6 +1186,7 @@ from core.income_ledger import (  # noqa: E402,F401
 )
 from core.work import WorkBoard, WorkError, WorkStateError, STATUS_RU as WORK_STATUS_RU  # noqa: E402,F401
 from core.draft_tool import DraftError, translate_draft  # noqa: E402,F401
+from core import transfer as transfer_module  # noqa: E402
 
 
 # ============================================================
@@ -1358,6 +1359,10 @@ class Symbiont:
         self.law = law_module.LawGuard(Path(__file__).resolve().parent, self.root, self.journal)
         devices_existed = (self.root / "devices.json").exists()
         self.devices = DeviceRegistry(self.root / "devices.json", self.identity.id())
+        # Перенос: «передан» — этот экземпляр больше не главный (без развилки);
+        # «получен» — один раз записать приход в журнал.
+        self.transferred_out = transfer_module.transferred_out(self.root)
+        self._journal_transfer_in()
         if not devices_existed and self._had_history:
             # Found by the fault drill: a lost devices.json silently gave this
             # device a new code. The old code cannot be recovered; say so.
@@ -2241,6 +2246,52 @@ class Symbiont:
         except Exception:
             pass
 
+    def _journal_transfer_in(self):
+        path = self.root / transfer_module.MARKER_IN
+        if not path.exists():
+            return
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+            if info.get("journaled"):
+                return
+            self.journal.append("continuity.transfer.imported", {
+                "from_device": info.get("from_device", ""),
+                "to_device": self.devices.this_device(),
+                "exported_at": info.get("exported_at", ""), "files": info.get("files", 0),
+            })
+            info["journaled"] = True
+            atomic_write(path, json.dumps(info, ensure_ascii=False, indent=2))
+        except Exception:
+            pass
+
+    def transfer_export(self, out_path, passphrase):
+        """Выгрузить всего симбионта в зашифрованный файл и остановить этот экземпляр."""
+        if not self.devices.is_primary():
+            raise transfer_module.TransferError("Выгружать можно только с главного устройства")
+        manifest = transfer_module.export_symbiont(
+            self.root, out_path, passphrase,
+            symbiont_id=self.identity.id(), device_id=self.devices.this_device())
+        transfer_module.mark_transferred(self.root, manifest)
+        self.transferred_out = transfer_module.transferred_out(self.root)
+        try:
+            self.journal.append("continuity.transfer.exported", {
+                "device": self.devices.this_device(), "files": len(manifest["files"]),
+                "archive_sha256": manifest["archive_sha256"],
+            })
+        except Exception:
+            pass
+        return manifest
+
+    def transfer_cancel(self):
+        if not transfer_module.cancel_transfer(self.root):
+            return False
+        self.transferred_out = None
+        try:
+            self.journal.append("continuity.transfer.cancelled", {"device": self.devices.this_device()})
+        except Exception:
+            pass
+        return True
+
     def startup_faults(self):
         """What is degraded or was set aside at start, in plain words, for the owner."""
         faults = list(self._startup_notes)
@@ -2515,9 +2566,10 @@ class Symbiont:
                                     tags=tags, source="human")
 
     def _record_immune_evidence(self, event):
-        """Persist security, economy and quest events as factual evidence."""
+        """Persist security, economy, quest, income and work events as factual evidence."""
         event_type = str(event.get("type", ""))
-        if not event_type.startswith(("security.", "economy.", "quest.", "tsk.")):
+        # income./work. — реальные деньги и заказы: иммунитет должен их видеть.
+        if not event_type.startswith(("security.", "economy.", "quest.", "tsk.", "income.", "work.")):
             return
         if self.immune_memory is None:
             return
@@ -2531,6 +2583,7 @@ class Symbiont:
             incident_id = (
                 payload.get("incident_id")
                 or payload.get("quest_id")
+                or payload.get("work_id")
                 or event_id
             )
             domain = event_type.split(".", 1)[0]
@@ -3520,6 +3573,8 @@ class Shell:
         'income': "_cmd_income",
         'порог': "_cmd_threshold",
         'работа': "_cmd_work",
+        'перенос': "_cmd_transfer",
+        'transfer': "_cmd_transfer",
         'work': "_cmd_work",
         'threshold': "_cmd_threshold",
         'verify': "_cmd_verify",
@@ -3570,6 +3625,9 @@ class Shell:
             print(f" Закон: {label.get(law_state, law_state)}")
         d = self.sym.devices.status()
         print(f" Устройство: {d['this_device']} | {'PRIMARY' if d['is_primary'] else 'SECONDARY'}")
+        moved = getattr(self.sym, "transferred_out", None)
+        if moved:
+            print(f" ПЕРЕДАН на другое устройство {str(moved.get('at', '?'))[:16]} — здесь только чтение")
         if self.sym.permissions.check("sensor_read"):
             battery_text = f"{self.sym.bodies.battery():.0f}%"
         else:
@@ -3597,44 +3655,86 @@ class Shell:
             self.banner()
             for fault in self.sym.startup_faults():
                 print(f"[сбой] {fault}")
-            self._offer_onboarding()
-            self._offer_name_fix()
-            if not self.sym.p2p.start():
-                print(
-                    "[security] P2P не запущен: обязательная проверка безопасности "
-                    "не пройдена либо сеть уже активна. Подробности см. в status."
-                )
-            if self.sym.start_autonomous_immunity():
-                hours = self.sym.immunity_worker.interval_seconds / 3600
-                print(f"[иммунитет] автономная проверка включена: каждые {hours:g} ч "
-                      "(только чтение; immunity auto — статус)")
-            try:
-                last = self.sym.memory.last_night_report()
-                if not last and self.sym.memory.count() > 3:
-                    print("  [Напиши 'night' — разберу накопленное.]\n")
-            except Exception: pass
-
-            while True:
-                try: raw = input("> ").strip()
-                except (EOFError, KeyboardInterrupt): print(); break
-                cleaned = clean_input(raw)
-                if not cleaned: continue
-                if self.sym.listener.is_active(): self.sym.listener.feed(cleaned)
-                self._show_immunity_alerts()
-                try:
-                    if not self.execute(cleaned): break
-                    self._show_rule_alerts()
-                except Exception as exc:
-                    print(f"[error] {exc}")
+            if getattr(self.sym, "transferred_out", None):
+                # Передан: не выходить в сеть с той же личностью, что и новое устройство.
+                print("[перенос] Сим передан — сеть и фоновые проверки здесь не запускаются.")
+            else:
+                self._start_services()
+            self._input_loop()
             self.sym.close()
         finally:
             self.sym.close()
+
+    def _start_services(self):
+        self._offer_onboarding()
+        self._offer_name_fix()
+        if not self.sym.p2p.start():
+            print(
+                "[security] P2P не запущен: обязательная проверка безопасности "
+                "не пройдена либо сеть уже активна. Подробности см. в status."
+            )
+        if self.sym.start_autonomous_immunity():
+            hours = self.sym.immunity_worker.interval_seconds / 3600
+            print(f"[иммунитет] автономная проверка включена: каждые {hours:g} ч "
+                  "(только чтение; immunity auto — статус)")
+        try:
+            last = self.sym.memory.last_night_report()
+            if not last and self.sym.memory.count() > 3:
+                print("  [Напиши 'night' — разберу накопленное.]\n")
+        except Exception: pass
+
+    def _input_loop(self):
+        while True:
+            try: raw = input("> ").strip()
+            except (EOFError, KeyboardInterrupt): print(); break
+            cleaned = clean_input(raw)
+            if not cleaned: continue
+            if self.sym.listener.is_active(): self.sym.listener.feed(cleaned)
+            self._show_immunity_alerts()
+            try:
+                if not self.execute(cleaned): break
+                self._show_rule_alerts()
+            except Exception as exc:
+                print(f"[error] {exc}")
+
+    # Деньги, Закон, права, личность и устройство меняются только на главном
+    # устройстве. На второстепенном они блокируются (раньше require_primary
+    # существовал, но нигде не вызывался).
+    PRIMARY_ONLY = frozenset({
+        "доход", "income", "порог", "threshold", "работа", "work",
+        "quest", "квест", "food", "закон", "law", "permission", "tsk",
+        "restore", "восстановить", "body", "тело", "llm", "sync",
+    })
+
+    # Что можно на устройстве, с которого симбионт уже передан.
+    TRANSFERRED_ALLOWED = frozenset({"help", "status", "exit", "quit", "перенос", "transfer", "verify"})
+
+    def _transferred_guard(self, cmd):
+        info = getattr(self.sym, "transferred_out", None)
+        if not info or cmd in self.TRANSFERRED_ALLOWED:
+            return True
+        print(f"[перенос] Этот симбионт передан на другое устройство ({str(info.get('at', '?'))[:16]}). "
+              "Здесь он только для чтения, чтобы не появилось двух Симов с одной личностью.")
+        print("  Если перенос не удался: «перенос отменить».")
+        return False
+
+    def _primary_guard(self, cmd):
+        if cmd not in self.PRIMARY_ONLY:
+            return True
+        devices = getattr(self.sym, "devices", None)
+        if devices is None:
+            return True
+        return self.require_primary()
 
     def execute(self, raw):
         raw = clean_input(raw)
         cmd, _, arg = raw.partition(" "); cmd = cmd.lower()
         method_name = self.COMMANDS.get(cmd)
+        if not self._transferred_guard(cmd if method_name is not None else ""):
+            return True
         if method_name is not None:
+            if not self._primary_guard(cmd):
+                return True
             return getattr(self, method_name)(arg)
         return self._converse(raw)
 
@@ -5106,6 +5206,79 @@ class Shell:
             print(line)
         return True
 
+    # ---------------------------------------------------- перенос на новое устройство
+
+    TRANSFER_USAGE = """Перенос Сима на новое устройство (ноутбук, другой телефон):
+  перенос                     — состояние
+  перенос выгрузить [файл]    — на СТАРОМ устройстве: весь Сим в один зашифрованный файл
+  перенос отменить            — если перенос не удался: снова работать здесь
+На НОВОМ устройстве, до первого запуска:
+  python symbiont_core.py --import-transfer <файл>"""
+
+    def _read_secret(self, prompt):
+        import getpass
+        try:
+            return getpass.getpass(prompt)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return ""
+
+    def _default_transfer_path(self):
+        stamp = time.strftime("%Y%m%d_%H%M")
+        downloads = Path(os.path.expanduser("~/storage/downloads"))
+        base = downloads if downloads.is_dir() else Path.cwd()
+        return base / f"sim_transfer_{stamp}.symtr"
+
+    def _cmd_transfer(self, arg):
+        sub, _, rest = (arg or "").strip().partition(" ")
+        sub = sub.lower()
+        if sub in ("", "статус", "status"):
+            info = getattr(self.sym, "transferred_out", None)
+            if info:
+                print(f"Передан {str(info.get('at', '?'))[:16]}, файл: {info.get('archive', '?')}")
+                print("Здесь только чтение. Если перенос не удался — «перенос отменить».")
+            else:
+                print("Сим работает на этом устройстве.")
+            print(self.TRANSFER_USAGE); return True
+        if sub in ("выгрузить", "export"):
+            if getattr(self.sym, "transferred_out", None):
+                print("[перенос] Уже выгружен. Повторить можно после «перенос отменить»."); return True
+            if not self.require_primary():
+                return True
+            out = self._user_path(rest) if rest.strip() else self._default_transfer_path()
+            print("После выгрузки Сим на этом устройстве перейдёт в режим «только чтение»,")
+            print("а работать будет там, куда ты его загрузишь. Пароль придумай сам и запомни:")
+            print("без него файл не открыть. Не пиши пароль в чат и никому его не показывай.")
+            answer = self._ask_owner(f"Выгрузить Сима в {out}? (да / нет)")
+            if str(answer).strip().lower() not in ("да", "д", "yes"):
+                print("Отменено."); return True
+            first = self._read_secret("Пароль переноса (не виден при вводе): ")
+            second = self._read_secret("Повтори пароль: ")
+            if first != second:
+                print("[перенос] Пароли не совпали. Ничего не выгружено."); return True
+            try:
+                manifest = self.sym.transfer_export(out, first)
+            except transfer_module.TransferError as exc:
+                print(f"[перенос] {exc}"); return True
+            print(f"Готово: {out} ({len(manifest['files'])} файлов).")
+            print("Перенеси файл на новое устройство и там, ДО первого запуска:")
+            print(f"  python symbiont_core.py --import-transfer {out.name}")
+            print("Здесь Сим теперь только для чтения.")
+            return True
+        if sub in ("отменить", "cancel"):
+            if not getattr(self.sym, "transferred_out", None):
+                print("Отменять нечего — Сим работает здесь."); return True
+            answer = self._ask_owner(
+                "Отменить перенос и снова работать на этом устройстве? Делай это, ТОЛЬКО если "
+                "на новом устройстве Сим не загружен или ты его удалил — иначе будет два Сима. (да / нет)")
+            if str(answer).strip().lower() in ("да", "д", "yes"):
+                self.sym.transfer_cancel()
+                print("Перенос отменён. Сим снова работает здесь.")
+            else:
+                print("Оставил как есть.")
+            return True
+        print(self.TRANSFER_USAGE); return True
+
     def _cmd_verify(self, arg):
         valid, count = self.sym.journal.verify()
         print(f"Journal {'OK' if valid else 'FAILED'}: {count} events"); return True
@@ -5345,7 +5518,24 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--root", default=str(ROOT_DIR))
     parser.add_argument("--restore", default=None)
+    parser.add_argument("--import-transfer", default=None,
+                        help="загрузить Сима из файла переноса (.symtr) в пустую папку данных")
     args = parser.parse_args()
+
+    if args.import_transfer:
+        import getpass
+        try:
+            passphrase = getpass.getpass("Пароль переноса: ")
+            manifest = transfer_module.import_symbiont(args.import_transfer, Path(args.root), passphrase)
+        except transfer_module.TransferError as exc:
+            print(f"[перенос] {exc}")
+            raise SystemExit(2)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            raise SystemExit(1)
+        print(f"Сим загружен: {len(manifest['files'])} файлов, выгружен {str(manifest.get('created_at', ''))[:16]}.")
+        print("Это устройство теперь главное. Запусти: python symbiont_core.py")
+        return
 
     if args.test:
         if self_test(): print("SYMBIONT SELF-TEST: PASSED")

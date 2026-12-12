@@ -18,6 +18,7 @@ EXPECTED_COMMANDS = {
     "мышление", "sce",
     "доход", "income", "порог", "threshold",
     "работа", "work",
+    "перенос", "transfer",
 }
 
 
