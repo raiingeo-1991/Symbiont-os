@@ -3687,6 +3687,8 @@ class Shell:
         'восстановить': "_cmd_restore",
         'body': "_cmd_body",
         'тело': "_cmd_body",
+        'сеть': "_cmd_network",
+        'network': "_cmd_network",
         'peers': "_cmd_peers",
         'пиры': "_cmd_peers",
         'quest': "_cmd_quest",
@@ -3798,10 +3800,7 @@ class Shell:
         self._offer_onboarding()
         self._offer_name_fix()
         if not self.sym.p2p.start():
-            print(
-                "[security] P2P не запущен: обязательная проверка безопасности "
-                "не пройдена либо сеть уже активна. Подробности см. в status."
-            )
+            print(self.p2p_denial_text(getattr(self.sym.p2p, "last_start_denial", None)))
         try:
             if self.sym.service_rules.accepting():
                 self.sym.start_service_desk()
@@ -3873,6 +3872,24 @@ class Shell:
                 return True
             return getattr(self, method_name)(arg)
         return self._converse(raw)
+
+    @staticmethod
+    def p2p_denial_text(reason):
+        """Понятная владельцу причина, почему сеть не запущена."""
+        reason = str(reason or "")
+        if "SCP-1 P2P is not enabled" in reason:
+            return ("[P2P] сеть выключена — Сим работает на одном устройстве. "
+                    "Связать устройства: export SYMBIONT_SCP1_P2P=1, затем "
+                    "разрешить network_send и network_receive.")
+        if "network_send and network_receive" in reason:
+            return ("[P2P] сеть не запущена: нет разрешений network_send и "
+                    "network_receive (по умолчанию всё запрещено).")
+        if reason.startswith("Security bootstrap blocked"):
+            return ("[security] P2P не запущен: проверка безопасности не пройдена — "
+                    + reason.split(":", 1)[-1].strip() + ". Подробности: status.")
+        if reason:
+            return f"[security] P2P не запущен: {reason}"
+        return "[P2P] сеть не запущена. Подробности: status."
 
     def _say_as_sim(self, text):
         text = str(text)
@@ -4516,6 +4533,14 @@ class Shell:
         if action == "allow":
             self.sym.permissions.allow(capability)
             event = "security.permission.granted"
+            p2p = getattr(self.sym, "p2p", None)
+            if (
+                capability in ("network_send", "network_receive")
+                and p2p is not None and not getattr(p2p, "running", False)
+                and self.sym.permissions.check("network_send")
+                and self.sym.permissions.check("network_receive")
+            ):
+                print("  Оба сетевых разрешения есть. Запустить сеть: сеть старт")
         else:
             self.sym.permissions.deny(capability)
             event = "security.permission.denied"
@@ -5103,6 +5128,37 @@ class Shell:
             print(f"[DENIED] {exc}")
         return True
 
+    def _cmd_network(self, arg):
+        """Сеть P2P: старт только через ту же проверку безопасности, что и при запуске."""
+        p2p = getattr(self.sym, "p2p", None)
+        if p2p is None:
+            print("[P2P] сеть недоступна в этой сборке."); return True
+        sub = (arg or "").strip().lower()
+        if sub in ("старт", "start", "запустить"):
+            if getattr(p2p, "running", False):
+                print("[P2P] сеть уже работает."); return True
+            if p2p.start():
+                print("[P2P] сеть запущена. Доверие — только устройствам с подтверждённой привязкой (tsk).")
+            else:
+                print(self.p2p_denial_text(getattr(p2p, "last_start_denial", None)))
+            return True
+        if sub in ("стоп", "stop", "остановить"):
+            if not getattr(p2p, "running", False):
+                print("[P2P] сеть и так остановлена."); return True
+            p2p.stop()
+            print("[P2P] сеть остановлена.")
+            return True
+        if sub:
+            print("Usage: сеть | сеть старт | сеть стоп"); return True
+        if getattr(p2p, "running", False):
+            peers = getattr(self.sym, "peers", None)
+            count = len(peers.list_all()) if peers is not None else 0
+            print(f"[P2P] сеть работает. Известных устройств: {count}.")
+        else:
+            print(self.p2p_denial_text(getattr(p2p, "last_start_denial", None)))
+            print("  Запустить: сеть старт")
+        return True
+
     def _cmd_peers(self, arg):
         ps = self.sym.peers.alive()
         if not ps: print("Пиров нет."); return True
@@ -5598,6 +5654,19 @@ class Shell:
 Как платить клиенту, пиши сам здесь, в Термуксе (не в чате с ИИ):
   сервис настроить payment_instructions BLIK на номер …"""
 
+    def _threshold_currency_warning(self, service_currency):
+        """Порог дохода считает только свою валюту: доход сервиса в другой
+        валюте в порог не попадёт никогда."""
+        income = getattr(self.sym, "income", None)
+        threshold = getattr(income, "threshold", None) if income is not None else None
+        if not isinstance(threshold, dict) or not threshold.get("currency"):
+            return None
+        if threshold["currency"] == service_currency:
+            return None
+        return (f"  [!] Порог дохода в {threshold['currency']}, а сервис берёт {service_currency} — "
+                f"оплаты не засчитаются в порог. Поставь порог в {service_currency}: "
+                f"порог <сумма> {service_currency}")
+
     def _cmd_service(self, arg):
         rules = self.sym.service_rules
         sub, _, rest = (arg or "").strip().partition(" ")
@@ -5618,6 +5687,9 @@ class Shell:
                     print("  Не указано, как клиенту платить: сервис настроить payment_instructions <текст>")
                 if getattr(self.sym, "llm_provider", None) is None:
                     print("  LLM не подключён — автопилот работать не сможет (llm on …)")
+                warning = self._threshold_currency_warning(r["currency"])
+                if warning:
+                    print(warning)
                 desk = getattr(self.sym, "service_desk", None)
                 if desk is not None:
                     waiting = desk.orders()
@@ -5898,6 +5970,7 @@ class Shell:
   permission deny <capability>
   name / alias / style / role / trait
   body [register|battery] <...>
+  сеть [старт|стоп]   — P2P: состояние, запустить после разрешений, остановить
   peers / quest <t>|<d>|<r>|<peer>|<rank>
   tools / tool <name> / decide <s>|<o1>|<o2>
   sync — snapshot памяти

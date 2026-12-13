@@ -33,6 +33,8 @@ class ContinuityLedger:
         self._lock = threading.RLock()
         self._write_failed = False
         self._write_failure_reason: Optional[str] = None
+        # Что восстановлено при запуске после внезапного выключения (или None).
+        self.recovery_note: Optional[Dict[str, Any]] = None
         self.high_water_path = (
             self.path.with_suffix(self.path.suffix + ".highwater")
             if self.path else None
@@ -59,13 +61,23 @@ class ContinuityLedger:
                 self._check_witness(recover_pending=True)
             return
 
+        torn_tail = None
         try:
-            raw_lines = self.path.read_text(encoding="utf-8").splitlines()
-            events = [
-                ContinuityEvent.from_dict(json.loads(line))
-                for line in raw_lines
-                if line.strip()
-            ]
+            raw = self.path.read_text(encoding="utf-8")
+            raw_lines = raw.splitlines()
+            events = []
+            for index, line in enumerate(raw_lines):
+                if not line.strip():
+                    continue
+                try:
+                    events.append(ContinuityEvent.from_dict(json.loads(line)))
+                except Exception:
+                    # Только последняя строка без перевода строки может быть
+                    # оборвана выключением посреди записи. Всё остальное — порча.
+                    is_last = index == len(raw_lines) - 1
+                    if self.signer is None or not is_last or raw.endswith("\n"):
+                        raise
+                    torn_tail = line
         except Exception as exc:
             raise ContinuityVerificationError(
                 "ledger file is malformed or unreadable"
@@ -73,7 +85,13 @@ class ContinuityLedger:
 
         self._events = events
         self.verify()
-        self._verify_high_water()
+        if torn_tail is not None:
+            # Оборванная строка не попала под отметку уровня: журнал без неё
+            # должен точно совпасть с отметкой, иначе — отказ, как раньше.
+            self._verify_high_water()
+            self._quarantine_torn_tail(raw, torn_tail)
+        else:
+            self._verify_high_water_or_recover()
         if self.witness is not None:
             self._check_witness(recover_pending=True)
 
@@ -226,6 +244,70 @@ class ContinuityLedger:
             raise ContinuityVerificationError(
                 "ledger rollback detected: latest event differs from high-water"
             )
+
+    # ------------------------------------------------ crash recovery
+    #
+    # Телефон может выключиться посреди записи. Два безопасных случая
+    # восстанавливаются сами — только у подписанного журнала (ядро всегда
+    # подписывает), поэтому подделать «восстановление» без ключа узла нельзя:
+    #   1. событие записано целиком, а отметка уровня не успела обновиться —
+    #      событие проверено цепочкой и подписью, отметка догоняет его;
+    #   2. последняя строка оборвана — она уходит в карантин рядом с журналом,
+    #      а журнал без неё обязан точно совпасть с отметкой.
+    # Всё прочее (откат, дыры, порча в середине) по-прежнему отказ.
+
+    def _verify_high_water_or_recover(self) -> None:
+        try:
+            self._verify_high_water()
+            return
+        except ContinuityVerificationError as exc:
+            if not self._can_advance_high_water():
+                raise exc
+        latest = self._events[-1]
+        self._write_high_water(latest)
+        self.recovery_note = {
+            "kind": "high_water_advanced",
+            "event_sequence": int(latest.event_sequence),
+            "event_id": latest.event_id,
+        }
+
+    def _can_advance_high_water(self) -> bool:
+        if self.signer is None or len(self._events) < 1 or not self.high_water_path:
+            return False
+        latest = self._events[-1]
+        if not self.high_water_path.exists():
+            # Первое событие записано, отметки ещё не было.
+            return len(self._events) == 1
+        try:
+            anchor = json.loads(self.high_water_path.read_text(encoding="utf-8"))
+            if not isinstance(anchor, dict) or anchor.get("schema") != self.VERSION:
+                return False
+            if len(self._events) < 2:
+                return False
+            previous = self._events[-2]
+            return (
+                anchor.get("event_sequence") == previous.event_sequence
+                and anchor.get("event_hash") == previous.content_hash()
+                and anchor.get("event_id") == previous.event_id
+                and latest.event_sequence == previous.event_sequence + 1
+            )
+        except Exception:
+            return False
+
+    def _quarantine_torn_tail(self, raw: str, torn_tail: str) -> None:
+        import time
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        torn_path = self.path.with_name(f"{self.path.name}.torn-{stamp}")
+        torn_path.write_text(torn_tail, encoding="utf-8")
+        kept = raw[: len(raw) - len(torn_tail)]
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(kept)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.path)
+        self._fsync_parent(self.path)
+        self.recovery_note = {"kind": "torn_tail_quarantined", "file": torn_path.name}
 
     def _append_disk(self, event: ContinuityEvent) -> None:
         if not self.path:

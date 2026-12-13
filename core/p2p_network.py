@@ -367,6 +367,7 @@ class P2PNetwork:
 
     def _deny_start(self, reason):
         """Record a denied P2P startup without weakening the fail-closed result."""
+        self.last_start_denial = str(reason)
         try:
             self.context.append_event(
                 "security.p2p_start_blocked", {"reason": str(reason)}

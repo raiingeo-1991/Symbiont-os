@@ -20,6 +20,7 @@ EXPECTED_COMMANDS = {
     "работа", "work",
     "перенос", "transfer",
     "сервис", "service",
+    "сеть", "network",
 }
 
 

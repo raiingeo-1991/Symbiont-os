@@ -314,6 +314,8 @@ class ContinuityShadow:
             "error_count": self._error_count,
             "last_error": self._last_error,
             "last_core_event_id": self._last_core_event_id,
+            # Что журнал восстановил сам при запуске после внезапного выключения.
+            "recovered_at_start": self.ledger.recovery_note,
             "core_mutation": False,
         }
 
