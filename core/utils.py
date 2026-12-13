@@ -62,6 +62,29 @@ def clean_input(raw: str) -> str:
     elif low == "sym": raw = ""
     return raw
 
+def terminal_safe(text: str) -> str:
+    """Текст от клиентов и моделей — для показа владельцу в терминале.
+
+    Управляющие символы (ESC-последовательности очищают экран или подделывают
+    строки) и символы смены направления текста (U+202E и т. п. переставляют
+    буквы на экране) заменяются на «�». Переносы строк и табуляция остаются.
+    """
+    import unicodedata
+    out = []
+    for ch in str(text):
+        if ch in "\n\t":
+            out.append(ch)
+        elif unicodedata.category(ch) == "Cc" or ch in _BIDI_CONTROLS:
+            out.append("\ufffd")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"
+                           "\u2066\u2067\u2068\u2069")
+
+
 def clamp(v, lo=0.0, hi=1.0): return max(lo, min(hi, float(v)))
 
 def broadcast_targets() -> List[str]:

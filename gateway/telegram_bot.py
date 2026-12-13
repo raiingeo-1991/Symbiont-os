@@ -35,6 +35,9 @@ LANGS = ("ru", "ka", "az", "tr", "en", "pl")
 MAX_TEXT = 4000
 ORDERS_PER_HOUR = 5
 MESSAGES_PER_HOUR = 30
+# Общий потолок на всех клиентов: сотня аккаунтов не завалит очередь заказов.
+ALL_ORDERS_PER_HOUR = 60
+ALL_INBOX_PER_HOUR = 300
 HELP = (
     "Здравствуйте! Я принимаю заказы на перевод.\n"
     "Языки: ru ka az tr en pl.\n\n"
@@ -96,6 +99,7 @@ class Gateway:
         data.setdefault("clients", {})        # код → chat_id
         data.setdefault("hits", {})           # код → [время сообщений]
         data.setdefault("orders", {})         # код → [время заказов]
+        data.setdefault("global", {})         # "orders"/"inbox" → [время]
         return data
 
     def _save(self):
@@ -116,6 +120,18 @@ class Gateway:
             times.append(now)
         self.state[bucket][code] = times
         return ok
+
+    def _prune(self):
+        """Забыть счётчики, в которых нет событий за последний час: иначе файл
+        состояния растёт с каждым новым собеседником бота."""
+        now = self.now()
+        for bucket in ("hits", "orders", "global"):
+            fresh = {}
+            for key, times in self.state[bucket].items():
+                kept = [t for t in times if now - t < 3600]
+                if kept:
+                    fresh[key] = kept
+            self.state[bucket] = fresh
 
     # ------------------------------------------------------------ telegram
 
@@ -167,6 +183,13 @@ class Gateway:
             if not self._rate_ok(code, "orders", ORDERS_PER_HOUR):
                 self.send(chat_id, "Слишком много заказов за час. Попробуйте позже.")
                 return
+            if not self._rate_ok("orders", "global", ALL_ORDERS_PER_HOUR):
+                self.send(chat_id, "Сейчас слишком много заказов. Попробуйте через час.")
+                return
+        if not self._rate_ok("inbox", "global", ALL_INBOX_PER_HOUR):
+            self.send(chat_id, "Сейчас слишком много сообщений. Попробуйте через час.")
+            return
+        if kind == "order":
             self._to_inbox({"type": "order", "client": code, **data, "at": self.now()})
         elif kind == "paid":
             self._to_inbox({"type": "paid_claim", "client": code, **data, "at": self.now()})
@@ -183,6 +206,7 @@ class Gateway:
                     self.on_message(update["message"])
                 except Exception as exc:          # один плохой апдейт не роняет шлюз
                     print(f"[шлюз] ошибка сообщения: {type(exc).__name__}", file=sys.stderr)
+        self._prune()
         self._save()
 
     # ------------------------------------------------------------ outbox

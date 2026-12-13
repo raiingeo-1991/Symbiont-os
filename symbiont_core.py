@@ -234,7 +234,7 @@ from core.recovery_phrase import (  # noqa: E402,F401
 from core.utils import (  # noqa: E402,F401
     atomic_write, broadcast_targets, canonical_json, clamp, clean_input, digest,
     human_ago, now_iso, parse_iso, quarantine_file, seconds_ago, sqlite_quick_check,
-    unix_time,
+    terminal_safe, unix_time,
 )
 from core.event_journal import EventJournal, JournalIntegrityError  # noqa: E402,F401
 from core.context_bus import ContextBus  # noqa: E402,F401
@@ -5376,7 +5376,8 @@ class Shell:
 
     @staticmethod
     def _preview(data, limit=600):
-        text = data.decode("utf-8", errors="replace")
+        # Текст клиента или модели: без управляющих символов терминала.
+        text = terminal_safe(data.decode("utf-8", errors="replace"))
         return text if len(text) <= limit else text[:limit] + f"\n… (ещё {len(text) - limit} симв.)"
 
     @staticmethod

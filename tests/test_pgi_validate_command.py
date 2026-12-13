@@ -40,7 +40,9 @@ def make_project(root, patch=PATCH, expected=("test_calc::test_add",)):
 
 
 def shell(root):
-    sh = Shell(SimpleNamespace())
+    # Shell спрашивает владельца от имени Сима (self.sym.profile.name()),
+    # поэтому заглушке нужен профиль с именем.
+    sh = Shell(SimpleNamespace(profile=SimpleNamespace(name=lambda: "Сим")))
     sh.pgi_project_root = root
     return sh
 

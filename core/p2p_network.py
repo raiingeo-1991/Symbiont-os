@@ -58,13 +58,24 @@ class PeerDirectory:
         self.lock = threading.RLock()
         self.peers: Dict[str, Peer] = {}
 
+    # Маяки может рассылать любой узел в сети: каталог не растёт бесконечно.
+    MAX_PEERS = 256
+    STALE_AFTER = 3600.0
+
     def upsert(
         self, peer_id, public_key, address, tcp_port,
         name="?", role="?", node_id=None,
         node_public_key_fingerprint=None,
     ):
+        """Добавить или обновить устройство. False — каталог полон."""
         with self.lock:
             previous = self.peers.get(peer_id)
+            if previous is None and len(self.peers) >= self.MAX_PEERS:
+                cutoff = unix_time() - self.STALE_AFTER
+                for stale_id in [pid for pid, p in self.peers.items() if p.last_seen < cutoff]:
+                    self.peers.pop(stale_id, None)
+                if len(self.peers) >= self.MAX_PEERS:
+                    return False
             if node_id is None:
                 node_id = previous.node_id if previous else ""
             if node_public_key_fingerprint is None:
@@ -83,6 +94,7 @@ class PeerDirectory:
                 str(node_id or ""),
                 str(node_public_key_fingerprint or ""),
             )
+            return True
 
     def alive(self, max_age=P2P_PEER_TIMEOUT):
         cutoff = unix_time() - max_age
@@ -804,6 +816,104 @@ class P2PNetwork:
             except OSError:
                 pass
 
+    def _accept_beacon(self, wire, addr):
+        """Проверить маяк и обновить каталог устройств. True — запись обновлена.
+
+        Маяк может подписать любой узел в сети, поэтому он не даёт доверия и не
+        может переписать уже доверенное устройство чужой личностью: иначе узел
+        из той же Wi-Fi сети выбивает доверенное устройство владельца из сети.
+        """
+        verified = self._verify_beacon_wire(wire)
+        if verified is None:
+            return False
+
+        payload, node_id = verified
+
+        if (
+            self.scp_identity is not None
+            and node_id == self.scp_identity.node_id
+        ):
+            return False
+
+        peer_id = payload["core_id"]
+        if peer_id == self.context.node_id():
+            return False
+
+        # SCP1.verify() has authenticated this beacon signer.
+        # Store the signer's Node identity separately from Core ID.
+        try:
+            packet = wire["scp1"]
+            if str(packet.get("node_id", "")) != str(node_id):
+                return False
+
+            signer_public_key = base64.b64decode(
+                packet["public_key"], validate=True
+            )
+            node_fingerprint = hashlib.sha256(
+                signer_public_key
+            ).hexdigest()
+        except Exception:
+            return False
+
+        public_key = payload["core_public_key"]
+        peers = self.context.get_peers()
+        previous = peers.get(peer_id)
+        was_new = previous is None
+
+        if previous is not None and not self._beacon_may_replace(
+            previous, public_key, node_id, node_fingerprint
+        ):
+            self._note_rejection("beacon_identity_conflict", addr, channel="udp")
+            return False
+
+        if not peers.upsert(
+            peer_id,
+            public_key,
+            addr[0],
+            payload["tcp_port"],
+            payload.get("name", "?"),
+            payload.get("role", "?"),
+            node_id=node_id,
+            node_public_key_fingerprint=node_fingerprint,
+        ):
+            self._note_rejection("peer_directory_full", addr, channel="udp")
+            return False
+
+        # Discovery alone grants no trust. This sync admits the
+        # Node only if PeerSecurity validates its TSK binding.
+        self._sync_scp1_trust()
+
+        if was_new:
+            self.context.remember(
+                f"Обнаружен Symbiont: {payload.get('name')} ({peer_id[:12]})",
+                kind="network",
+                importance=4,
+                source="p2p",
+            )
+            print(
+                f"\n[P2P] 🎯 {payload.get('name')} "
+                f"[{payload.get('role', '?')}] @ {addr[0]}"
+            )
+        return True
+
+    def _beacon_may_replace(self, previous, core_public_key, node_id, node_fingerprint):
+        """Та же личность (адрес мог смениться) — можно. Чужая — только если
+        прежняя запись не доверенная. При ошибке проверки доверия — нельзя."""
+        if (
+            str(previous.public_key) == str(core_public_key)
+            and str(previous.node_id) == str(node_id)
+            and str(previous.node_public_key_fingerprint) == str(node_fingerprint)
+        ):
+            return True
+        if not previous.node_id:
+            return True
+        if self.peer_security is None:
+            return True
+        try:
+            return not self.peer_security.is_trusted(previous.peer_id, previous.node_id)
+        except Exception:
+            return False
+
     def _udp_listen(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -821,67 +931,7 @@ class P2PNetwork:
                         continue
                     wire = json.loads(data.decode("utf-8"))
 
-                    verified = self._verify_beacon_wire(wire)
-                    if verified is None:
-                        continue
-
-                    payload, node_id = verified
-
-                    if (
-                        self.scp_identity is not None
-                        and node_id == self.scp_identity.node_id
-                    ):
-                        continue
-
-                    peer_id = payload["core_id"]
-                    if peer_id == self.context.node_id():
-                        continue
-
-                    # SCP1.verify() has authenticated this beacon signer.
-                    # Store the signer's Node identity separately from Core ID.
-                    try:
-                        packet = wire["scp1"]
-                        if str(packet.get("node_id", "")) != str(node_id):
-                            continue
-
-                        signer_public_key = base64.b64decode(
-                            packet["public_key"], validate=True
-                        )
-                        node_fingerprint = hashlib.sha256(
-                            signer_public_key
-                        ).hexdigest()
-                    except Exception:
-                        continue
-
-                    public_key = payload["core_public_key"]
-                    was_new = self.context.get_peers().get(peer_id) is None
-
-                    self.context.get_peers().upsert(
-                        peer_id,
-                        public_key,
-                        addr[0],
-                        payload["tcp_port"],
-                        payload.get("name", "?"),
-                        payload.get("role", "?"),
-                        node_id=node_id,
-                        node_public_key_fingerprint=node_fingerprint,
-                    )
-
-                    # Discovery alone grants no trust. This sync admits the
-                    # Node only if PeerSecurity validates its TSK binding.
-                    self._sync_scp1_trust()
-
-                    if was_new:
-                        self.context.remember(
-                            f"Обнаружен Symbiont: {payload.get('name')} ({peer_id[:12]})",
-                            kind="network",
-                            importance=4,
-                            source="p2p",
-                        )
-                        print(
-                            f"\n[P2P] 🎯 {payload.get('name')} "
-                            f"[{payload.get('role', '?')}] @ {addr[0]}"
-                        )
+                    self._accept_beacon(wire, addr)
 
                 except socket.timeout:
                     continue

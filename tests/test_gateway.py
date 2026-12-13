@@ -275,3 +275,44 @@ def test_paid_after_order_in_same_batch(tmp_path):
     w.bot.poll_once(timeout=0)
     w.desk.process_inbox()
     assert w.desk.orders()[0][1]["ref"] == "B-2"
+
+
+# ------------------------------------------------------------ global limits & state growth
+
+def test_many_accounts_cannot_flood_the_order_queue(tmp_path):
+    from gateway import telegram_bot as tb
+    w = world(tmp_path)
+    for chat in range(1, tb.ALL_ORDERS_PER_HOUR + 6):
+        w.tg.message(chat, "ka pl\nGamarjoba")
+    w.bot.poll_once(timeout=0)
+    inbox = list((w.root / "gateway" / "inbox").glob("*.json"))
+    assert len(inbox) == tb.ALL_ORDERS_PER_HOUR
+    assert "слишком много заказов" in w.tg.texts(tb.ALL_ORDERS_PER_HOUR + 5).lower()
+
+
+def test_old_rate_counters_are_forgotten(tmp_path):
+    clock = [1_000_000.0]
+    root = tmp_path / "sim"
+    tg = FakeTelegram()
+    bot = Gateway(root, "123:" + "x" * 35, http=tg, now=lambda: clock[0])
+    for chat in range(1, 21):
+        tg.message(chat, "/help")
+    bot.poll_once(timeout=0)
+    assert len(bot.state["hits"]) == 20
+    clock[0] += 3601
+    bot.poll_once(timeout=0)
+    state = json.loads((root / "gateway" / "bot_state.json").read_text(encoding="utf-8"))
+    assert state["hits"] == {} and state["global"] == {}
+
+
+# ------------------------------------------------------------ terminal-safe previews
+
+def test_client_text_cannot_drive_the_owner_terminal():
+    from core.utils import terminal_safe
+    from symbiont_core import Shell
+    evil = "ok\x1b[2J\x1b]0;title\x07\x9b31m‮evil\nnext\tline"
+    shown = Shell._preview(evil.encode("utf-8"))
+    assert "\x1b" not in shown and "\x07" not in shown and "\x9b" not in shown
+    assert "‮" not in shown
+    assert "next\tline" in shown and "ok" in shown
+    assert terminal_safe("Gamarjoba, me var Nino") == "Gamarjoba, me var Nino"

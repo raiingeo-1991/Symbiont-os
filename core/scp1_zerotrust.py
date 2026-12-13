@@ -38,14 +38,18 @@ class SCP1ZeroTrust:
         return str(node_id) in self.trusted_nodes
 
     def verify(self, packet, max_age=300):
+        # Дешёвая проверка доверия до дорогой подписи: проверка подписи запускает
+        # openssl, и пакеты от незнакомых узлов не должны тратить на это батарею.
+        if not isinstance(packet, dict):
+            return False
+        if str(packet.get("node_id", "")) not in self.trusted_nodes:
+            return False
+
         if not SCP1.verify(packet, max_age=max_age):
             return False
 
         node_id = str(packet["node_id"])
         nonce = str(packet["nonce"])
-
-        if node_id not in self.trusted_nodes:
-            return False
 
         if not self.replay.check_and_store(node_id, nonce):
             return False
