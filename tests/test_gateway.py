@@ -46,6 +46,8 @@ class LLM:
     model = "fake"
 
     def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None):
+        if messages[0]["content"].startswith("You compare"):
+            return "SAME"                             # проверка смысла
         return "Dzień dobry, jestem Nino"
 
 

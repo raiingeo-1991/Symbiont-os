@@ -5728,6 +5728,10 @@ class Shell:
         print(self._work_line(w))
         if w["status"] in ("verified", "result_ready"):
             print("--- перевод ---"); print(self._preview(board.read_result(w["work_id"]), limit=1500))
+            back = getattr(pilot, "last_back_translation", None) if ok else None
+            if back:
+                print("--- обратный перевод (для проверки смысла) ---")
+                print(self._preview(back.encode("utf-8"), limit=1500))
         if w["status"] == "verified":
             print(f"  Проверки пройдены: {', '.join(w['proof']['checks'])} — клиенту ушло бы сразу.")
         elif w["mode"] == "with_owner" and ok:

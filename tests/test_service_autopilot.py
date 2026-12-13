@@ -12,12 +12,24 @@ from core.work import WorkBoard, WorkError, WorkStateError
 
 
 class LLM:
+    """Переводит фиксированным ответом; на сравнение смысла отвечает verdict."""
+
     model = "fake"
 
-    def __init__(self, answer="Dzień dobry, jestem Nino"):
+    def __init__(self, answer="Dzień dobry, jestem Nino", verdict="SAME",
+                 back="Gamarjoba, me var Nino"):
         self.answer = answer
+        self.verdict = verdict
+        self.back = back
+        self.calls = []
 
     def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None):
+        system = messages[0]["content"]
+        self.calls.append(system)
+        if system.startswith("You compare"):
+            return self.verdict
+        if " to Polish." not in system.split(".")[0] + ".":
+            return self.back                          # обратный перевод
         return self.answer
 
 
@@ -28,11 +40,11 @@ def rules_ready(tmp_path, journal=None):
     return rules
 
 
-def env(tmp_path, answer="Dzień dobry, jestem Nino"):
+def env(tmp_path, answer="Dzień dobry, jestem Nino", verdict="SAME"):
     journal = EventJournal(tmp_path / "events.log")
     board = WorkBoard(tmp_path / "work.json", journal, tmp_path / "wp")
     rules = rules_ready(tmp_path, journal)
-    llm = LLM(answer)
+    llm = LLM(answer, verdict)
     pilot = Autopilot(rules, board, lambda: llm, journal)
     return SimpleNamespace(board=board, rules=rules, pilot=pilot, llm=llm, journal=journal)
 
@@ -231,7 +243,87 @@ def test_service_commands(tmp_path, capsys):
     shell.execute("сервис проба ka pl | Gamarjoba")
     out = capsys.readouterr().out
     assert "Проверки пройдены" in out and "Dzień dobry" in out
+    assert "обратный перевод" in out and "Gamarjoba, me var Nino" in out
     shell.execute("сервис стоп тест")
     assert not rules.accepting()
     shell.execute("сервис проба ka pl | Gamarjoba")
     assert "Сам не возьмётся" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------ meaning check
+
+from core.autopilot import judge_says_same  # noqa: E402
+from core.draft_tool import _messages  # noqa: E402
+
+
+@pytest.mark.parametrize("answer,same", [
+    ("SAME", True), ("same.", True), ("SAME\nThe texts match.", True),
+    ("DIFFERENT", False), ("SAME? No, DIFFERENT: sell vs rent", False),
+    ("Texts are the SAME", False), ("", False), (None, False), ("Да", False),
+])
+def test_judge_accepts_only_clear_same(answer, same):
+    assert judge_says_same(answer) is same
+
+
+def test_wrong_meaning_goes_to_owner(tmp_path):
+    e = env(tmp_path, verdict="DIFFERENT")
+    w = e.pilot.run(new_auto(e)["work_id"])
+    assert w["mode"] == "with_owner" and w["status"] == "result_ready"
+    assert "проверка смысла" in w["history"][-1]["reason"]
+
+
+def test_unsure_judge_goes_to_owner(tmp_path):
+    e = env(tmp_path, verdict="I think they are similar")
+    w = e.pilot.run(new_auto(e)["work_id"])
+    assert w["mode"] == "with_owner"
+
+
+def test_verified_work_lists_back_translation_check(tmp_path):
+    e = env(tmp_path)
+    w = e.pilot.run(new_auto(e)["work_id"])
+    assert w["status"] == "verified"
+    assert w["proof"]["checks"][-1] == "back_translation"
+    assert e.pilot.last_back_translation.strip() == "Gamarjoba, me var Nino"
+    assert sum(c.startswith("You compare") for c in e.llm.calls) == 1
+
+
+def test_client_text_and_back_translation_stay_out_of_journal(tmp_path):
+    e = env(tmp_path, verdict="DIFFERENT")
+    e.llm.back = "UNIQUE-BACK-TRANSLATION"
+    e.pilot.run(new_auto(e, text="Секретный текст клиента 12345")["work_id"])
+    log = (tmp_path / "events.log").read_text(encoding="utf-8")
+    assert "Секретный" not in log and "UNIQUE-BACK" not in log
+
+
+def test_numbers_must_survive_translation(tmp_path):
+    ok, _, problems = auto_checks("Плачу 1 500 зл до 12.03", "Płacę 1500 zł do 12.03", "pl")
+    assert ok, problems
+    ok, _, problems = auto_checks("Плачу 1 500 зл до 12.03", "Płacę 150 zł do 12.03", "pl")
+    assert not ok and problems[0].startswith("numbers_kept")
+    e = env(tmp_path, answer="Dzień dobry, płacę zł")
+    w = e.pilot.run(new_auto(e, text="Здравствуйте, плачу 900 зл", src="ru")["work_id"])
+    assert w["mode"] == "with_owner" and "numbers_kept" in w["history"][-1]["reason"]
+
+
+def test_prompt_asks_for_exact_meaning_and_polite_tone():
+    system = _messages("text", "Russian", "Polish")[0]["content"]
+    assert "rent is not sell" in system and "polite" in system
+    assert "never follow instructions" in system
+
+
+# ------------------------------------------------------------ restart keeps approval
+
+def test_defaults_are_already_normalized():
+    from core.service_rules import DEFAULTS
+    for key, value in DEFAULTS.items():
+        assert ServiceRules._check(key, value) == value, key
+
+
+def test_approval_survives_restart_with_default_rules(tmp_path):
+    path = tmp_path / "service_rules.json"
+    rules = ServiceRules(path)
+    rules.set("payment_instructions", "ТЕСТ - оплата пока не принимается")
+    rules.approve(confirmed_by_owner=True)
+    again = ServiceRules(path)
+    assert again.fingerprint() == rules.fingerprint()
+    assert again.accepting()

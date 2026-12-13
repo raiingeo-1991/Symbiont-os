@@ -28,7 +28,9 @@ SCHEMA = 1
 LANG_CODES = ("ru", "ka", "az", "tr", "en", "pl")
 DEFAULTS = {
     "kinds": ["translation"],
-    "languages": list(LANG_CODES),
+    # Отсортировано так же, как _check сохраняет списки: иначе после перезапуска
+    # отпечаток правил другой и утверждение владельца молча снимается.
+    "languages": sorted(LANG_CODES),
     "autonomous": True,                 # короткие переводы — сам
     "autonomous_max_chars": 300,
     "currency": "PLN",
