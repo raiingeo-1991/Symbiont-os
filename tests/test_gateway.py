@@ -162,7 +162,8 @@ def test_bad_language_and_help(tmp_path):
     w.tg.message(3, "что ты умеешь?")
     cycle(w)
     texts = w.tg.texts(3)
-    assert "Языки:" in texts and "Я принимаю заказы на перевод" in texts
+    # Вопрос уходит Симу: без мандата client_replies он отвечает подсказкой.
+    assert "Языки:" in texts and "Чтобы заказать перевод" in texts
 
 
 def test_group_chats_are_ignored_and_files_explained(tmp_path):

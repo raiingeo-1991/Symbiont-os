@@ -32,14 +32,22 @@ CLIENT_RE = re.compile(r"^[0-9a-f]{16}$")
 WORK_RE = re.compile(r"^w[0-9a-f]{6}$")
 
 
+TM_NOTICE = ("Перевод собран из фраз, которые раньше проверил человек; "
+             "текст целиком человек не проверял.")
+
+
 class ServiceDesk:
-    def __init__(self, root, rules, work_board, autopilot, income, journal=None):
+    def __init__(self, root, rules, work_board, autopilot, income, journal=None,
+                 mandates=None, memory=None):
         self.dir = Path(root) / "gateway"
         self.inbox = self.dir / "inbox"
         self.outbox = self.dir / "outbox"
         self.claims_path = self.dir / "claims.json"
         self.rules, self.board, self.pilot, self.income = rules, work_board, autopilot, income
         self.journal = journal
+        # Закон, статья 18: мандаты и память переводов (могут отсутствовать).
+        self.mandates = mandates
+        self.memory = memory
         self.lock = threading.RLock()
         self._thread = None
         self._stop = threading.Event()
@@ -113,6 +121,8 @@ class ServiceDesk:
             return self._paid_claim(client, msg)
         if kind == "status":
             return self._status(client, msg)
+        if kind == "question":
+            return self._question(client, msg)
         raise ValueError(f"неизвестный тип {kind}")
 
     def _order(self, client, msg):
@@ -133,6 +143,9 @@ class ServiceDesk:
         if len(text) > rules["max_order_chars"]:
             self.say(client, f"Текст длиннее {rules['max_order_chars']} символов — разделите его на части.", reply_to)
             return None
+        from_memory = self._from_memory(client, src, dst, text, reply_to)
+        if from_memory is not None:
+            return from_memory
         machine, why = self.pilot.decide("translation", len(text), client=client)
         price = self.rules.price_cents(len(text), machine=machine)
         meta = {"src": src, "dst": dst, "client": client}
@@ -155,6 +168,54 @@ class ServiceDesk:
         if machine:
             w = self.pilot.run(w["work_id"])
         return w
+
+    def _from_memory(self, client, src, dst, text, reply_to):
+        """Мандат translation_memory: весь заказ из фраз, проверенных владельцем."""
+        if self.memory is None or self.mandates is None:
+            return None
+        if not self.mandates.authorize("translation_memory")[0]:
+            return None
+        translation = self.memory.lookup(src, dst, text)
+        if translation is None:
+            return None
+        ok, _why = self.mandates.use("translation_memory", {"chars": len(text), "pair": f"{src}-{dst}"})
+        if not ok:
+            return None
+        rules = self.rules.get()
+        price = self.rules.price_cents(len(text), machine=True)
+        meta = {"src": src, "dst": dst, "client": client}
+        fp = self.rules.fingerprint()
+        w = self.board.create("translation", text, mode="within_rules", origin="gateway",
+                              rules_fingerprint=fp, meta=meta, price_cents=price,
+                              currency=rules["currency"], title=f"{src}→{dst}")
+        self.board.start(w["work_id"])
+        self.board.submit_result(w["work_id"], translation.encode("utf-8"), produced_by="translation_memory")
+        w = self.board.verify_by_rules(w["work_id"], rules_fingerprint=fp,
+                                       checks=["translation_memory_all_phrases"])
+        self.say(client, (
+            f"Заказ {w['work_id']}: перевод {src}→{dst}, {len(text)} симв.\n"
+            f"{TM_NOTICE}\n"
+            f"Цена: {format_amount(price, rules['currency'])}.\n"
+            f"Как оплатить: {rules['payment_instructions']}\n"
+            f"После оплаты отправьте: /paid {w['work_id']} <номер платежа>\n"
+            f"Перевод придёт сюда после подтверждения оплаты."), reply_to)
+        self._event("service.order.received", {"work_id": w["work_id"], "machine": False,
+                                               "translation_memory": True,
+                                               "chars": len(text), "price_cents": price})
+        return w
+
+    def _question(self, client, msg):
+        """Мандат client_replies: ответ из правил сервиса; без мандата — подсказка."""
+        from core import client_replies
+        text = str(msg.get("text", ""))[:2000]
+        reply_to = str(msg.get("id", ""))[:64]
+        reply = None
+        if self.rules.accepting() and self.mandates is not None:
+            candidate = client_replies.answer(text, self.rules, format_amount)
+            if candidate and self.mandates.use("client_replies", {"intents": client_replies.intents(text)})[0]:
+                reply = candidate
+        self.say(client, reply or client_replies.help_text(text), reply_to)
+        return None
 
     def _own_work(self, client, work_id):
         if not WORK_RE.match(work_id or ""):
@@ -226,6 +287,7 @@ class ServiceDesk:
         client = (w.get("meta") or {}).get("client", "")
         if w["status"] == "verified":
             result = self.board.read_result(work_id).decode("utf-8", errors="replace")
+            self._learn(w, result)
             self.say(client, f"Перевод по заказу {work_id}:\n\n{result}")
             self.board.deliver(work_id)
         w = self.board.mark_paid(work_id, ref, self.income)
@@ -235,6 +297,19 @@ class ServiceDesk:
             self._save_claims(claims)
         self._event("service.order.closed", {"work_id": work_id})
         return w
+
+    def _learn(self, w, result):
+        """Память переводов учится только на переводах, проверенных владельцем."""
+        if self.memory is None or w.get("verified_by") != "owner" or w.get("kind") != "translation":
+            return
+        meta = w.get("meta") or {}
+        try:
+            source = self.board.read_input(w["work_id"]).decode("utf-8", errors="replace")
+            added = self.memory.learn(meta.get("src", ""), meta.get("dst", ""), source, result)
+            self._event("service.translation_memory.learned", {"work_id": w["work_id"], "phrases": added})
+        except Exception as exc:
+            self._event("service.translation_memory.error", {"work_id": w["work_id"],
+                                                            "error": type(exc).__name__})
 
     def decline(self, work_id, reason=""):
         w = self.board.get(work_id)

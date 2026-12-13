@@ -1,8 +1,8 @@
 {
   "law": "Закон Симбионта",
-  "version": "1.0",
+  "version": "1.1",
   "approved_by": "owner",
-  "approved_on": "2026-12-09",
+  "approved_on": "версия 1.0 — 2026-12-09; версия 1.1 — по утверждению владельцем",
   "human_text": "docs/LAW.md",
   "schema": "SLCA v0.1 section 5",
   "rules": [
@@ -426,6 +426,30 @@
       "authority": "owner_approved_law",
       "effective_from": "2026-12-09",
       "status": "approved"
+    },
+    {
+      "rule_id": "LAW-AUT-1",
+      "version": "1.0",
+      "principle_ref": "article-18",
+      "title": "Автономия по мандату",
+      "scope": [
+        "Mandates",
+        "EventJournal",
+        "ServiceDesk",
+        "Autopilot",
+        "NightWorker"
+      ],
+      "invariant": "Автономное действие выполняется только по утверждённому, действующему и не остановленному мандату своего вида в пределах суточного лимита и записывается событием autonomy.action со ссылкой на мандат; виды мандатов — только translation_memory, client_replies, night_review; жёсткое ядро (Закон, разрешения и доверие, защита, память, свой код, деньги, экстренное и физический мир) не разрешает ни один мандат",
+      "evidence_required": [
+        "journal",
+        "test"
+      ],
+      "verification_method": "read_only_check",
+      "severity": "critical",
+      "authority": "owner_approved_law",
+      "effective_from": "2026-12-13",
+      "status": "approved"
     }
-  ]
+  ],
+  "supersedes": "law/archive/law-v1.0.json"
 }

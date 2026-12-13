@@ -444,7 +444,8 @@ class MemoryVault:
         boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, 3.0)
         return boost
 
-    def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT):
+    def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True):
+        """Поиск. mark=False — только чтение: без отметки «вспоминалось» (для предпросмотров)."""
         fts_query = self._fts_query(query)
 
         with self.lock:
@@ -528,7 +529,8 @@ class MemoryVault:
 
         out = []
         for _, row in scored[:limit]:
-            self.mark_recall(row["memory_id"])
+            if mark:
+                self.mark_recall(row["memory_id"])
             out.append(self._to_record(row))
 
         return out

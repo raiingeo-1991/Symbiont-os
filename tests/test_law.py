@@ -76,7 +76,7 @@ def guard(project, tmp_path):
 
 def test_real_law_files_are_valid():
     fingerprint = law.LawBook(ROOT).fingerprint()
-    assert fingerprint["rules"] == 20 and fingerprint["version"] == "1.0"
+    assert fingerprint["rules"] == 21 and fingerprint["version"] == "1.1"
 
 
 @pytest.mark.parametrize("number, heading", [(1, "### Статья 1. Владелец решает"),
@@ -208,8 +208,9 @@ def test_every_rule_gets_a_status(guard, tmp_path):
     guard.approve()
     report = law.check_law(fake_sym(tmp_path, age=40), guard)
     rules = by_id(report)
-    assert len(rules) == 20
+    assert len(rules) == 21
     assert rules["LAW-BASE-1"]["status"] == law.HUMAN
+    assert rules["LAW-AUT-1"]["status"] in (law.PASS, law.UNKNOWN)
     assert rules["LAW-LAW-1"]["status"] == law.PASS
     assert rules["LAW-HIST-1"]["status"] == law.PASS
     assert rules["LAW-MEM-2"]["status"] == law.PASS

@@ -1181,6 +1181,9 @@ from core.quest_board import Quest, QuestBoardContext, QuestBoard  # noqa: E402,
 # ============================================================
 
 from core.economy import Economy, EconomyStateError  # noqa: E402,F401
+from core.mandates import KINDS as MANDATE_KINDS, MandateBook, MandateError  # noqa: E402,F401
+from core.translation_memory import TranslationMemory  # noqa: E402
+from core.night_schedule import NightReviewWorker  # noqa: E402
 from core.income_ledger import (  # noqa: E402,F401
     IncomeLedger, IncomeLedgerError, IncomeLedgerStateError, format_amount, parse_amount,
 )
@@ -1698,10 +1701,14 @@ class Symbiont:
                                     self.root / "work_private")
         # Этап 3: правила сервиса (утверждает владелец) и автопилот в их границах.
         self.service_rules = ServiceRules(self.root / "service_rules.json", self.journal)
+        # Закон, статья 18: автономия только по мандату владельца.
+        self.mandates = MandateBook(self.root / "mandates.json", self.journal)
         self.autopilot = Autopilot(self.service_rules, self.work_board,
                                    lambda: getattr(self, "llm_provider", None), self.journal)
+        self.translation_memory = TranslationMemory(self.root / "translation_memory.json")
         self.service_desk = ServiceDesk(self.root, self.service_rules, self.work_board,
-                                        self.autopilot, self.income, self.journal)
+                                        self.autopilot, self.income, self.journal,
+                                        mandates=self.mandates, memory=self.translation_memory)
 
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
@@ -2773,6 +2780,13 @@ class Symbiont:
             summary["pgi_suspicions"] = self.record_pgi_findings().get("recorded", 0)
         except Exception as exc:
             summary["pgi_error"] = type(exc).__name__
+        # Integration hardening: the joints between components, every cycle.
+        try:
+            from pgi.contracts import IntegrationChainProbe
+            from pgi.contracts.integration_chain import finding_keys
+            summary["integration_findings"] = finding_keys(IntegrationChainProbe.from_symbiont(self).check())
+        except Exception as exc:
+            summary["integration_error"] = type(exc).__name__
         # Law, articles 15–17: the Law's hash and the journal are checked every cycle.
         try:
             law_report = self.law_check(record=True)
@@ -2813,6 +2827,11 @@ class Symbiont:
             self.permissions, self.journal, smsa=self.smsa, smsa_requested=self.smsa_requested,
             permission_map=self.smsa_permission_map, policy_path=self.root / "security_policy.json",
         ).check())
+        try:
+            from pgi.contracts import IntegrationChainProbe
+            reports.append(IntegrationChainProbe.from_symbiont(self).check())
+        except Exception:
+            pass
         return reports
 
     def record_pgi_findings(self):
@@ -3010,6 +3029,62 @@ class Symbiont:
         if started and lifecycle is not None:
             try:
                 lifecycle.register("service_desk", self.service_desk.stop)
+            except Exception:
+                pass
+        return started
+
+    def memory_v2_preview(self, question=None, limit=8):
+        """Что сделал бы Memory V2 с настоящей памятью — только чтение, ничего не пишет.
+
+        Строит временный индекс в памяти процесса; хранилище не меняется, отметки
+        «вспоминалось» не ставятся. Нужен, чтобы решить о включении на данных.
+        """
+        from datetime import datetime, timezone
+        from core.memory_v2_runtime import MemoryV2Runtime, vault_importance
+        runtime = MemoryV2Runtime(self.memory, enabled=True, shadow=True)
+        refreshed = runtime.refresh()
+        records = self.memory.all_memories()
+        own = [r for r in records if (r.source or "") == "symbiont" and (r.kind or "") == "dialog"]
+        out = {"records": len(records), "own_replies": len(own), "indexed": refreshed.get("indexed", 0),
+               "added": [], "generalizations": [], "fading": []}
+        if question:
+            base = self.memory.search(question, limit=MAX_MEMORY_RESULTS, mark=False)
+            seen = {str(m.memory_id) for m in base}
+            free = max(0, MAX_MEMORY_RESULTS - len(base))
+            extra = runtime.search_records(question, limit=free * 3, exclude_ids=seen, mark_recall=False)
+            out["found"] = [m.text for m in base]
+            out["added"] = [m.text for m in extra[:free]]
+        owner_texts = [r.text for r in records if (r.source or "") != "symbiont" and r.text]
+        reflection = runtime.reflect(owner_texts)
+        consolidated = runtime.consolidate(reflection)
+        if consolidated is not None:
+            out["generalizations"] = [c.content for c in consolidated.accepted][:limit]
+        now = datetime.now(timezone.utc)
+        scored = []
+        for r in records:
+            try:
+                created = datetime.fromisoformat(str(r.created_at).replace("Z", "+00:00"))
+                age = max(0.0, (now - created).total_seconds())
+            except Exception:
+                age = 0.0
+            res = runtime.decay_score(importance=vault_importance(r.importance), activation=1.0,
+                                      age_seconds=age, recall_count=int(getattr(r, "recall_count", 0) or 0))
+            scored.append((res.priority, r))
+        scored.sort(key=lambda item: item[0])
+        out["fading"] = [(round(p, 2), r.text, r.importance, r.source) for p, r in scored[:limit]]
+        return out
+
+    def start_night_review(self):
+        """Ночной разбор по расписанию — работает, только пока действует мандат night_review."""
+        worker = getattr(self, "night_review", None)
+        if worker is None:
+            worker = self.night_review = NightReviewWorker(self.mandates, self.night_worker,
+                                                           self.memory, self.journal)
+        started = worker.start()
+        lifecycle = getattr(self, "background_lifecycle", None)
+        if started and lifecycle is not None:
+            try:
+                lifecycle.register("night_review", worker.stop)
             except Exception:
                 pass
         return started
@@ -3646,6 +3721,14 @@ class Symbiont:
 # SHELL
 # ============================================================
 
+def _integration_probe(sym):
+    try:
+        from pgi.contracts import IntegrationChainProbe
+    except Exception:
+        return None
+    return IntegrationChainProbe.from_symbiont(sym)
+
+
 class Shell:
     COMMANDS = {
         'exit': "_cmd_exit",
@@ -3703,6 +3786,10 @@ class Shell:
         'порог': "_cmd_threshold",
         'работа': "_cmd_work",
         'сервис': "_cmd_service",
+        'мандат': "_cmd_mandate",
+        'память2': "_cmd_memory_v2",
+        'memory2': "_cmd_memory_v2",
+        'mandate': "_cmd_mandate",
         'service': "_cmd_service",
         'перенос': "_cmd_transfer",
         'transfer': "_cmd_transfer",
@@ -3807,6 +3894,14 @@ class Shell:
                 print("[сервис] принимает заказы из шлюза (сервис — подробности)")
         except AttributeError:
             pass
+        try:
+            mandates = getattr(self.sym, "mandates", None)
+            if mandates is not None and self.sym.start_night_review():
+                active = [m["kind"] for m in mandates.status()["mandates"] if m["active"]]
+                if active:
+                    print("[автономия] действуют мандаты: " + ", ".join(active) + " (мандат — подробности)")
+        except AttributeError:
+            pass
         if self.sym.start_autonomous_immunity():
             hours = self.sym.immunity_worker.interval_seconds / 3600
             print(f"[иммунитет] автономная проверка включена: каждые {hours:g} ч "
@@ -3886,6 +3981,10 @@ class Shell:
         cmd, _, arg = raw.partition(" "); cmd = cmd.lower()
         if raw and cmd not in self.READ_ONLY_COMMANDS:
             self._touch_owner()
+        worker = getattr(self.sym, "night_review", None)
+        notice = worker.take_notice() if worker is not None and hasattr(worker, "take_notice") else None
+        if notice:
+            print(notice)
         method_name = self.COMMANDS.get(cmd)
         if not self._transferred_guard(cmd if method_name is not None else ""):
             return True
@@ -4119,13 +4218,15 @@ class Shell:
             return self._cmd_pgi_chain("continuity")
         if sub in ("permissions", "разрешения"):
             return self._cmd_pgi_chain("permissions")
+        if sub in ("integration", "стыки", "связи"):
+            return self._cmd_pgi_chain("integration")
         if sub in ("all", "всё", "все"):
             return self._cmd_pgi_all()
         if sub.split(" ", 1)[0] in ("validate", "проверить"):
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -4400,6 +4501,10 @@ class Shell:
         return True
 
     PGI_CHAINS = {
+        "integration": (
+            "Стыки компонентов (сервис, шлюз, сеть, мандаты, экономика, перезапуск)",
+            lambda sym: _integration_probe(sym),
+        ),
         "immune": (
             "EventJournal -> ImmuneMemory -> SIS",
             lambda sym: PGIImmuneChainProbe(
@@ -4481,7 +4586,7 @@ class Shell:
     def _cmd_pgi_all(self):
         """Read-only: every PGI chain check, one after another."""
         self._cmd_pgi_transition()
-        for name in ("immune", "continuity", "permissions"):
+        for name in ("immune", "continuity", "permissions", "integration"):
             print()
             self._cmd_pgi_chain(name)
         return True
@@ -4530,6 +4635,10 @@ class Shell:
             where = f"{item.get('transition')}: " if item.get("transition") else ""
             record = f" ({item['record_id']})" if item.get("record_id") is not None else ""
             print(f"  - {item['status']}: {where}{item['reason']}{record}")
+            if str(report.get("version", "")).startswith("PGI-INTEGRATION"):
+                from pgi.contracts.integration_chain import EXPLAIN_RU
+                if item["reason"] in EXPLAIN_RU:
+                    print(f"      {EXPLAIN_RU[item['reason']]}")
         if len(findings) > 20:
             print(f"  ... и ещё {len(findings) - 20}")
 
@@ -4684,6 +4793,14 @@ class Shell:
         if worker is None:
             return
         for alert in worker.pop_alerts():
+            if alert.get("integration"):
+                from pgi.contracts.integration_chain import explain
+                print("[иммунитет] Нарушен стык компонентов:")
+                for key in alert["integration"]:
+                    print(f"  - {explain(key)}")
+                print("  Подробности: pgi стыки")
+                if alert.get("reason") == "integration":
+                    continue
             print(f"[иммунитет] ВНИМАНИЕ: {alert.get('reason')} "
                   f"(кандидатов: {alert.get('candidate_count')}, "
                   f"сбоев целостности: {alert.get('integrity_fail')}). "
@@ -5676,6 +5793,105 @@ class Shell:
 Как платить клиенту, пиши сам здесь, в Термуксе (не в чате с ИИ):
   сервис настроить payment_instructions BLIK на номер …"""
 
+    def _cmd_memory_v2(self, arg):
+        """Предпросмотр Memory V2 на настоящей памяти. Ничего не записывает."""
+        try:
+            data = self.sym.memory_v2_preview((arg or "").strip() or None)
+        except Exception as exc:
+            print(f"  Memory V2: ошибка {type(exc).__name__}: {exc}"); return True
+        share = (100 * data["own_replies"] // data["records"]) if data["records"] else 0
+        print(f"[Memory V2] предпросмотр — только чтение, память не меняется")
+        print(f"  Воспоминаний: {data['records']}, из них ответов самого Сима: {data['own_replies']} ({share}%)")
+        if "found" in data:
+            print(f"  Обычный поиск нашёл: {len(data['found'])}")
+            for text in data["found"][:5]:
+                print(f"    • {' '.join(text.split())[:90]}")
+            if data["added"]:
+                print(f"  Memory V2 добавил бы ещё {len(data['added'])} по ассоциации:")
+                for text in data["added"]:
+                    print(f"    + {' '.join(text.split())[:90]}")
+            else:
+                print("  Memory V2 ничего бы не добавил.")
+        if data["generalizations"]:
+            print("  Предложил бы обобщить (из твоих слов):")
+            for text in data["generalizations"]:
+                print(f"    ≈ {' '.join(text.split())[:110]}")
+        else:
+            print("  Обобщений не нашёл — мало повторяющихся наблюдений.")
+        if data["fading"]:
+            print("  Первые кандидаты на забывание (ничего не удаляется):")
+            for priority, text, importance, source in data["fading"]:
+                who = "Сим" if source == "symbiont" else "ты"
+                print(f"    - {priority:.2f} [важн. {importance}, {who}] {' '.join(text.split())[:70]}")
+        print("  С вопросом: память2 <вопрос> — сравнение поиска с Memory V2 и без")
+        return True
+
+    def _cmd_mandate(self, arg):
+        """Мандаты автономии (Закон, статья 18). Утверждает и снимает только владелец."""
+        book = getattr(self.sym, "mandates", None)
+        if book is None:
+            print("Мандаты недоступны в этой сборке."); return True
+        words = (arg or "").strip().split()
+        sub = words[0].lower() if words else ""
+        try:
+            if sub in ("", "статус", "status"):
+                st = book.status()
+                if st["stopped"]:
+                    print(f"  СТОП-КРАН: {st['stop_reason']} (снова включить: мандат старт)")
+                if st["quarantined"]:
+                    print(f"  Файл мандатов был испорчен и отложен: {st['quarantined']}")
+                for m in st["mandates"]:
+                    if not m["configured"]:
+                        state = "не задан"
+                    elif m["active"]:
+                        state = f"действует до {m['expires_on']}, сегодня {m['used_today']} из {m['daily_limit']}"
+                    else:
+                        state = f"не действует: {m['reason']}"
+                    print(f"  {m['kind']:<19} {state}\n      {m['what']}")
+                print("  Задать: мандат настроить <вид> [лимит в сутки] [дней]; затем: мандат утвердить <вид>")
+                return True
+            if sub in ("настроить", "set"):
+                if len(words) < 2:
+                    print("Usage: мандат настроить <вид> [лимит в сутки] [дней]"); return True
+                limit = int(words[2]) if len(words) > 2 else None
+                days = int(words[3]) if len(words) > 3 else 30
+                m = book.configure(words[1], limit, days)
+                print(f"  {m['kind']}: до {m['daily_limit']} в сутки, до {m['expires_on']}. "
+                      f"Пока НЕ утверждён: мандат утвердить {m['kind']}")
+                return True
+            if sub in ("утвердить", "approve"):
+                if len(words) < 2:
+                    print("Usage: мандат утвердить <вид>"); return True
+                kind = words[1]
+                m = next((x for x in book.status()["mandates"] if x["kind"] == kind), None)
+                if m is None or not m["configured"]:
+                    print(f"  Сначала: мандат настроить {kind}"); return True
+                print(f"  {kind}: {m['what']}")
+                print(f"  Лимит: {m['daily_limit']} в сутки. Срок: до {m['expires_on']}. Закон, статья 18.")
+                answer = self._ask_owner("Ты, владелец, разрешаешь Симу делать это самому в этих "
+                                         "границах? (да / нет)")
+                if str(answer).strip().lower() not in ("да", "д", "yes"):
+                    self._say_as_sim("Хорошо, не утверждаю."); return True
+                book.approve(kind, confirmed_by_owner=True)
+                print(f"  Мандат {kind} утверждён. Остановить всё: мандат стоп")
+                return True
+            if sub in ("отозвать", "revoke"):
+                if len(words) < 2:
+                    print("Usage: мандат отозвать <вид>"); return True
+                book.revoke(words[1]); print(f"  Мандат {words[1]} отозван.")
+                return True
+            if sub in ("стоп", "stop"):
+                book.stop(" ".join(words[1:])); print("  Стоп-кран: вся автономия по мандатам остановлена.")
+                return True
+            if sub in ("старт", "start"):
+                book.start(confirmed_by_owner=True); print("  Мандаты снова действуют (в своих границах).")
+                return True
+            print("Usage: мандат | мандат настроить <вид> [лимит] [дней] | мандат утвердить <вид> | "
+                  "мандат отозвать <вид> | мандат стоп | мандат старт")
+        except (MandateError, ValueError) as exc:
+            print(f"  {exc}")
+        return True
+
     def _threshold_currency_warning(self, service_currency):
         """Порог дохода считает только свою валюту: доход сервиса в другой
         валюте в порог не попадёт никогда."""
@@ -5743,6 +5959,21 @@ class Shell:
                     print("Не утверждено."); return True
                 rules.approve(confirmed_by_owner=True)
                 print(f"Правила утверждены ({rules.fingerprint()}).")
+                return True
+            if sub in ("память", "memory"):
+                tm = getattr(self.sym, "translation_memory", None)
+                if tm is None:
+                    print("  Памяти переводов нет в этой сборке."); return True
+                if rest.lower() in ("очистить", "clear"):
+                    answer = self._ask_owner("Очистить память переводов? Фразы, проверенные тобой, "
+                                             "забудутся. (да / нет)")
+                    if str(answer).strip().lower() in ("да", "д", "yes"):
+                        print(f"  Забыто фраз: {tm.forget_all()}.")
+                    return True
+                st = tm.status()
+                print(f"  Память переводов: {st['phrases']} проверенных тобой фраз "
+                      "(исходник клиента хранится только как хеш).")
+                print("  Переводит сама только по мандату translation_memory. Очистить: сервис память очистить")
                 return True
             if sub in ("стоп", "stop"):
                 rules.stop(rest)
@@ -5993,6 +6224,8 @@ class Shell:
   name / alias / style / role / trait
   body [register|battery] <...>
   сеть [старт|стоп]   — P2P: состояние, запустить после разрешений, остановить
+  мандат [настроить|утвердить|отозвать|стоп|старт] — автономия по Закону, статья 18
+  память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>
   tools / tool <name> / decide <s>|<o1>|<o2>
   sync — snapshot памяти

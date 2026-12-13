@@ -18,6 +18,27 @@ class EconomyStateError(RuntimeError):
     """Persisted economy state is unreadable or invalid."""
 
 
+import math
+
+# Потолок одной операции и баланса. NaN, бесконечность или переполнение
+# в кошельке записались бы на диск, и при следующем запуске Economy отказалась
+# бы загружаться — Сим не стартовал бы вовсе.
+MAX_AMOUNT = 1e12
+
+
+def _valid_amount(value):
+    """Число > 0, конечное, не больше MAX_AMOUNT; иначе None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(amount) or amount <= 0 or amount > MAX_AMOUNT:
+        return None
+    return amount
+
+
 class Economy:
     def __init__(self, path, journal):
         self.path = path; self.journal = journal; self.lock = threading.RLock()
@@ -220,17 +241,23 @@ class Economy:
             self.last_outbox_error = f"{type(exc).__name__}: {exc}"
             return False
 
+    def _fits(self, incoming):
+        """Баланс и итог поступлений останутся конечными и в пределах."""
+        return (self.wallet.balance + incoming <= MAX_AMOUNT
+                and math.isfinite(self.wallet.lifetime_received + incoming))
+
     def credit(self, amount, reason):
-        amount = float(amount)
-        if amount <= 0: raise ValueError("Credit > 0")
+        amount = _valid_amount(amount)
+        if amount is None: raise ValueError("Credit > 0, конечное, не больше MAX_AMOUNT")
         with self.lock:
+            if not self._fits(amount): raise ValueError("Баланс вышел бы за MAX_AMOUNT")
             self.wallet.balance += amount
             self.wallet.lifetime_received += amount
             self._commit_event("economy.credit", {"amount": amount, "reason": reason})
 
     def debit(self, amount, reason):
-        amount = float(amount)
-        if amount <= 0: raise ValueError("Debit > 0")
+        amount = _valid_amount(amount)
+        if amount is None: raise ValueError("Debit > 0, конечное, не больше MAX_AMOUNT")
         with self.lock:
             if amount > self.wallet.balance: return False
             self.wallet.balance -= amount
@@ -253,9 +280,9 @@ class Economy:
                       creator_type="personal", worker_type="personal",
                       currency=None, expires_at=None, proof=None):
         quest_id = str(quest_id)
-        reward = float(reward)
+        reward = _valid_amount(reward)
 
-        if not quest_id or reward <= 0:
+        if not quest_id or reward is None:
             return False
 
         with self.lock:
@@ -471,7 +498,7 @@ class Economy:
             except (TypeError, ValueError):
                 return False
 
-            if execution_reward <= 0:
+            if _valid_amount(execution_reward) is None:
                 return False
 
             # Bind payment to the persisted execution proof.
@@ -497,6 +524,9 @@ class Economy:
                 return False
 
             if quest_id in self.payments:
+                return False
+
+            if not self._fits(execution_reward):
                 return False
 
             # The persisted execution proof, not the incoming packet,

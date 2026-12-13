@@ -11,6 +11,21 @@ from .knowledge_consolidation import KnowledgeConsolidation
 from .memory_decay import MemoryDecay
 
 
+def vault_importance(value) -> float:
+    """MemoryVault хранит важность 1–10, слой забывания ждёт 0–1.
+
+    Без перевода шкалы всё ≥ 1 обрезалось до 1.0: правило владельца (10) и
+    случайная фраза (5) весили при забывании одинаково.
+    """
+    try:
+        value = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if value > 1.0:
+        value = value / 10.0
+    return max(0.0, min(value, 1.0))
+
+
 class MemoryV2Runtime:
     """
     Safe orchestration layer for the new memory architecture.
@@ -344,8 +359,8 @@ class MemoryV2Runtime:
         scored = 0
 
         for record in records:
-            importance = float(
-                getattr(record, "importance", 0.0) or 0.0
+            importance = vault_importance(
+                getattr(record, "importance", 0.0)
             )
             activation = float(
                 getattr(record, "activation", 0.0) or 0.0

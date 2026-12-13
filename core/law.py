@@ -468,6 +468,25 @@ def _check_history(sym, guard):
     return _result(DEVIATION, "журнал событий повреждён — история не объявляется достоверной")
 
 
+def _check_autonomy(sym, guard):
+    """Статья 18: каждое автономное действие — по действующему мандату, в лимите."""
+    from core.mandates import KINDS, check_journal
+    journal = getattr(sym, "journal", None)
+    book = getattr(sym, "mandates", None)
+    if journal is None or book is None:
+        return _result(UNKNOWN, "журнал или книга мандатов недоступны")
+    unknown = [k for k in (book.data.get("mandates") or {}) if k not in KINDS]
+    if unknown:
+        return _result(DEVIATION, "в книге мандатов виды вне Закона: " + ", ".join(unknown))
+    problems, actions = check_journal(journal.all_events())
+    if problems:
+        shown = "; ".join(problems[:5]) + (f" и ещё {len(problems) - 5}" if len(problems) > 5 else "")
+        return _result(DEVIATION, shown)
+    active = [m["kind"] for m in book.status()["mandates"] if m["active"]]
+    state = ("действуют: " + ", ".join(active)) if active else "действующих мандатов нет"
+    return _result(PASS, f"автономных действий {actions}, все по мандатам и в лимитах; {state}")
+
+
 CHECKS = {
     "LAW-BASE-1": _check_foundation,
     "LAW-OWN-1": _check_owner_decides,
@@ -489,6 +508,7 @@ CHECKS = {
     "LAW-LAW-1": _check_law_itself,
     "LAW-IMM-1": _check_immunity,
     "LAW-HIST-1": _check_history,
+    "LAW-AUT-1": _check_autonomy,
 }
 
 
@@ -522,7 +542,8 @@ def check_law(sym, guard):
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     report["counts"] = counts
     report["alarm"] = state in (CHANGED, BROKEN) or any(
-        item["status"] == DEVIATION and item["rule_id"] in ("LAW-HIST-1", "LAW-MEM-2", "LAW-LAW-1")
+        item["status"] == DEVIATION and item["rule_id"] in ("LAW-HIST-1", "LAW-MEM-2", "LAW-LAW-1",
+                                                            "LAW-AUT-1")
         for item in report["rules"])
     return report
 

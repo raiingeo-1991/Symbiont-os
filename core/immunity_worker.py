@@ -32,6 +32,7 @@ class ImmunityWorker:
         self._last_summary = None
         self._last_duration = None
         self._previous_candidates = None
+        self._previous_integration = None
         self._runs = 0
         self._alerts = []
 
@@ -98,6 +99,14 @@ class ImmunityWorker:
             self._runs += 1
         if previous is not None and candidates > previous:
             reasons.append("new_candidates")
+        # Integration hardening: a joint that broke since the last cycle is news for the owner.
+        current = set(summary.get("integration_findings") or [])
+        with self._lock:
+            seen = self._previous_integration
+            self._previous_integration = current
+        new_integration = sorted(current - (seen or set()))
+        if new_integration:
+            reasons.append("integration")
 
         try:
             self.journal.append("immunity.cycle.completed", {
@@ -115,6 +124,7 @@ class ImmunityWorker:
                 "previous_candidate_count": previous,
                 "integrity_fail": summary.get("integrity_fail", 0),
                 "errors": list(summary.get("errors") or [])[:5],
+                "integration": new_integration[:10],
             })
         return summary
 

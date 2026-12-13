@@ -21,6 +21,8 @@ EXPECTED_COMMANDS = {
     "перенос", "transfer",
     "сервис", "service",
     "сеть", "network",
+    "мандат", "mandate",
+    "память2", "memory2",
 }
 
 

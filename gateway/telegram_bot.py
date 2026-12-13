@@ -173,9 +173,13 @@ class Gateway:
             self.send(chat_id, "Я понимаю только текст. Файлы и фото пока не принимаю.")
             return
         kind, data = parse(text[:MAX_TEXT])
-        if kind == "help" or kind == "unknown":
+        if kind == "help":
             self.send(chat_id, HELP)
             return
+        if kind == "unknown":
+            # Вопрос клиента уходит Симу: по мандату client_replies он ответит из
+            # правил сервиса (цена, языки, оплата, сроки), без мандата — подсказкой.
+            kind, data = "question", {"text": text[:2000]}
         if kind == "order":
             if not data["text"]:
                 self.send(chat_id, "Под строкой с языками пришлите текст для перевода.")
@@ -195,6 +199,8 @@ class Gateway:
             self._to_inbox({"type": "paid_claim", "client": code, **data, "at": self.now()})
         elif kind == "status":
             self._to_inbox({"type": "status", "client": code, **data, "at": self.now()})
+        elif kind == "question":
+            self._to_inbox({"type": "question", "client": code, **data, "at": self.now()})
 
     def poll_once(self, timeout=25):
         resp = self.http("getUpdates", {"offset": self.state["offset"], "timeout": timeout,

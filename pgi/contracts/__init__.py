@@ -8,6 +8,7 @@ from .forecasts import ForecastLedger, ForecastLedgerError
 from .immune_chain import ImmuneChainProbe
 from .continuity_chain import ContinuityChainProbe
 from .permission_chain import PermissionChainProbe
+from .integration_chain import IntegrationChainProbe
 from .solution_check import SolutionCheck
 
 __all__ = [
@@ -16,6 +17,6 @@ __all__ = [
     "MemoryJournalProbe", "default_contract",
     "gradient", "evaluate_scenarios", "evaluate_report_scenarios",
     "ForecastLedger", "ForecastLedgerError",
-    "ImmuneChainProbe", "ContinuityChainProbe", "PermissionChainProbe",
+    "ImmuneChainProbe", "ContinuityChainProbe", "PermissionChainProbe", "IntegrationChainProbe",
     "SolutionCheck",
 ]
