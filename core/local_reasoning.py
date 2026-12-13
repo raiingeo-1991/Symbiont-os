@@ -113,7 +113,8 @@ def is_question(text):
 
 
 def is_rule_statement(text):
-    return bool(text) and not is_question(text) and split_rule(text) is not None
+    return (bool(text) and not is_question(text) and not COURTESY_CONDITION.match(str(text))
+            and split_rule(text) is not None)
 
 
 def norm(text):
@@ -323,6 +324,12 @@ def split_conditions(text):
 # Правила
 # ------------------------------------------------------------
 
+NON_DECIMAL_COMMA = re.compile(r"(?<!\d),|,(?!\d)")
+# Вежливые обороты («если хочешь, расскажи…») — просьба, а не правило владельца.
+COURTESY_CONDITION = re.compile(
+    r"^\s*(если|когда)\s+(?:тебе\s+|вам\s+)?(?:не\s+)?(хочешь|хотите|можешь|можете|"
+    r"не\s+сложно|не\s+трудно|удобно|интересно|есть\s+время|получится|нужно\s+будет)\b",
+    re.IGNORECASE)
 RULE_HEAD = re.compile(r"^\s*(если|когда|в случае,? если|в случае|при)\s+", re.IGNORECASE)
 RULE_TAIL = re.compile(r"^(.+?),?\s+(?:если|когда)\s+(.+)$", re.IGNORECASE)
 
@@ -336,8 +343,10 @@ def split_rule(text):
         m = re.search(r",\s*то\s+|\s+то\s+", rest)
         if m:
             return rest[:m.start()], rest[m.end():]
-        if "," in rest:
-            cond, cons = rest.split(",", 1)
+        # Запятая внутри числа («ниже 1,5 бар») — не граница условия.
+        parts = NON_DECIMAL_COMMA.split(rest, 1)
+        if len(parts) == 2:
+            cond, cons = parts
             return cond, cons
         if head.group(1).lower() == "при":
             toks = tokens(rest)
@@ -399,7 +408,8 @@ def parse_rule(text, known=None, ref=None):
 # Факты
 # ------------------------------------------------------------
 
-SEGMENT_SPLIT = re.compile(r"[.;!?]+|,\s*(?:а|но)\s+|\n+")
+# Точка между цифрами — часть числа («1.5 бар»), а не конец предложения.
+SEGMENT_SPLIT = re.compile(r"(?<!\d)\.+|\.+(?!\d)|[;!?]+|,\s*(?:а|но)\s+|\n+")
 
 
 def extract_facts(text, created_at, known, ref=None, derived_from=None, only_numbers=False):

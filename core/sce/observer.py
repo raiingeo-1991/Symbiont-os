@@ -194,6 +194,14 @@ def memory_ref(mem: dict) -> Tuple[str, str]:
             digest({"text": mem["text"], "kind": mem["kind"], "source": mem["source"]}))
 
 
+def is_own_reply(mem: dict) -> bool:
+    """Ответ Сима в разговоре — эхо слов владельца и шаблонов ответа
+    («Статус: …», «Почему: …»). Понятий и связей из него не берём, иначе Сим
+    учится на собственных заголовках. Заметки рефлексии и ночного анализа —
+    другие виды записей, их это не касается."""
+    return (mem.get("source") or "").strip() == "symbiont" and (mem.get("kind") or "") == "dialog"
+
+
 def ingest_memory(store: KnowledgeStore, mem: dict, known: Dict[str, str],
                   ents: Optional[List[Tuple[str, str, bool]]] = None) -> bool:
     """Учесть одну запись памяти. False — уже учтена раньше.
@@ -204,7 +212,7 @@ def ingest_memory(store: KnowledgeStore, mem: dict, known: Dict[str, str],
     ref, fp = memory_ref(mem)
     if store.ingested.get(ref) == fp:
         return False
-    if lr.is_question(mem["text"]):
+    if lr.is_question(mem["text"]) or is_own_reply(mem):
         store.mark_ingested(ref, fp)
         return True
     if ents is None:
@@ -252,8 +260,9 @@ def observe(memory_path: Path, store: KnowledgeStore) -> ObservationReport:
     report.records_seen = len(memories)
 
     for mem in memories:
-        ents = _entities(mem["text"], known)
-        mentions[mem["memory_id"]] = [] if lr.is_question(mem["text"]) else ents
+        ents = [] if is_own_reply(mem) else _entities(mem["text"], known)
+        mentions[mem["memory_id"]] = ([] if lr.is_question(mem["text"]) or is_own_reply(mem)
+                                      else ents)
         if ingest_memory(store, mem, known, ents=ents):
             report.records_new += 1
 

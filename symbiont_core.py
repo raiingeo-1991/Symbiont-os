@@ -3861,9 +3861,31 @@ class Shell:
             return True
         return self.require_primary()
 
+    OWNER_TOUCH_INTERVAL = 60.0
+
+    def _touch_owner(self):
+        """Владелец что-то ввёл — он активен. Пишем на диск не чаще раза в минуту."""
+        devices = getattr(self.sym, "devices", None)
+        if devices is None or not callable(getattr(devices, "touch_owner", None)):
+            return
+        now = time.monotonic()
+        last = getattr(self, "_owner_touched_at", None)
+        if last is not None and now - last < self.OWNER_TOUCH_INTERVAL:
+            return
+        self._owner_touched_at = now
+        try:
+            devices.touch_owner()
+        except Exception:
+            pass                                # учёт активности не должен ронять команды
+
+    # Команды, которые обещают ничего не сохранять: активность владельца не пишется.
+    READ_ONLY_COMMANDS = frozenset({"pgi"})
+
     def execute(self, raw):
         raw = clean_input(raw)
         cmd, _, arg = raw.partition(" "); cmd = cmd.lower()
+        if raw and cmd not in self.READ_ONLY_COMMANDS:
+            self._touch_owner()
         method_name = self.COMMANDS.get(cmd)
         if not self._transferred_guard(cmd if method_name is not None else ""):
             return True
