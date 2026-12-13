@@ -207,11 +207,30 @@ class IntegrationChainProbe:
             add(cid, "inbox", TransitionStatus.DEVIATION, "INBOX_NOT_PROCESSED", files=len(old_in))
         else:
             add(cid, "inbox", TransitionStatus.PASS, "INBOX_FRESH")
+        failed = list(desk.failed_messages()) if hasattr(desk, "failed_messages") else []
+        if failed:
+            add(cid, "inbox_failed", TransitionStatus.SUSPECTED, "INBOX_MESSAGES_FAILED", files=len(failed))
+        else:
+            add(cid, "inbox_failed", TransitionStatus.PASS, "NO_FAILED_MESSAGES")
+        corrupt = sorted(Path(desk.dir).glob("bot_state.json.corrupt-*")) if Path(desk.dir).is_dir() else []
+        if corrupt:
+            add(cid, "gateway_state", TransitionStatus.SUSPECTED, "GATEWAY_STATE_WAS_CORRUPT", files=len(corrupt))
+        else:
+            add(cid, "gateway_state", TransitionStatus.PASS, "GATEWAY_STATE_INTACT")
         old_out = stale(desk.outbox)
         if old_out:
             add(cid, "outbox", TransitionStatus.SUSPECTED, "OUTBOX_NOT_DELIVERED", files=len(old_out))
         else:
             add(cid, "outbox", TransitionStatus.PASS, "OUTBOX_FRESH")
+        try:
+            sent = desk._deliveries() if hasattr(desk, "_deliveries") else {}
+            stuck = [wid for wid in sent if (desk.board.get(wid) or {}).get("status") == "verified"]
+        except Exception:
+            stuck = []
+        if stuck:
+            add(cid, "delivery", TransitionStatus.SUSPECTED, "DELIVERY_SENT_NOT_CLOSED", works=len(stuck))
+        else:
+            add(cid, "delivery", TransitionStatus.PASS, "DELIVERIES_CLOSED")
         try:
             waiting = 0
             for work, claim in desk.orders():
@@ -286,7 +305,8 @@ class IntegrationChainProbe:
 
     def _quarantine(self, add):
         cid = QUARANTINE.contract_id
-        for name, obj in (("mandates", self.mandates), ("translation_memory", self.translation_memory)):
+        for name, obj in (("mandates", self.mandates), ("translation_memory", self.translation_memory),
+                          ("service_desk", self.service_desk)):
             if obj is None:
                 continue
             if getattr(obj, "quarantined", None):
@@ -349,6 +369,9 @@ EXPLAIN_RU = {
     "NIGHT_REVIEW_WORKER_STOPPED": "мандат ночного разбора действует, а разбор не запущен",
     "WALLET_NOT_FINITE": "в кошельке испорченное число — Сим может не запуститься",
     "STATE_FILE_QUARANTINED": "файл состояния был испорчен и отложен",
+    "INBOX_MESSAGES_FAILED": "есть сообщения клиентов, которые не удалось обработать (сервис сбои)",
+    "GATEWAY_STATE_WAS_CORRUPT": "состояние шлюза было испорчено; восстановлено из копии или шлюз остановлен",
+    "DELIVERY_SENT_NOT_CLOSED": "перевод клиенту ушёл, но заказ не закрыт — повтори «сервис оплачено»",
     "CHECK_FAILED": "проверку не удалось выполнить",
 }
 

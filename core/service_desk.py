@@ -24,7 +24,9 @@ import uuid
 from pathlib import Path
 
 from core.income_ledger import format_amount
-from core.utils import atomic_write, now_iso
+from core.utils import atomic_write, now_iso, quarantine_file
+
+MAX_FAILED = 500
 from core.work import STATUS_RU, WorkError
 
 MAX_FILE = 64_000
@@ -43,6 +45,11 @@ class ServiceDesk:
         self.inbox = self.dir / "inbox"
         self.outbox = self.dir / "outbox"
         self.claims_path = self.dir / "claims.json"
+        # Сообщения, которые не удалось обработать, не удаляются, а ждут владельца.
+        self.failed = self.inbox / "failed"
+        # Кому уже отправлен перевод: повторное «оплачено» не шлёт его второй раз.
+        self.deliveries_path = self.dir / "deliveries.json"
+        self.quarantined = None
         self.rules, self.board, self.pilot, self.income = rules, work_board, autopilot, income
         self.journal = journal
         # Закон, статья 18: мандаты и память переводов (могут отсутствовать).
@@ -60,10 +67,36 @@ class ServiceDesk:
             d.mkdir(parents=True, exist_ok=True)
 
     def _claims(self) -> dict:
-        try:
-            return json.loads(self.claims_path.read_text(encoding="utf-8"))
-        except Exception:
+        if not self.claims_path.exists():
             return {}
+        try:
+            data = json.loads(self.claims_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("claims")
+            return data
+        except Exception:
+            # Испорченный файл не «пустой»: заявления клиентов об оплате откладываются
+            # в карантин, владелец и иммунитет это видят.
+            self.quarantined = str(quarantine_file(self.claims_path))
+            self._event("service.claims.quarantined", {"file": Path(self.quarantined).name})
+            return {}
+
+    def _deliveries(self) -> dict:
+        try:
+            data = json.loads(self.deliveries_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except Exception:
+            self.quarantined = str(quarantine_file(self.deliveries_path))
+            self._event("service.deliveries.quarantined", {"file": Path(self.quarantined).name})
+            return {}
+
+    def _mark_sent(self, work_id):
+        with self.lock:
+            sent = self._deliveries()
+            sent[work_id] = now_iso()
+            atomic_write(self.deliveries_path, json.dumps(sent, ensure_ascii=False, indent=2))
 
     def _save_claims(self, claims):
         atomic_write(self.claims_path, json.dumps(claims, ensure_ascii=False, indent=2))
@@ -102,13 +135,44 @@ class ServiceDesk:
             except Exception as exc:
                 self.last_error = f"{path.name}: {type(exc).__name__}: {exc}"
                 self._event("service.desk.bad_message", {"file": path.name, "error": type(exc).__name__})
-            finally:
+                # Не удалять: временная ошибка не должна стоить клиенту заказа.
+                self._set_aside(path)
+            else:
                 try:
                     path.unlink()
                 except OSError:
                     pass
             done += 1
         return done
+
+    def _set_aside(self, path):
+        try:
+            self.failed.mkdir(parents=True, exist_ok=True)
+            kept = sorted(self.failed.glob("*.json"))
+            if len(kept) >= MAX_FAILED:
+                # Поток мусора не заполнит телефон: самые старые уходят, и это видно в журнале.
+                for old in kept[: len(kept) - MAX_FAILED + 1]:
+                    old.unlink(missing_ok=True)
+                self._event("service.desk.failed_overflow", {"limit": MAX_FAILED})
+            os.replace(path, self.failed / path.name)
+        except OSError:
+            pass
+
+    def failed_messages(self):
+        if not self.failed.is_dir():
+            return []
+        return sorted(self.failed.glob("*.json"))
+
+    def retry_failed(self):
+        """Вернуть отложенные сообщения в обработку. Решение владельца."""
+        moved = 0
+        for path in self.failed_messages():
+            try:
+                os.replace(path, self.inbox / path.name)
+                moved += 1
+            except OSError:
+                pass
+        return moved
 
     def handle(self, msg: dict):
         client = str(msg.get("client", ""))
@@ -287,8 +351,13 @@ class ServiceDesk:
         client = (w.get("meta") or {}).get("client", "")
         if w["status"] == "verified":
             result = self.board.read_result(work_id).decode("utf-8", errors="replace")
-            self._learn(w, result)
-            self.say(client, f"Перевод по заказу {work_id}:\n\n{result}")
+            if work_id not in self._deliveries():
+                self._learn(w, result)
+                self.say(client, f"Перевод по заказу {work_id}:\n\n{result}")
+                self._mark_sent(work_id)
+            else:
+                # Перевод уже ушёл, но прошлое подтверждение прервалось: не шлём второй раз.
+                self._event("service.delivery.not_repeated", {"work_id": work_id})
             self.board.deliver(work_id)
         w = self.board.mark_paid(work_id, ref, self.income)
         with self.lock:

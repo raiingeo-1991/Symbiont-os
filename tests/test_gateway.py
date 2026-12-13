@@ -213,7 +213,9 @@ def test_broken_inbox_file_does_not_stop_desk(tmp_path):
     w.tg.message(1, "ka pl Gamarjoba")
     cycle(w)
     assert len(w.desk.orders()) == 1
-    assert not any(w.desk.inbox.iterdir())
+    assert not list(w.desk.inbox.glob("*.json"))
+    # Испорченное сообщение не удалено, а отложено для владельца.
+    assert [p.name for p in w.desk.failed_messages()] == ["bad.json"]
 
 
 def test_gateway_code_does_not_import_the_core():

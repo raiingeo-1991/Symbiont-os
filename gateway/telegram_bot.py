@@ -74,6 +74,19 @@ def parse(text: str):
     return "unknown", {}
 
 
+def quarantine_file(path):
+    """Испорченный файл — в сторону как <имя>.corrupt-<время>, байты не теряются."""
+    path = Path(path)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    os.replace(path, target)
+    return target
+
+
+class GatewayStateError(RuntimeError):
+    """Состояние шлюза испорчено, и восстановить его нечем."""
+
+
 class Gateway:
     def __init__(self, root, token, http=None, now=time.time):
         self.dir = Path(root) / "gateway"
@@ -83,17 +96,49 @@ class Gateway:
         self.token = token
         self.http = http or self._http
         self.now = now
+        self.restored_from_backup = None
         for d in (self.inbox, self.outbox):
             d.mkdir(parents=True, exist_ok=True)
         self.state = self._load()
 
     # ------------------------------------------------------------ state
 
+    def _read_state(self, path):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("salt"), str) or not data["salt"]:
+            raise ValueError("состояние шлюза без соли")
+        return data
+
     def _load(self):
-        try:
-            data = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+        """Состояние шлюза. Испорченный файл НЕ заменяется чистым листом.
+
+        Новая соль сменила бы коды всех клиентов (ответы по старым заказам
+        некуда отправить), а offset 0 заставил бы Telegram прислать старые
+        сообщения ещё раз (повторные заказы). Поэтому: испорченный файл — в
+        карантин, состояние — из резервной копии; нет копии — шлюз не стартует.
+        """
+        backup = self.state_path.with_name(self.state_path.name + ".bak")
+        if not self.state_path.exists() and not backup.exists():
+            data = {}                                  # первый запуск
+        else:
+            try:
+                data = self._read_state(self.state_path)
+            except Exception:
+                damaged = None
+                if self.state_path.exists():
+                    damaged = quarantine_file(self.state_path)
+                try:
+                    data = self._read_state(backup)
+                except Exception:
+                    raise GatewayStateError(
+                        f"Состояние шлюза повреждено"
+                        + (f" (отложено: {damaged.name})" if damaged else "")
+                        + ", резервной копии нет. Шлюз не запущен, чтобы не сменить коды клиентов "
+                        "и не принять старые сообщения повторно. Восстанови bot_state.json или, "
+                        "если согласен начать с чистого листа, удали его и запусти снова.") from None
+                self.restored_from_backup = damaged.name if damaged else "bot_state.json"
+                print(f"[шлюз] состояние восстановлено из резервной копии; испорченный файл: "
+                      f"{self.restored_from_backup}", file=sys.stderr)
         data.setdefault("salt", secrets.token_hex(16))
         data.setdefault("offset", 0)
         data.setdefault("clients", {})        # код → chat_id
@@ -105,6 +150,13 @@ class Gateway:
     def _save(self):
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state), encoding="utf-8")
+        if self.state_path.exists():
+            # Прошлое целое состояние — резервная копия на случай порчи.
+            try:
+                self._read_state(self.state_path)
+                os.replace(self.state_path, self.state_path.with_name(self.state_path.name + ".bak"))
+            except Exception:
+                pass
         os.replace(tmp, self.state_path)
 
     def client_code(self, chat_id) -> str:
@@ -254,6 +306,9 @@ def main(argv=None):
         return 2
     try:
         Gateway(args.root, token).run()
+    except GatewayStateError as exc:
+        print(f"[шлюз] {exc}")
+        return 3
     except KeyboardInterrupt:
         print("\n[шлюз] остановлен.")
     return 0

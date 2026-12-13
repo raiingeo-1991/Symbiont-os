@@ -5960,6 +5960,19 @@ class Shell:
                 rules.approve(confirmed_by_owner=True)
                 print(f"Правила утверждены ({rules.fingerprint()}).")
                 return True
+            if sub in ("сбои", "failed"):
+                desk = getattr(self.sym, "service_desk", None)
+                failed = desk.failed_messages() if desk is not None else []
+                if rest.lower() in ("повторить", "retry"):
+                    print(f"  Возвращено в обработку: {desk.retry_failed() if desk else 0}.")
+                    return True
+                if not failed:
+                    print("  Необработанных сообщений нет."); return True
+                print(f"  Не удалось обработать: {len(failed)} (лежат в {desk.failed}).")
+                for path in failed[:10]:
+                    print(f"    {path.name}")
+                print("  Повторить обработку: сервис сбои повторить")
+                return True
             if sub in ("память", "memory"):
                 tm = getattr(self.sym, "translation_memory", None)
                 if tm is None:
