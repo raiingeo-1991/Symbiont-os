@@ -4231,13 +4231,15 @@ class Shell:
             return self._cmd_pgi_chain("integration")
         if sub in ("sandbox", "полигон"):
             return self._cmd_pgi_sandbox()
+        if sub in ("map", "карта"):
+            return self._cmd_pgi_joint_map()
         if sub in ("all", "всё", "все"):
             return self._cmd_pgi_all()
         if sub.split(" ", 1)[0] in ("validate", "проверить"):
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -4610,6 +4612,20 @@ class Shell:
             print(f"[PGI] Полигон не выполнился: {type(exc).__name__}")
             return True
         print(done.stdout.rstrip() or f"[PGI] Полигон без вывода (код {done.returncode})")
+        return True
+
+    def _cmd_pgi_joint_map(self):
+        """Карта стыков по живому прогону в полигоне — в отдельном процессе (трассировка файлов)."""
+        import subprocess
+        print("[PGI] Строю карту стыков в отдельном процессе…")
+        try:
+            done = subprocess.run([sys.executable, "-m", "pgi.sandbox.joints"],
+                                  cwd=str(Path(__file__).resolve().parent),
+                                  capture_output=True, text=True, timeout=300)
+        except Exception as exc:
+            print(f"[PGI] Карта не построена: {type(exc).__name__}")
+            return True
+        print(done.stdout.rstrip() or f"[PGI] Карта без вывода (код {done.returncode})")
         return True
 
     def _cmd_pgi_all(self):
