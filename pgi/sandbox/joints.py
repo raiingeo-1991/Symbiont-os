@@ -71,6 +71,21 @@ def _component(frames):
     return None
 
 
+def patch_pathlib(**hooks):
+    """Python 3.10: pathlib keeps its own io.open/os.* in _NormalAccessor."""
+    import pathlib
+    accessor = getattr(pathlib, "_NormalAccessor", None)
+    if accessor is None:
+        return lambda: None
+    saved = {n: accessor.__dict__[n] for n in hooks if n in accessor.__dict__}
+    for n in saved:
+        setattr(accessor, n, staticmethod(hooks[n]))
+    def restore():
+        for n, v in saved.items():
+            setattr(accessor, n, v)
+    return restore
+
+
 class FileTrace:
     """Records (component, op, resource) for every file access under ``root``."""
 
@@ -127,9 +142,12 @@ class FileTrace:
         io.open = builtins.open = traced_open
         os.replace, os.rename = traced_replace, traced_rename
         os.unlink = os.remove = traced_unlink
+        restore_pathlib = patch_pathlib(open=traced_open, replace=traced_replace,
+                                        rename=traced_rename, unlink=traced_unlink)
         try:
             yield self
         finally:
+            restore_pathlib()
             io.open = builtins.open = real_open
             os.replace, os.rename = real_replace, real_rename
             os.unlink, os.remove = real_unlink, real_remove

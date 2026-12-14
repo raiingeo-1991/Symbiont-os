@@ -29,7 +29,7 @@ import tempfile
 from fnmatch import fnmatch
 from pathlib import Path
 
-from .joints import _component, _flow, joint_map, normalize
+from .joints import _component, _flow, joint_map, normalize, patch_pathlib
 
 VERSION = "PGI-JOINT-FUZZ/0.1"
 LOUD, KEPT, NOTICED, SILENT_LOST, SILENT_LEFT, DELIVERED, NOT_REACHED = (
@@ -99,9 +99,11 @@ class CorruptOnRead:
 
         io.open = builtins.open = hooked_open
         os.replace = hooked_replace
+        restore_pathlib = patch_pathlib(open=hooked_open, replace=hooked_replace)
         try:
             yield self
         finally:
+            restore_pathlib()
             io.open = builtins.open = real_open
             os.replace = real_replace
 
