@@ -4220,13 +4220,15 @@ class Shell:
             return self._cmd_pgi_chain("permissions")
         if sub in ("integration", "стыки", "связи"):
             return self._cmd_pgi_chain("integration")
+        if sub in ("sandbox", "полигон"):
+            return self._cmd_pgi_sandbox()
         if sub in ("all", "всё", "все"):
             return self._cmd_pgi_all()
         if sub.split(" ", 1)[0] in ("validate", "проверить"):
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -4581,6 +4583,18 @@ class Shell:
             "INSUFFICIENT_INFORMATION": "недостаточно данных",
         }
         print(f"  Итог: {decisions.get(result['decision'], result['decision'])}")
+        return True
+
+    def _cmd_pgi_sandbox(self):
+        """Учения иммунитета на временной копии мира: реальные данные не трогаются."""
+        try:
+            from pgi.sandbox import report_ru, run_all
+        except Exception as exc:
+            print(f"[PGI] Полигон недоступен: {type(exc).__name__}")
+            return True
+        root = getattr(getattr(self, "sym", None), "root", None)
+        history = Path(root) / "sandbox_runs" if root else None
+        print(report_ru(run_all(history_dir=history)))
         return True
 
     def _cmd_pgi_all(self):
