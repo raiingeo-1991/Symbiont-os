@@ -167,3 +167,33 @@ def test_empty_chain_is_not_applicable():
 def test_action_is_always_none():
     j, im, sis = chain()
     assert ImmuneChainProbe(j, im, sis).check()["action"] == "NONE"
+
+
+def _law_approval(j, im, sis, event_type="security.law.approved", referenced="ev-law-approval-x"):
+    # Как утверждение Закона: факт пишется первым, затем событие журнала называет его evidence_id.
+    im.add("law-approval-x", "security.law.approved", 1); sis.anchor(im.items[-1])
+    j.add("e-law", event_type, 1.5)
+    j.events[-1]["payload"] = {"evidence_id": referenced}
+    im.add("e-law", event_type, 1.6); sis.anchor(im.items[-1])     # мост журнал→иммунитет
+
+
+def test_fact_named_by_its_journal_event_is_linked_not_orphaned():
+    j, im, sis = chain()
+    _law_approval(j, im, sis)
+    r = ImmuneChainProbe(j, im, sis).check()
+    assert not find(r, "EVIDENCE_WITHOUT_JOURNAL_EVENT")
+    assert r["status"] == "PASS"
+
+
+def test_reference_from_another_event_type_does_not_count():
+    j, im, sis = chain()
+    _law_approval(j, im, sis, event_type="security.other")
+    r = ImmuneChainProbe(j, im, sis).check()
+    assert find(r, "EVIDENCE_WITHOUT_JOURNAL_EVENT")[0]["status"] == "SUSPECTED"
+
+
+def test_reference_to_another_evidence_does_not_count():
+    j, im, sis = chain()
+    _law_approval(j, im, sis, referenced="ev-something-else")
+    r = ImmuneChainProbe(j, im, sis).check()
+    assert find(r, "EVIDENCE_WITHOUT_JOURNAL_EVENT")[0]["status"] == "SUSPECTED"

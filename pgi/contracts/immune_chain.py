@@ -157,9 +157,19 @@ class ImmuneChainProbe:
             add(t1, event_id, TransitionStatus.PASS, "RECORDED_WITH_MATCHING_HASH",
                 delay_seconds=delay, evidence=ref)
 
+        # A fact may be written before its journal event and then named in that
+        # event's payload (the Law's approval does this). The hash-chained journal
+        # vouching for the evidence id, with the same event type, is a link — not an orphan.
+        referenced = {(str((e.get("payload") or {}).get("evidence_id")), str(e.get("type")))
+                      for e in domain_events if isinstance(e.get("payload"), dict)
+                      and (e.get("payload") or {}).get("evidence_id")}
         for source_id, items in facts.items():
             item = items[0]
             if str(item.get("source_event_type", "")).startswith(DOMAINS) and source_id not in journal_ids:
+                if (str(item.get("evidence_id")), str(item.get("source_event_type"))) in referenced:
+                    add(t1, source_id, TransitionStatus.PASS, "EVIDENCE_REFERENCED_BY_JOURNAL_EVENT",
+                        evidence={"evidence_id": item.get("evidence_id")})
+                    continue
                 add(t1, source_id, TransitionStatus.SUSPECTED, "EVIDENCE_WITHOUT_JOURNAL_EVENT",
                     evidence={"evidence_id": item.get("evidence_id")})
 
