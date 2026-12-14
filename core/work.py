@@ -310,6 +310,51 @@ class WorkBoard:
                 raise
             return copy.deepcopy(work)
 
+    # ------------------------------------------------------------ journal reconciliation
+
+    def journal_missing(self):
+        """IS-006: works that exist but whose «work.created» never reached the journal.
+
+        Read-only: compares the works on disk with the journal file itself, so it
+        also sees failures from before a restart (last_journal_error is lost then).
+        """
+        path = getattr(self.journal, "path", None)
+        if path is None:
+            return None                                   # no journal attached: nothing to compare
+        recorded = set()
+        try:
+            with open(path, encoding="utf-8") as handle:
+                for line in handle:
+                    if '"work.created"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if event.get("type") == "work.created":
+                        recorded.add((event.get("payload") or {}).get("work_id"))
+        except FileNotFoundError:
+            pass
+        with self.lock:
+            return sorted(wid for wid in self.works if wid not in recorded)
+
+    def backfill_journal(self, *, confirmed_by_owner=False):
+        """Owner decision: write the missing «work.created» events now, marked as late.
+        Append-only: nothing already in the journal is changed."""
+        if not confirmed_by_owner:
+            raise WorkError("Дописать журнал может только владелец")
+        missing = self.journal_missing() or []
+        written = 0
+        for wid in missing:
+            work = self.works[wid]
+            self.journal.append("work.created", {
+                "work_id": wid, "kind": work["kind"], "origin": work["origin"], "mode": work["mode"],
+                "input_sha256": work["input"]["sha256"], "price": work["price"],
+                "backfilled": True, "created_at": work["created_at"],
+            })
+            written += 1
+        return written
+
     def _new_id(self):
         for _ in range(100):
             work_id = "w" + uuid.uuid4().hex[:6]

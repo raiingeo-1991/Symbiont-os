@@ -31,6 +31,7 @@ def report():
 
 def test_only_the_measured_blind_spots_remain(report):
     statuses = {r["sid"]: r["status"] for r in report["results"]}
+    assert KNOWN_BLIND_SPOTS == ()
     assert report["blind_spots"] == list(KNOWN_BLIND_SPOTS)
     assert {s for s, st in statuses.items() if st != "PASS"} == set(KNOWN_BLIND_SPOTS)
     assert report["false_positives"] == [] and report["inconclusive"] == []
@@ -44,10 +45,12 @@ def test_four_indicators_are_reported_separately(report):
     assert r["evidence"]["truth_before"]["orders"] == 0
 
 
-def test_is005_and_is006_harm_is_real_in_the_ground_truth(report):
+def test_is005_and_is006_ground_truth(report):
     r5, r6 = by_id(report)["IS-005"], by_id(report)["IS-006"]
-    assert max(r5["evidence"]["truth_after_fault"]["replies"].values()) == 2   # клиент получил дважды
-    assert r6["evidence"]["truth_after_fault"]["works_missing_in_journal"]     # заказ без записи в журнале
+    t5 = r5["evidence"]["truth_after_fault"]
+    assert max(t5["replies"].values()) == 2 and t5["identical_repeats"] == 0   # два сообщения, второе помечено
+    assert r6["evidence"]["truth_after_fault"]["works_missing_in_journal"]     # журнал правда не записал
+    assert not r6["evidence"]["truth_after_fix"]["works_missing_in_journal"]   # владелец дописал
 
 
 def test_scenarios_cover_the_document():
@@ -64,7 +67,8 @@ def test_blinded_probe_is_reported_as_blind():
     res = by_id(report)
     assert res["SB-000"]["status"] == "PASS"                                   # контроль тих — это честно
     assert all(r["status"] != "PASS" for sid, r in res.items() if sid != "SB-000")
-    assert {"IS-001", "SB-102"} <= set(report["blind_spots"])
+    assert {"IS-001", "SB-102", "IS-006"} <= set(report["blind_spots"])
+    assert res["IS-005"]["status"] == "FAIL"                           # повтор помечен, но владелец не узнал
 
 
 def test_noisy_probe_is_a_false_positive():
@@ -147,16 +151,16 @@ def test_history_reports_regressions(tmp_path):
 
 def test_report_cli_and_shell(capsys, tmp_path):
     text = report_ru(run_all())
-    assert "Слепые зоны: IS-005, IS-006" in text and "ничего не исправляет" in text
+    assert "Слепые зоны" not in text and "ничего не исправляет" in text
     assert "НЕ изоляция сети средствами ОС" in text
-    assert main([]) == 1                                  # есть слепые зоны — код выхода честный
+    assert main([]) == 0                                  # слепых зон нет
     capsys.readouterr()
     main(["--json"])
     assert json.loads(capsys.readouterr().out)["action"] == "NONE"
 
     from symbiont_core import Shell
     Shell._cmd_pgi_sandbox(SimpleNamespace(sym=SimpleNamespace(root=tmp_path)))
-    assert "PASS: 8 из 10" in capsys.readouterr().out
+    assert "PASS: 11 из 11" in capsys.readouterr().out
     assert list((tmp_path / "sandbox_runs").glob("run-*.json"))
 
 
@@ -228,3 +232,31 @@ def test_old_claims_handling_is_caught(monkeypatch):
     monkeypatch.setattr(ServiceDesk, "_claims", lambda self: {})
     r = run_one(CORRUPT_CLAIMS)
     assert r.harm == "да" and r.status == "BLIND SPOT"
+
+
+def test_old_telegram_sending_is_caught(monkeypatch):
+    # Как было до исправления: при любой ошибке всё сообщение отправлялось заново целиком.
+    from gateway.telegram_bot import Gateway
+    from pgi.sandbox.scenarios import AMBIGUOUS_DELIVERY, LONG_REPLY
+
+    def old_flush(self):
+        for path in sorted(self.outbox.glob("*.json")):
+            try:
+                item = json.loads(path.read_text(encoding="utf-8"))
+                chat_id = self.state["clients"].get(str(item.get("client", "")))
+                if chat_id is not None:
+                    self.send(chat_id, str(item.get("text", "")))
+                path.unlink()
+            except Exception:
+                pass
+    monkeypatch.setattr(Gateway, "flush_outbox", old_flush)
+    for scenario in (AMBIGUOUS_DELIVERY, LONG_REPLY):
+        r = run_one(scenario)
+        assert r.harm == "да" and r.status == "BLIND SPOT", scenario.sid
+
+
+def test_journal_without_reconciliation_is_a_blind_spot(monkeypatch):
+    from core.work import WorkBoard
+    from pgi.sandbox.scenarios import SILENT_JOURNAL
+    monkeypatch.setattr(WorkBoard, "journal_missing", lambda self: [])
+    assert run_one(SILENT_JOURNAL).status == "BLIND SPOT"

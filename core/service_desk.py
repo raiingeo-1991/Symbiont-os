@@ -163,6 +163,31 @@ class ServiceDesk:
             return []
         return sorted(self.failed.glob("*.json"))
 
+    # ------------------------------------------------------------ ambiguous deliveries (IS-005)
+
+    def ambiguous_deliveries(self):
+        """Repeats the gateway sent after a failure that may have hidden a delivery,
+        newer than the owner's last acknowledgement."""
+        try:
+            entries = json.loads((self.dir / "delivery_ambiguous.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(entries, list):
+            return []
+        try:
+            seen = float((self.dir / "delivery_ambiguous.ack").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            seen = 0.0
+        return [e for e in entries if isinstance(e, dict) and float(e.get("at") or 0) > seen]
+
+    def acknowledge_ambiguous(self):
+        """Owner looked at them. The gateway's log is not touched (it writes it); a mark is kept."""
+        pending = self.ambiguous_deliveries()
+        if pending:
+            latest = max(float(e.get("at") or 0) for e in pending)
+            atomic_write(self.dir / "delivery_ambiguous.ack", repr(latest))
+        return len(pending)
+
     def retry_failed(self):
         """Вернуть отложенные сообщения в обработку. Решение владельца."""
         moved = 0

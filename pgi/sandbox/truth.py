@@ -27,6 +27,7 @@ class Truth:
     gateway_clients: int = 0
     claims_corrupt: bool = False            # claims.json is in place but unreadable
     claims_count: int = 0
+    identical_repeats: int = 0              # the same text reached the same chat more than once
 
 
 _CORRUPT = object()
@@ -50,8 +51,10 @@ def _count(folder):
 
 
 def record(w) -> Truth:
-    translations, replies = {}, {}
+    translations, replies, seen, repeats = {}, {}, set(), 0
     for chat, text in w.tg.sent:
+        repeats += (chat, text) in seen
+        seen.add((chat, text))
         replies[chat] = replies.get(chat, 0) + 1
         if text.startswith(TRANSLATION_PREFIX):
             translations[chat] = translations.get(chat, 0) + 1
@@ -86,4 +89,5 @@ def record(w) -> Truth:
                  works_missing_in_journal=tuple(sorted(works - journaled)),
                  gateway_state_corrupt=state_corrupt, gateway_clients=clients,
                  claims_corrupt=claims is _CORRUPT,
-                 claims_count=len(claims) if isinstance(claims, dict) else 0)
+                 claims_count=len(claims) if isinstance(claims, dict) else 0,
+                 identical_repeats=repeats)

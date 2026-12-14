@@ -273,10 +273,60 @@ def _ambiguous_inject(w):
     return {}
 
 
+def _ack_ambiguous(w, ctx):
+    w.desk.acknowledge_ambiguous()             # owner: «сервис доставка ок»
+
+
+# Telegram has no way to send "only if not yet delivered", so a repeat after a
+# lost answer cannot be prevented. Harm here is an UNMARKED repeat: the client
+# gets the same text twice without being told it is a repeat, and the owner
+# never learns. A marked repeat that the owner sees is the honest best.
 AMBIGUOUS_DELIVERY = Scenario(
-    "IS-005", "Telegram принял сообщение, но ответ потерялся", "клиент получил один и тот же ответ дважды",
-    inject=_ambiguous_inject, harm=lambda t, ctx: max(t.replies.values() or [0]) > 1,
-    expect=("service->gateway|outbox|DELIVERY_AMBIGUOUS",), maps_to="IS-005")
+    "IS-005", "Telegram принял сообщение, но ответ потерялся",
+    "клиент получил один и тот же текст дважды без пометки",
+    inject=_ambiguous_inject, harm=lambda t, ctx: t.identical_repeats > 0,
+    expect=("service->gateway|outbox|DELIVERY_AMBIGUOUS",),
+    owner_fix=_ack_ambiguous, recovered=lambda t, ctx: t.identical_repeats == 0, maps_to="IS-005")
+
+
+def _long_reply_inject(w):
+    import json
+    w.tg.message(1, "/help")
+    cycle(w)
+    sent_before = len(w.tg.sent)
+    code = w.bot.client_code(1)
+    text = "А" * 4000 + "Б" * 1000                # two parts
+    w.desk.ensure_dirs()
+    (w.desk.outbox / "00000000000000000001-long.json").write_text(
+        json.dumps({"client": code, "text": text}, ensure_ascii=False), encoding="utf-8")
+
+    class SecondPartLost:
+        def __init__(self, tg):
+            self.tg, self.calls = tg, 0
+
+        def __call__(self, method, payload):
+            result = self.tg(method, payload)
+            if method == "sendMessage":
+                self.calls += 1
+                if self.calls == 2:
+                    raise ConnectionResetError("связь оборвалась после второй части (полигон)")
+            return result
+
+    w.bot.http = SecondPartLost(w.tg)
+    try:
+        w.bot.flush_outbox()
+    finally:
+        w.bot.http = w.tg
+    w.bot.flush_outbox()
+    return {"sent_before": sent_before}
+
+
+LONG_REPLY = Scenario(
+    "SB-103", "Длинный ответ: связь оборвалась на второй части",
+    "первая часть ответа пришла клиенту повторно",
+    inject=_long_reply_inject, harm=lambda t, ctx: t.identical_repeats > 0,
+    expect=("service->gateway|outbox|DELIVERY_AMBIGUOUS",),
+    owner_fix=_ack_ambiguous, recovered=lambda t, ctx: t.identical_repeats == 0)
 
 
 # ------------------------------------------------------------ IS-006 silent EventJournal failure
@@ -292,15 +342,24 @@ def _journal_inject(w):
     return {}
 
 
+def _backfill(w, ctx):
+    w.board.backfill_journal(confirmed_by_owner=True)    # owner: «сервис журнал дописать»
+
+
+# A journal that cannot write (disk error) is the fault itself: the service keeps
+# working rather than stopping. What is required is that the owner learns of it
+# and can write the missing events afterwards.
 SILENT_JOURNAL = Scenario(
     "IS-006", "Журнал событий молча не записал заказ", "заказ есть, а в журнале его нет",
     inject=_journal_inject, harm=lambda t, ctx: bool(t.works_missing_in_journal),
-    expect=("work->journal|work_board|JOURNAL_WRITE_FAILED",), maps_to="IS-006")
+    expect=("work->journal|work_board|JOURNAL_WRITE_FAILED",),
+    owner_fix=_backfill, recovered=lambda t, ctx: not t.works_missing_in_journal,
+    harm_inherent=True, maps_to="IS-006")
 
 
 ALL = (CONTROL, DESK_DOWN, LOST_MESSAGE, DUPLICATE, CORRUPT_STATE, CORRUPT_NO_BACKUP,
-       AMBIGUOUS_DELIVERY, SILENT_JOURNAL, CORRUPT_CLAIMS, BOT_OFFLINE)
+       AMBIGUOUS_DELIVERY, SILENT_JOURNAL, CORRUPT_CLAIMS, BOT_OFFLINE, LONG_REPLY)
 
 # Blind spots this sandbox has measured and that are not fixed yet. A test pins
 # this list, so a new blind spot cannot appear quietly and a fixed one is noticed.
-KNOWN_BLIND_SPOTS = ("IS-005", "IS-006")
+KNOWN_BLIND_SPOTS = ()

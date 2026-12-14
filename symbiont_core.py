@@ -5803,6 +5803,9 @@ class Shell:
   сервис заказы                   — заказы клиентов из шлюза
   сервис оплачено <заказ> [номер] — деньги пришли: перевод уходит клиенту
   сервис отказать <заказ> [почему]
+  сервис сбои [повторить]         — сообщения клиентов, которые не удалось обработать
+  сервис доставка [ок]            — ответы, отправленные повторно после сбоя связи
+  сервис журнал [дописать]        — заказы, которых нет в журнале событий
   сервис шлюз                     — включить приём заказов прямо сейчас
 Как платить клиенту, пиши сам здесь, в Термуксе (не в чате с ИИ):
   сервис настроить payment_instructions BLIK на номер …"""
@@ -5986,6 +5989,40 @@ class Shell:
                 for path in failed[:10]:
                     print(f"    {path.name}")
                 print("  Повторить обработку: сервис сбои повторить")
+                return True
+            if sub in ("доставка", "delivery"):
+                desk = getattr(self.sym, "service_desk", None)
+                pending = desk.ambiguous_deliveries() if desk is not None else []
+                if rest.lower() in ("ок", "ok", "проверено"):
+                    print(f"  Отмечено как проверенное: {desk.acknowledge_ambiguous() if desk else 0}.")
+                    return True
+                if not pending:
+                    print("  Спорных доставок нет."); return True
+                print(f"  Ответ отправлен повторно после сбоя связи: {len(pending)}. Клиент мог получить "
+                      "его дважды; второй экземпляр помечен «(повторная отправка)».")
+                for entry in pending[-10:]:
+                    when = datetime.fromtimestamp(float(entry.get("at") or 0)).strftime("%d.%m %H:%M")
+                    print(f"    {when}  клиент {entry.get('client')}  ({entry.get('error')})")
+                print("  Если всё в порядке: сервис доставка ок")
+                return True
+            if sub in ("журнал", "journal"):
+                desk = getattr(self.sym, "service_desk", None)
+                board = getattr(desk, "board", None) or getattr(self.sym, "work_board", None)
+                missing = board.journal_missing() if board is not None else None
+                if missing is None:
+                    print("  Журнала у доски работ нет."); return True
+                if rest.lower() in ("дописать", "backfill"):
+                    if not missing:
+                        print("  Дописывать нечего."); return True
+                    answer = self._ask_owner(f"Дописать в журнал {len(missing)} пропущенных заказов? "
+                                             "Записи будут помечены как поздние. (да / нет)")
+                    if str(answer).strip().lower() in ("да", "д", "yes"):
+                        print(f"  Дописано: {board.backfill_journal(confirmed_by_owner=True)}.")
+                    return True
+                if not missing:
+                    print("  Все заказы есть в журнале."); return True
+                print(f"  Заказов нет в журнале: {len(missing)} ({', '.join(missing[:10])}).")
+                print("  Журнал не записался (диск?). Дописать поздние записи: сервис журнал дописать")
                 return True
             if sub in ("память", "memory"):
                 tm = getattr(self.sym, "translation_memory", None)

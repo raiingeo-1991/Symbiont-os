@@ -26,6 +26,7 @@ import re
 import secrets
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -33,6 +34,9 @@ from pathlib import Path
 API = "https://api.telegram.org/bot{token}/{method}"
 LANGS = ("ru", "ka", "az", "tr", "en", "pl")
 MAX_TEXT = 4000
+REPEAT_MARK = "(повторная отправка) "
+AMBIGUOUS_LOG = "delivery_ambiguous.json"
+MAX_AMBIGUOUS = 200
 ORDERS_PER_HOUR = 5
 MESSAGES_PER_HOUR = 30
 # Общий потолок на всех клиентов: сотня аккаунтов не завалит очередь заказов.
@@ -269,15 +273,68 @@ class Gateway:
 
     # ------------------------------------------------------------ outbox
 
+    @staticmethod
+    def _rejected(exc) -> bool:
+        """Telegram answered «no» (HTTP error): the message surely did not arrive.
+        Anything else (timeout, lost connection) may have arrived — ambiguous."""
+        return isinstance(exc, urllib.error.HTTPError)
+
+    def _write_item(self, path, item):
+        tmp = path.with_name("." + path.name + ".tmp")
+        tmp.write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _log_ambiguous(self, item, path):
+        """IS-005: a message was sent again after a failure that may have hidden a delivery.
+        The owner sees it (pgi стыки) and can ask the client; nothing is decided here."""
+        log = self.dir / AMBIGUOUS_LOG
+        try:
+            entries = json.loads(log.read_text(encoding="utf-8"))
+            if not isinstance(entries, list):
+                entries = []
+        except (OSError, ValueError):
+            entries = []
+        entries.append({"at": self.now(), "client": item.get("client"), "message": path.stem,
+                        "error": item["ambiguous"].get("error"), "part": item["ambiguous"].get("part")})
+        tmp = log.with_name("." + log.name + ".tmp")
+        tmp.write_text(json.dumps(entries[-MAX_AMBIGUOUS:], ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, log)
+
     def flush_outbox(self):
+        """Send replies. Each delivered part is written down at once, so a later
+        failure never makes the client receive the same part twice. After an
+        ambiguous failure the repeat is marked for the client and logged for the owner."""
         sent = 0
         for path in sorted(self.outbox.glob("*.json")):
             try:
                 item = json.loads(path.read_text(encoding="utf-8"))
                 chat_id = self.state["clients"].get(str(item.get("client", "")))
-                if chat_id is not None:
-                    self.send(chat_id, str(item.get("text", "")))
-                    sent += 1
+                if chat_id is None:
+                    path.unlink()
+                    continue
+                text = str(item.get("text", ""))
+                parts = [text[i:i + MAX_TEXT] for i in range(0, max(1, len(text)), MAX_TEXT)]
+                done = int(item.get("parts_sent", 0))
+                for index in range(done, len(parts)):
+                    part = parts[index]
+                    repeat = (item.get("ambiguous") or {}).get("part") == index
+                    if repeat:
+                        part = REPEAT_MARK + part
+                    try:
+                        self.http("sendMessage", {"chat_id": chat_id, "text": part,
+                                                  "disable_web_page_preview": True})
+                    except Exception as exc:
+                        if not self._rejected(exc):
+                            item["ambiguous"] = {"part": index, "error": type(exc).__name__}
+                            self._write_item(path, item)
+                        raise
+                    if repeat:
+                        self._log_ambiguous(item, path)
+                        item.pop("ambiguous", None)
+                    item["parts_sent"] = index + 1
+                    if index + 1 < len(parts):
+                        self._write_item(path, item)
+                sent += 1
                 path.unlink()
             except Exception as exc:
                 print(f"[шлюз] не отправлено {path.name}: {type(exc).__name__}", file=sys.stderr)

@@ -72,7 +72,10 @@ FINITE = _contract("economy->disk", "FINITE-STATE/1", "Economy", "economy.json",
 QUARANTINE = _contract("state_file->quarantine", "NO-QUARANTINE/1", "StateFile", "Loader",
                        "No state file was found corrupt and set aside.",
                        "core/mandates.py; core/translation_memory.py")
-CONTRACTS = (STATE_RELOAD, CURRENCY, NETWORK, QUEUES, AUTOPILOT, MANDATE, FINITE, QUARANTINE)
+JOURNAL = _contract("work->journal", "JOURNAL-COMPLETE/1", "WorkBoard", "EventJournal",
+                    "Every work on disk has its «work.created» event in the journal.",
+                    "core/work.py: WorkBoard._commit, journal_missing")
+CONTRACTS = (STATE_RELOAD, CURRENCY, NETWORK, QUEUES, AUTOPILOT, MANDATE, FINITE, QUARANTINE, JOURNAL)
 
 
 class IntegrationChainProbe:
@@ -222,6 +225,11 @@ class IntegrationChainProbe:
             add(cid, "outbox", TransitionStatus.SUSPECTED, "OUTBOX_NOT_DELIVERED", files=len(old_out))
         else:
             add(cid, "outbox", TransitionStatus.PASS, "OUTBOX_FRESH")
+        ambiguous = desk.ambiguous_deliveries() if hasattr(desk, "ambiguous_deliveries") else []
+        if ambiguous:
+            add(cid, "outbox", TransitionStatus.SUSPECTED, "DELIVERY_AMBIGUOUS", messages=len(ambiguous))
+        else:
+            add(cid, "outbox_repeats", TransitionStatus.PASS, "NO_AMBIGUOUS_DELIVERY")
         try:
             sent = desk._deliveries() if hasattr(desk, "_deliveries") else {}
             stuck = [wid for wid in sent if (desk.board.get(wid) or {}).get("status") == "verified"]
@@ -314,6 +322,20 @@ class IntegrationChainProbe:
             else:
                 add(cid, name, TransitionStatus.PASS, "STATE_FILE_LOADED")
 
+    def _journal(self, add):
+        cid = JOURNAL.contract_id
+        board = getattr(self.service_desk, "board", None)
+        if board is None or not hasattr(board, "journal_missing"):
+            add(cid, None, TransitionStatus.NOT_APPLICABLE, "NO_WORK_BOARD")
+            return
+        missing = board.journal_missing()
+        if missing is None:
+            add(cid, "work_board", TransitionStatus.NOT_APPLICABLE, "NO_JOURNAL")
+        elif missing:
+            add(cid, "work_board", TransitionStatus.SUSPECTED, "JOURNAL_WRITE_FAILED", works=len(missing))
+        else:
+            add(cid, "work_board", TransitionStatus.PASS, "JOURNAL_COMPLETE")
+
     # ------------------------------------------------------------ report
 
     def check(self, now: datetime | None = None, include_pass: bool = False) -> dict:
@@ -331,7 +353,8 @@ class IntegrationChainProbe:
                           ("autopilot", lambda: self._autopilot(add)),
                           ("mandates", lambda: self._mandates(add, now.date())),
                           ("finite", lambda: self._finite(add)),
-                          ("quarantine", lambda: self._quarantine(add))):
+                          ("quarantine", lambda: self._quarantine(add)),
+                          ("journal", lambda: self._journal(add))):
             try:
                 run()
             except Exception as exc:
@@ -372,6 +395,9 @@ EXPLAIN_RU = {
     "INBOX_MESSAGES_FAILED": "есть сообщения клиентов, которые не удалось обработать (сервис сбои)",
     "GATEWAY_STATE_WAS_CORRUPT": "состояние шлюза было испорчено; восстановлено из копии или шлюз остановлен",
     "DELIVERY_SENT_NOT_CLOSED": "перевод клиенту ушёл, но заказ не закрыт — повтори «сервис оплачено»",
+    "DELIVERY_AMBIGUOUS": "ответ клиенту пришлось отправить повторно после сбоя связи — клиент мог получить "
+                          "его дважды (сервис доставка)",
+    "JOURNAL_WRITE_FAILED": "есть заказы, которых нет в журнале событий — журнал не записался (сервис журнал)",
     "CHECK_FAILED": "проверку не удалось выполнить",
 }
 
