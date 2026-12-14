@@ -421,10 +421,18 @@ class P2PNetwork:
             self.stop()
             raise
 
+        self._lifecycle_event("network.p2p_started")
         return True
+
+    def _lifecycle_event(self, kind):
+        try:
+            self.context.append_event(kind, {"udp_port": self.udp_port, "tcp_port": self.tcp_port})
+        except Exception:
+            pass
 
     def stop(self):
         with self._lifecycle_lock:
+            was_running = self.running
             self.running = False
             self._stop_event.set()
             sockets = list(self._sockets)
@@ -441,6 +449,8 @@ class P2PNetwork:
             if thread is not current:
                 thread.join(timeout=3.0)
 
+        if was_running:
+            self._lifecycle_event("network.p2p_stopped")
         with self._lifecycle_lock:
             return not any(
                 thread.is_alive()

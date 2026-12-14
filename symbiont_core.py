@@ -2132,6 +2132,7 @@ class Symbiont:
                 self._tool_llm_adapter.set_provider(p)
                 self.mind.connect_llm(p)
                 self._save_llm_config("openai", url, model, self._llm_settings())
+                self._llm_event("llm.connected", url, model, api_key_env)
                 key_note = f" (ключ из {api_key_env})" if api_key_env else ""
                 return True, f"LLM: {url} / {model}{key_note}"
         if api_key_env:
@@ -2144,6 +2145,7 @@ class Symbiont:
         self.mind.connect_llm(p)
         self._llm_key_env = ""
         self._save_llm_config("ollama", url, model, self._llm_settings())
+        self._llm_event("llm.connected", url, model)
         return True, f"Ollama: {url} / {model}"
 
     def llm_configure(self, max_tokens=None, temperature=None):
@@ -2161,12 +2163,26 @@ class Symbiont:
         return self._llm_settings()
 
 
+    def _llm_event(self, kind, url="", model="", key_env=""):
+        """Where the owner's texts may go is history: host and model, never the key or path."""
+        from urllib.parse import urlparse
+        host = urlparse(url).hostname or "" if url else ""
+        try:
+            self.journal.append(kind, {"host": host, "model": model,
+                                       "local": host in ("localhost", "127.0.0.1", "::1"),
+                                       "key_from_env": bool(key_env)})
+        except Exception:
+            pass
+
     def llm_disable(self):
+        was = self.llm_provider
         self._llm_key_env = ""
         self.llm_provider = None
         self._tool_llm_adapter.set_provider(None)
         self.mind.connect_llm(None)
         self._save_llm_config("none")
+        if was is not None:
+            self._llm_event("llm.disconnected", getattr(was, "url", ""), getattr(was, "model", ""))
 
     def llm_status(self):
         if self.llm_provider is None:
@@ -4290,6 +4306,8 @@ class Shell:
             return self._cmd_pgi_sandbox()
         if sub in ("map", "карта"):
             return self._cmd_pgi_joint_map()
+        if sub in ("toggles", "переключатели"):
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.toggles", title="полигон переключателей")
         if sub in ("modes", "режимы"):
             return self._cmd_pgi_joint_map(module="pgi.sandbox.modes", title="полигон режимов")
         if sub in ("fuzz", "перебор"):
@@ -4300,7 +4318,7 @@ class Shell:
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi режимы | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
