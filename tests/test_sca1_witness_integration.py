@@ -133,15 +133,19 @@ def test_core_witness_flag_enables_shadow_and_uses_existing_store(tmp_path, monk
         assert sym.close() is True
 
 
-def test_core_witness_flag_fails_closed_when_store_is_missing(tmp_path, monkeypatch):
+def test_core_witness_flag_keeps_shadow_when_store_is_missing(tmp_path, monkeypatch):
+    # Было «fail closed»: без базы свидетеля Shadow не запускался вовсе. Shadow только
+    # наблюдает — выключать его значит слепнуть, ничего не защищая. Теперь Shadow идёт
+    # без свидетеля, владелец видит предупреждение, база сама не создаётся.
     from symbiont_core import Symbiont
 
     monkeypatch.setenv("SYMBIONT_SCA1_WITNESS", "1")
     monkeypatch.setenv("SYMBIONT_SCA1_SHADOW", "0")
     sym = Symbiont(root=tmp_path / "node", show_recovery_phrase=False)
     try:
-        assert sym.continuity_shadow is None
-        assert "Witness database is missing" in sym.continuity_shadow_error
+        assert sym.continuity_shadow is not None
+        assert "Witness database is missing" in sym.continuity_witness_error
+        assert any("свидетель создать" in f for f in sym.startup_faults())
         assert not (tmp_path / "node" / "sca1_witness.sqlite3").exists()
     finally:
         assert sym.close() is True

@@ -312,5 +312,34 @@ class PersistentWitness:
             return "FORK_OR_REWRITE"
         return "MATCH"
 
+    def accept_ahead(self, local: Anchor) -> str:
+        """Owner decision: trust a verified ledger that went AHEAD while no witness watched.
+
+        Only forward is accepted. A ledger behind the witness (rollback) or with a
+        different hash at the same place (rewrite) is never accepted here — those
+        stay alarms. Nothing may be pending.
+        """
+        self._validate(local)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if self.pending is not None:
+                raise WitnessError("A witness operation is pending; recover it first")
+            verdict = self.compare_local(local)
+            if verdict == "MATCH":
+                self.db.execute("COMMIT")
+                return "ALREADY_MATCH"
+            if verdict != "LOCAL_AHEAD_UNCONFIRMED":
+                raise WitnessError(f"Refusing to accept: {verdict}")
+            self.db.execute(
+                "UPDATE witness_state SET sequence=?, last_hash=? WHERE id=1",
+                (local.sequence, local.last_hash),
+            )
+            self.db.execute("COMMIT")
+            return "ACCEPTED"
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
     def close(self) -> None:
         self.db.close()

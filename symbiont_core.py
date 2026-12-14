@@ -1318,6 +1318,7 @@ class Symbiont:
 
         self.continuity_shadow = None
         self.continuity_shadow_error = None
+        self.continuity_witness_error = None
         if (
             ContinuityShadow is not None
             and ContinuityShadow.enabled_from_env()
@@ -1328,20 +1329,48 @@ class Symbiont:
                 )
             else:
                 witness = None
-                try:
-                    if os.getenv("SYMBIONT_SCA1_WITNESS", "0").strip().lower() in {
-                        "1", "true", "yes", "on"
-                    }:
+                # The witness is optional strength on top of Shadow. If it cannot be
+                # opened (never created, deleted, damaged), Shadow still runs without
+                # it and the owner is told loudly — asking for more protection must
+                # never silently remove the protection already there.
+                if os.getenv("SYMBIONT_SCA1_WITNESS", "0").strip().lower() in {
+                    "1", "true", "yes", "on"
+                }:
+                    try:
                         if PersistentWitness is None:
                             raise RuntimeError("PersistentWitness unavailable")
-                        witness = PersistentWitness(
-                            self.root / "sca1_witness.sqlite3"
+                        witness = PersistentWitness(self.root / "sca1_witness.sqlite3")
+                    except Exception as exc:
+                        witness = None
+                        self.continuity_witness_error = f"{type(exc).__name__}: {exc}"
+                try:
+                    try:
+                        candidate_shadow = ContinuityShadow(
+                            self.root,
+                            self.scp_identity,
+                            witness=witness,
                         )
-                    candidate_shadow = ContinuityShadow(
-                        self.root,
-                        self.scp_identity,
-                        witness=witness,
-                    )
+                    except Exception as exc:
+                        if witness is None or "Witness" not in type(exc).__name__ + str(exc):
+                            raise
+                        # The witness disagrees with the verified ledger. Shadow keeps
+                        # running without it; the disagreement is told and journaled.
+                        try:
+                            witness.close()
+                        except Exception:
+                            pass
+                        witness = None
+                        self.continuity_witness_error = f"{type(exc).__name__}: {exc}"
+                        try:
+                            self.journal.append("security.sca1.witness_mismatch",
+                                                {"verdict": str(exc)[:200]})
+                        except Exception:
+                            pass
+                        candidate_shadow = ContinuityShadow(
+                            self.root,
+                            self.scp_identity,
+                            witness=None,
+                        )
                     listener = self.journal.add_listener(
                         candidate_shadow.on_core_event,
                         replay_existing=True,
@@ -2374,11 +2403,36 @@ class Symbiont:
             faults.append("ключ узла (NodeIdentity) не загружен — подписи SCA-1 и P2P недоступны")
         if self.continuity_shadow is None and self.continuity_shadow_error:
             faults.append(f"SCA-1 Shadow выключен: {self.continuity_shadow_error}")
+        witness_error = getattr(self, "continuity_witness_error", None)
+        if witness_error:
+            if "LOCAL_BEHIND" in witness_error or "FORK_OR_REWRITE" in witness_error:
+                faults.append("ТРЕВОГА: журнал непрерывности позади свидетеля или переписан — "
+                              "похоже на откат или подмену. Shadow идёт без свидетеля; "
+                              f"принять это нельзя, нужен разбор ({witness_error})")
+            elif "LOCAL_AHEAD_UNCONFIRMED" in witness_error:
+                faults.append("свидетель SCA-1 отстал: журнал ушёл вперёд, пока свидетель был выключен. "
+                              "Shadow идёт без него. Принять проверенный журнал: «свидетель принять»")
+            elif "missing" in witness_error and self._witness_was_created():
+                faults.append("ТРЕВОГА: база свидетеля SCA-1 была создана, а теперь её нет — "
+                              "похоже на удаление. Shadow идёт без свидетеля. Новую базу создавай, "
+                              "только если знаешь, куда делась старая («свидетель создать»)")
+            else:
+                hint = " — создать: «свидетель создать»" if "missing" in witness_error else ""
+                faults.append("свидетель SCA-1 не работает, Shadow идёт без него: "
+                              f"{witness_error}{hint}")
         if self.tsk is None and self.tsk_initialization_error:
             hint = " — восстанови: tsk enable" if self.tsk_initialization_error in (
                 "TSKStateMissing", "TSKError", "TSKIntegrityError") else ""
             faults.append(f"TSK не загружен: {self.tsk_initialization_error}{hint}")
         return faults
+
+    def _witness_was_created(self):
+        """The journal remembers that the owner created a witness store."""
+        try:
+            return any(e.get("type") == "security.sca1.witness_initialized"
+                       for e in self.journal.all_events())
+        except Exception:
+            return False
 
     # ---------- TSK: owner-enabled root of trust ----------
 
@@ -3601,7 +3655,8 @@ class Symbiont:
             "sis_integrity": sis_integrity_status,
             "sss": sss_status,
             "continuity": (
-                self.continuity_shadow.status()
+                {**self.continuity_shadow.status(),
+                 "witness_error": getattr(self, "continuity_witness_error", None)}
                 if self.continuity_shadow
                 else {
                     "enabled": False,
@@ -3797,6 +3852,8 @@ class Shell:
         'сервис': "_cmd_service",
         'мандат': "_cmd_mandate",
         'память2': "_cmd_memory_v2",
+        'свидетель': "_cmd_witness",
+        'witness': "_cmd_witness",
         'memory2': "_cmd_memory_v2",
         'mandate': "_cmd_mandate",
         'service': "_cmd_service",
@@ -4233,6 +4290,8 @@ class Shell:
             return self._cmd_pgi_sandbox()
         if sub in ("map", "карта"):
             return self._cmd_pgi_joint_map()
+        if sub in ("modes", "режимы"):
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.modes", title="полигон режимов")
         if sub in ("fuzz", "перебор"):
             return self._cmd_pgi_joint_map(module="pgi.sandbox.fuzz", title="перебор сбоев по стыкам")
         if sub in ("all", "всё", "все"):
@@ -4241,7 +4300,7 @@ class Shell:
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi режимы | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -4616,6 +4675,75 @@ class Shell:
         print(done.stdout.rstrip() or f"[PGI] Полигон без вывода (код {done.returncode})")
         return True
 
+    def _cmd_witness(self, arg):
+        """Свидетель SCA-1: состояние; «создать» один раз; «принять» журнал, ушедший вперёд."""
+        sym = self.sym
+        path = Path(sym.root) / "sca1_witness.sqlite3"
+        wanted = os.getenv("SYMBIONT_SCA1_WITNESS", "0").strip().lower() in {"1", "true", "yes", "on"}
+        shadow = getattr(sym, "continuity_shadow", None)
+        ledger = getattr(shadow, "ledger", None)
+        sub = (arg or "").strip().lower()
+        if sub in ("создать", "create", "init", "принять", "accept"):
+            creating = sub in ("создать", "create", "init")
+            if creating and path.exists():
+                print("  База свидетеля уже есть — повторно не создаётся (это защита от подмены). "
+                      "Если журнал ушёл вперёд: свидетель принять"); return True
+            if not creating and not path.exists():
+                print("  Базы свидетеля нет. Создать: свидетель создать"); return True
+            if ledger is not None and getattr(ledger, "witness", None) is not None:
+                print("  Свидетель уже работает и совпадает с журналом."); return True
+            try:
+                from core.sss.sis_witness import PersistentWitness
+                if not creating:
+                    witness = PersistentWitness(path)
+                    head = ledger.head_anchor() if ledger is not None else None
+                    verdict = witness.compare_local(head) if head is not None else "NO_SHADOW"
+                    if verdict in ("LOCAL_BEHIND", "FORK_OR_REWRITE"):
+                        witness.close()
+                        print(f"  Принять нельзя: {verdict}. Журнал позади свидетеля или переписан — "
+                              "это похоже на откат или подмену, нужен разбор."); return True
+                    if verdict == "NO_SHADOW":
+                        witness.close()
+                        print("  Shadow выключен — принимать нечего. Включи SYMBIONT_SCA1_SHADOW=1."); return True
+                question = ("Создать базу свидетеля и принять текущий проверенный журнал непрерывности "
+                            "как исходную точку? (да / нет)" if creating else
+                            f"Журнал ушёл вперёд, пока свидетель не смотрел ({verdict}). Принять текущий "
+                            "проверенный журнал? Откат и подмена так не принимаются. (да / нет)")
+                if str(self._ask_owner(question)).strip().lower() not in ("да", "д", "yes"):
+                    if not creating:
+                        witness.close()
+                    print("  Не сделано."); return True
+                if creating:
+                    witness = PersistentWitness.initialize(path)
+                result = "CREATED"
+                if ledger is not None:
+                    result = witness.accept_ahead(ledger.head_anchor())
+                    ledger.attach_witness(witness)
+                    sym.continuity_witness_error = None
+                else:
+                    witness.close()
+            except Exception as exc:
+                print(f"  Не удалось: {type(exc).__name__}: {exc}"); return True
+            sym.journal.append("security.sca1.witness_" + ("initialized" if creating else "accepted"),
+                               {"by": "owner", "result": result})
+            if ledger is not None:
+                print("  Свидетель работает с этой минуты." + (
+                    "" if wanted else " Чтобы он был и после перезапуска: export SYMBIONT_SCA1_WITNESS=1"))
+            else:
+                print("  База создана. Свидетель заработает после запуска с SYMBIONT_SCA1_WITNESS=1.")
+            return True
+        state = shadow.status().get("witness_state") if shadow is not None else None
+        print(f"  Свидетель SCA-1: {'запрошен' if wanted else 'не запрошен'} (SYMBIONT_SCA1_WITNESS), "
+              f"база {'есть' if path.exists() else 'не создана'}, состояние: {state or 'Shadow выключен'}.")
+        error = getattr(sym, "continuity_witness_error", None)
+        if error:
+            print(f"  Не работает: {error}. Shadow при этом идёт без свидетеля.")
+        if not path.exists():
+            print("  Создать базу: свидетель создать")
+        elif error and "LOCAL_AHEAD_UNCONFIRMED" in error:
+            print("  Журнал ушёл вперёд, пока свидетель был выключен. Принять: свидетель принять")
+        return True
+
     def _cmd_pgi_joint_map(self, module="pgi.sandbox.joints", title="карта стыков"):
         """Карта стыков / перебор сбоев — в отдельном процессе (подмена файловых вызовов)."""
         import subprocess
@@ -4623,7 +4751,7 @@ class Shell:
         try:
             done = subprocess.run([sys.executable, "-m", module],
                                   cwd=str(Path(__file__).resolve().parent),
-                                  capture_output=True, text=True, timeout=300)
+                                  capture_output=True, text=True, timeout=900)
         except Exception as exc:
             print(f"[PGI] Не выполнено ({title}): {type(exc).__name__}")
             return True

@@ -23,6 +23,7 @@ EXPECTED_COMMANDS = {
     "сеть", "network",
     "мандат", "mandate",
     "память2", "memory2",
+    "свидетель", "witness",
 }
 
 

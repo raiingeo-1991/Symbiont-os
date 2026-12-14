@@ -101,6 +101,21 @@ class ContinuityLedger:
             return Anchor(0, "0" * 64)
         return Anchor(latest.event_sequence, latest.content_hash())
 
+    def head_anchor(self) -> Anchor:
+        with self._lock:
+            return self._head_anchor()
+
+    def attach_witness(self, witness: PersistentWitness) -> str:
+        """Start using a witness on a running ledger; it must already match the head."""
+        with self._lock:
+            previous = self.witness
+            self.witness = witness
+            try:
+                return self._check_witness(recover_pending=False)
+            except Exception:
+                self.witness = previous
+                raise
+
     def _check_witness(self, *, recover_pending: bool = False) -> str:
         if self.witness is None:
             return "DISABLED"
