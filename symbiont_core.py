@@ -4233,13 +4233,15 @@ class Shell:
             return self._cmd_pgi_sandbox()
         if sub in ("map", "карта"):
             return self._cmd_pgi_joint_map()
+        if sub in ("fuzz", "перебор"):
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.fuzz", title="перебор сбоев по стыкам")
         if sub in ("all", "всё", "все"):
             return self._cmd_pgi_all()
         if sub.split(" ", 1)[0] in ("validate", "проверить"):
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -4614,18 +4616,18 @@ class Shell:
         print(done.stdout.rstrip() or f"[PGI] Полигон без вывода (код {done.returncode})")
         return True
 
-    def _cmd_pgi_joint_map(self):
-        """Карта стыков по живому прогону в полигоне — в отдельном процессе (трассировка файлов)."""
+    def _cmd_pgi_joint_map(self, module="pgi.sandbox.joints", title="карта стыков"):
+        """Карта стыков / перебор сбоев — в отдельном процессе (подмена файловых вызовов)."""
         import subprocess
-        print("[PGI] Строю карту стыков в отдельном процессе…")
+        print(f"[PGI] {title.capitalize()}: работаю в отдельном процессе…")
         try:
-            done = subprocess.run([sys.executable, "-m", "pgi.sandbox.joints"],
+            done = subprocess.run([sys.executable, "-m", module],
                                   cwd=str(Path(__file__).resolve().parent),
                                   capture_output=True, text=True, timeout=300)
         except Exception as exc:
-            print(f"[PGI] Карта не построена: {type(exc).__name__}")
+            print(f"[PGI] Не выполнено ({title}): {type(exc).__name__}")
             return True
-        print(done.stdout.rstrip() or f"[PGI] Карта без вывода (код {done.returncode})")
+        print(done.stdout.rstrip() or f"[PGI] Нет вывода ({title}, код {done.returncode})")
         return True
 
     def _cmd_pgi_all(self):
