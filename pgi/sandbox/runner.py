@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import socket
 import tempfile
 import traceback
@@ -267,6 +268,7 @@ def run_all(scenarios=ALL, probe=default_probe, history_dir=None) -> dict:
               "network_boundary": "Python socket calls are refused; this is not OS-level network isolation.",
               "test_worlds": "temporary, deleted after each scenario",
               "history_dir": str(Path(history_dir).resolve()) if history_dir is not None else None,
+              "pid": os.getpid(),
               "run_at": datetime.now(timezone.utc).isoformat(),
               "passed": len(by("PASS")), "total": len(results),
               "blind_spots": by("BLIND SPOT"), "false_positives": by("FALSE POSITIVE"),

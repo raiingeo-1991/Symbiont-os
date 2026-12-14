@@ -2787,6 +2787,15 @@ class Symbiont:
             summary["integration_findings"] = finding_keys(IntegrationChainProbe.from_symbiont(self).check())
         except Exception as exc:
             summary["integration_error"] = type(exc).__name__
+        # The immune system drills itself: the sandbox, in a child process, when the
+        # code changed or once a day. Only what got worse becomes an alert.
+        try:
+            from pgi.sandbox.schedule import SandboxSchedule
+            drill = SandboxSchedule(self.root).run()
+            if drill is not None:
+                summary["sandbox"] = drill
+        except Exception as exc:
+            summary["sandbox"] = {"ran": False, "error": type(exc).__name__}
         # Law, articles 15–17: the Law's hash and the journal are checked every cycle.
         try:
             law_report = self.law_check(record=True)
@@ -4586,15 +4595,21 @@ class Shell:
         return True
 
     def _cmd_pgi_sandbox(self):
-        """Учения иммунитета на временной копии мира: реальные данные не трогаются."""
-        try:
-            from pgi.sandbox import report_ru, run_all
-        except Exception as exc:
-            print(f"[PGI] Полигон недоступен: {type(exc).__name__}")
-            return True
+        """Учения иммунитета на временных мирах, в отдельном процессе:
+        сетевой барьер полигона не должен отключать сеть живому Симу."""
+        import subprocess
         root = getattr(getattr(self, "sym", None), "root", None)
-        history = Path(root) / "sandbox_runs" if root else None
-        print(report_ru(run_all(history_dir=history)))
+        cmd = [sys.executable, "-m", "pgi.sandbox"]
+        if root:
+            cmd += ["--save", str(Path(root) / "sandbox_runs")]
+        print("[PGI] Полигон запущен в отдельном процессе…")
+        try:
+            done = subprocess.run(cmd, cwd=str(Path(__file__).resolve().parent),
+                                  capture_output=True, text=True, timeout=600)
+        except Exception as exc:
+            print(f"[PGI] Полигон не выполнился: {type(exc).__name__}")
+            return True
+        print(done.stdout.rstrip() or f"[PGI] Полигон без вывода (код {done.returncode})")
         return True
 
     def _cmd_pgi_all(self):
@@ -4807,6 +4822,17 @@ class Shell:
         if worker is None:
             return
         for alert in worker.pop_alerts():
+            drill = alert.get("sandbox")
+            if drill:
+                if drill.get("error"):
+                    print(f"[иммунитет] Полигон не выполнился ({drill['error']}). Проверь: pgi полигон")
+                else:
+                    print("[иммунитет] Полигон: защита стала хуже, чем в прошлый раз:")
+                    for item in drill.get("worse", []):
+                        print(f"  - {item['sid']}: {item['status']}")
+                    print("  Подробности: pgi полигон")
+                if alert.get("reason") == "sandbox":
+                    continue
             if alert.get("integration"):
                 from pgi.contracts.integration_chain import explain
                 print("[иммунитет] Нарушен стык компонентов:")

@@ -107,6 +107,11 @@ class ImmunityWorker:
         new_integration = sorted(current - (seen or set()))
         if new_integration:
             reasons.append("integration")
+        # The sandbox drill: protection that got worse, or a drill that could not run.
+        drill = summary.get("sandbox") or {}
+        drill_news = bool(drill.get("worse")) or bool(drill.get("error"))
+        if drill_news:
+            reasons.append("sandbox")
 
         try:
             self.journal.append("immunity.cycle.completed", {
@@ -125,6 +130,9 @@ class ImmunityWorker:
                 "integrity_fail": summary.get("integrity_fail", 0),
                 "errors": list(summary.get("errors") or [])[:5],
                 "integration": new_integration[:10],
+                "sandbox": ({"worse": drill.get("worse", [])[:10], "error": drill.get("error"),
+                             "passed": drill.get("passed"), "total": drill.get("total")}
+                            if drill_news else None),
             })
         return summary
 
