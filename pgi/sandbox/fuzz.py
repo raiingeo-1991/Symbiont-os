@@ -47,7 +47,7 @@ VIOLATIONS = (DELIVERED, SILENT_LOST, SILENT_LEFT)
 
 # What this fuzzer has measured and is not fixed yet. A test pins the list, so a
 # new violation cannot appear quietly and a fixed one is noticed.
-KNOWN_VIOLATIONS = ("gateway/bot_state.json", "service_rules.json", "wp/*/input")
+KNOWN_VIOLATIONS = ()
 
 
 class CorruptOnRead:

@@ -36,7 +36,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from core.utils import atomic_write, now_iso
+from core.utils import atomic_write, now_iso, quarantine_file
 
 SCHEMA_VERSION = 1
 
@@ -86,6 +86,10 @@ _ID_RE = re.compile(r"^w[0-9a-f]{6}$")
 
 class WorkError(ValueError):
     """Неверная операция с работой."""
+
+
+class WorkIntegrityError(WorkError):
+    """Private data on disk no longer matches its recorded hash."""
 
 
 class WorkStateError(RuntimeError):
@@ -148,6 +152,7 @@ class WorkBoard:
         self.private_dir = Path(private_dir) if private_dir else self.path.parent / "work_private"
         self.journal = journal
         self.lock = threading.RLock()
+        self.integrity_errors = []      # private files that failed their hash (moved aside)
         self.works = {}
         self.kinds = list(DEFAULT_KINDS)
         self.last_journal_error = None
@@ -541,10 +546,35 @@ class WorkBoard:
         return self._work_dir(self._get(work_id)["work_id"]) / name
 
     def _read_private(self, work_id, name):
+        """Read the client's text (only if it still matches its hash) or the result.
+
+        The client's text is never edited by anyone, so a mismatch means the
+        file went bad on disk: it is moved aside (never overwritten), recorded
+        for the immune system and refused loudly — a damaged client text is
+        never translated or learned from in silence. The result is different:
+        the owner edits it by hand on purpose («работа правка»), and verify /
+        deliver already refuse a result that does not match its hash.
+        """
         path = self.private_path(work_id, name)
         if not path.exists():
             raise WorkError(f"Нет данных {name} (удалены или ещё не созданы)")
-        return path.read_bytes()
+        data = path.read_bytes()
+        work = self._get(work_id)
+        expected = work.get("input", {}).get("sha256") if name == "input" else None
+        if expected and sha256_bytes(data) != expected:
+            kept = quarantine_file(path)
+            problem = {"work_id": work["work_id"], "name": name, "at": now_iso(), "kept_as": kept.name}
+            with self.lock:
+                self.integrity_errors.append(problem)
+                del self.integrity_errors[:-50]
+            try:
+                if self.journal is not None:
+                    self.journal.append("work.private_corrupt", problem)
+            except Exception:
+                pass
+            raise WorkIntegrityError(f"Данные {name} работы {work['work_id']} не совпадают с хешем — "
+                                     f"файл отложен как {kept.name}")
+        return data
 
     def purge_private(self, work_id):
         """Удалить текст клиента и результат у завершённой работы. Хеши остаются."""

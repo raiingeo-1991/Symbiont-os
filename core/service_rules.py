@@ -22,7 +22,7 @@ import re
 import threading
 from pathlib import Path
 
-from core.utils import atomic_write, now_iso
+from core.utils import atomic_write, now_iso, quarantine_file
 
 SCHEMA = 1
 LANG_CODES = ("ru", "ka", "az", "tr", "en", "pl")
@@ -72,6 +72,7 @@ class ServiceRules:
         self.rules = copy.deepcopy(DEFAULTS)
         self.approved = None            # {"sha256": ..., "at": ...}
         self.load_error = None
+        self.quarantined = None         # damaged rules file kept aside, for the owner
         self._load()
 
     # ------------------------------------------------------------ storage
@@ -92,7 +93,14 @@ class ServiceRules:
             self.approved = approved if isinstance(approved, dict) else None
         except Exception as exc:
             # Повреждённые правила = никакой автономии, пока владелец не разберётся.
+            # Испорченный файл откладывается, а не затирается следующей записью.
             self.load_error = f"{type(exc).__name__}: {exc}"
+            try:
+                self.quarantined = str(quarantine_file(self.path))
+            except OSError:
+                self.quarantined = str(self.path)
+            self._event("service.rules.quarantined", {"error": self.load_error[:200],
+                                                      "kept_as": Path(self.quarantined).name})
             self.rules = copy.deepcopy(DEFAULTS)
             self.rules["stopped"] = True
             self.approved = None

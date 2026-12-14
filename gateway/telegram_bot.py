@@ -81,7 +81,7 @@ def parse(text: str):
 def quarantine_file(path):
     """Испорченный файл — в сторону как <имя>.corrupt-<время>, байты не теряются."""
     path = Path(path)
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + f"{time.time_ns() % 1_000_000_000:09d}Z"
     target = path.with_name(f"{path.name}.corrupt-{stamp}")
     os.replace(path, target)
     return target
@@ -158,9 +158,12 @@ class Gateway:
             # Прошлое целое состояние — резервная копия на случай порчи.
             try:
                 self._read_state(self.state_path)
-                os.replace(self.state_path, self.state_path.with_name(self.state_path.name + ".bak"))
             except Exception:
-                pass
+                # Файл испортился, пока бот работал: состояние в памяти верное и будет
+                # записано, а испорченные байты откладываются — порча диска не пропадает молча.
+                quarantine_file(self.state_path)
+            else:
+                os.replace(self.state_path, self.state_path.with_name(self.state_path.name + ".bak"))
         os.replace(tmp, self.state_path)
 
     def client_code(self, chat_id) -> str:

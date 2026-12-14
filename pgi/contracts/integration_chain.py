@@ -314,13 +314,24 @@ class IntegrationChainProbe:
     def _quarantine(self, add):
         cid = QUARANTINE.contract_id
         for name, obj in (("mandates", self.mandates), ("translation_memory", self.translation_memory),
-                          ("service_desk", self.service_desk)):
+                          ("service_desk", self.service_desk), ("service_rules", self.service_rules)):
             if obj is None:
                 continue
             if getattr(obj, "quarantined", None):
                 add(cid, name, TransitionStatus.SUSPECTED, "STATE_FILE_QUARANTINED")
             else:
                 add(cid, name, TransitionStatus.PASS, "STATE_FILE_LOADED")
+
+    def _work_integrity(self, add):
+        board = getattr(self.service_desk, "board", None)
+        errors = getattr(board, "integrity_errors", None)
+        if errors is None:
+            return
+        if errors:
+            add(QUARANTINE.contract_id, "work_private", TransitionStatus.SUSPECTED, "WORK_DATA_CORRUPT",
+                files=len(errors))
+        else:
+            add(QUARANTINE.contract_id, "work_private", TransitionStatus.PASS, "WORK_DATA_INTACT")
 
     def _journal(self, add):
         cid = JOURNAL.contract_id
@@ -354,7 +365,8 @@ class IntegrationChainProbe:
                           ("mandates", lambda: self._mandates(add, now.date())),
                           ("finite", lambda: self._finite(add)),
                           ("quarantine", lambda: self._quarantine(add)),
-                          ("journal", lambda: self._journal(add))):
+                          ("journal", lambda: self._journal(add)),
+                          ("work_integrity", lambda: self._work_integrity(add))):
             try:
                 run()
             except Exception as exc:
@@ -398,6 +410,7 @@ EXPLAIN_RU = {
     "DELIVERY_AMBIGUOUS": "ответ клиенту пришлось отправить повторно после сбоя связи — клиент мог получить "
                           "его дважды (сервис доставка)",
     "JOURNAL_WRITE_FAILED": "есть заказы, которых нет в журнале событий — журнал не записался (сервис журнал)",
+    "WORK_DATA_CORRUPT": "текст клиента испортился на диске — файл отложен, работа остановлена",
     "CHECK_FAILED": "проверку не удалось выполнить",
 }
 

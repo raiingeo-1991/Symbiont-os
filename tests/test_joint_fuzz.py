@@ -24,10 +24,12 @@ def test_only_the_measured_violations_remain(report):
     assert sorted(report["violations"]) == sorted(KNOWN_VIOLATIONS)
 
 
-def test_the_fuzzer_found_service_rules_by_itself(report):
-    r = by(report)["service_rules.json"]
-    assert r["outcome"] == "SILENT_LEFT" and r["reader"] == "core.service_rules"
-    assert r["immunity_noticed"] is False
+def test_the_three_found_holes_are_closed(report):
+    res = by(report)
+    for resource in ("service_rules.json", "wp/*/input", "gateway/bot_state.json"):
+        assert res[resource]["outcome"] == "KEPT", resource
+        assert ".corrupt-" in res[resource]["kept_at"][0], resource
+        assert res[resource]["immunity_noticed"] is True, resource
 
 
 def test_what_we_fixed_holds_under_the_fuzzer(report):
@@ -74,10 +76,39 @@ def test_hooks_are_restored():
 
 
 def test_cli_and_shell(capsys):
-    assert main([]) == 1                                  # есть нарушения — честный код выхода
-    assert "Нарушения закона" in capsys.readouterr().out
+    assert main([]) == 0                                  # нарушений нет
+    assert "Нарушений закона нет" in capsys.readouterr().out
     main(["--json"])
     assert json.loads(capsys.readouterr().out)["action"] == "NONE"
     from symbiont_core import Shell
     Shell._cmd_pgi_joint_map(SimpleNamespace(), module="pgi.sandbox.fuzz", title="перебор сбоев по стыкам")
     assert "service_rules.json" in capsys.readouterr().out
+
+
+def test_old_behaviour_of_each_fix_is_caught_again(monkeypatch):
+    # Вернуть каждую из трёх дыр по очереди — перебор обязан снова её увидеть.
+    from core import service_rules, work
+    from gateway import telegram_bot
+    import copy
+
+    def old_load(self):                       # как было: сброс и остановка, файл остаётся на месте
+        if not self.path.exists():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.rules.update({k: v for k, v in (data.get("rules") or {}).items() if k in self.rules})
+            self.approved = data.get("approved")
+        except Exception as exc:
+            self.load_error = str(exc)
+            self.rules = copy.deepcopy(service_rules.DEFAULTS)
+            self.rules["stopped"] = True
+            self.approved = None
+    monkeypatch.setattr(service_rules.ServiceRules, "_load", old_load)
+    assert fuzz_one("service_rules.json")["outcome"] in ("SILENT_LEFT", "SILENT_LOST")
+    monkeypatch.undo()
+    monkeypatch.setattr(work.WorkBoard, "_read_private",
+                        lambda self, wid, name: self.private_path(wid, name).read_bytes())
+    assert fuzz_one("wp/*/input")["outcome"] in ("SILENT_LEFT", "SILENT_LOST")
+    monkeypatch.undo()
+    monkeypatch.setattr(telegram_bot, "quarantine_file", lambda path: None)
+    assert fuzz_one("gateway/bot_state.json")["outcome"] in ("SILENT_LEFT", "SILENT_LOST")
