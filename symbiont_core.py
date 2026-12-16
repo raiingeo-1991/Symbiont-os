@@ -382,6 +382,32 @@ from core.symbiont.immunity import ImmunityMixin  # noqa: E402
 
 class Symbiont(ImmunityMixin):
     def __init__(self, root=ROOT_DIR, show_recovery_phrase=True):
+        """Сборка Симбионта по шагам. Порядок шагов важен — см. описание каждого шага."""
+        self._init_foundation(root)
+        self._init_immune_memory()
+        self._init_identity()
+        self._init_owner_and_law()
+        self._init_permissions_and_bodies()
+        self._init_memory()
+        self._init_mind()
+        self._init_economy()
+        self._init_smsa()
+        self._init_quests()
+        self._init_tsk()
+        self._init_network()
+        self._init_tools_and_sync()
+        self.llm_provider = None
+        self._load_llm_config()
+        self.started_at = now_iso()
+        self.journal.append("symbiont.initialized",
+                            {"version": CORE_VERSION, "id": self.identity.id()})
+        if show_recovery_phrase and self.identity.recovery_phrase:
+            print("\n" + "!" * 60)
+            print("  ЗАПИШИ RECOVERY PHRASE (больше не покажется):")
+            print(f"  {self.identity.recovery_phrase}")
+
+    def _init_foundation(self, root):
+        """Шаг 1 из 13. Папка данных, флаги остановки, журнал событий."""
         self.root = Path(root); self.root.mkdir(parents=True, exist_ok=True)
         self._shutdown_lock = threading.RLock()
         self._shutdown_complete = False
@@ -405,6 +431,8 @@ class Symbiont(ImmunityMixin):
                 "events_anchored": self.journal.verify()[1],
             })
 
+    def _init_immune_memory(self):
+        """Шаг 2 из 13. Иммунная память и SIS. Может намеренно остановить запуск (StartupIntegrityError)."""
         # SSS stores evidence; SIS anchors it. Neither authorizes actions.
         self.immune_memory = None
         self.immune_memory_error = None
@@ -468,6 +496,8 @@ class Symbiont(ImmunityMixin):
                         pass
                 self.immune_memory = None
 
+    def _init_identity(self):
+        """Шаг 3 из 13. Личность, NodeIdentity (до SCA-1: иначе Shadow примет HMAC за Ed25519), Shadow непрерывности."""
         self.identity = Identity(self.root / "identity.json")
 
         # NodeIdentity is independent from Core Identity (which uses HMAC).
@@ -560,6 +590,8 @@ class Symbiont(ImmunityMixin):
                         f"{type(exc).__name__}: {exc}"
                     )
 
+    def _init_owner_and_law(self):
+        """Шаг 4 из 13. Профиль, владелец, Закон, устройства, перенос, когнитивное состояние."""
         self.profile = AgentProfile(self.root / "agent.json")
         # What the owner said about themself; durable, does not fade like memory.
         self.owner = OwnerProfile(self.root / "owner.json", self.journal)
@@ -586,6 +618,9 @@ class Symbiont(ImmunityMixin):
             moved = quarantine_file(self.root / "cognitive_state.json")
             self._startup_quarantined.append(("cognitive_state.json", moved, str(exc)))
             self.state = CognitiveState(self.root / "cognitive_state.json")
+
+    def _init_permissions_and_bodies(self):
+        """Шаг 5 из 13. Единственный PermissionGate — до тел и жизненного цикла SCA-1."""
         # One authoritative gate is created before Body/SCA-1 lifecycle wiring.
         self.permissions = PermissionGate()
         # Keep the authoritative Core capability transitions auditable even
@@ -670,6 +705,9 @@ class Symbiont(ImmunityMixin):
                 self.continuity_shadow_error = (
                     f"Body manager authorization setup failed: {type(exc).__name__}: {exc}"
                 )
+
+    def _init_memory(self):
+        """Шаг 6 из 13. MemoryVault, целостность памяти, Memory V2."""
         self._guard_memory_store(self.root / "memory.sqlite3")
         self.memory = MemoryVault(self.root / "memory.sqlite3", self.journal)
 
@@ -825,6 +863,8 @@ class Symbiont(ImmunityMixin):
             self.memory.add_record_listener(self._memory_v2_record_listener)
             self.memory.add_link_listener(self._memory_v2_link_listener)
 
+    def _init_mind(self):
+        """Шаг 7 из 13. Мышление, сторож правил, фоновые работники (созданы, не запущены), SCE, ночной работник."""
         self.context = ContextBus()
         self.mind = CognitiveEngine(
             self.memory,
@@ -892,6 +932,9 @@ class Symbiont(ImmunityMixin):
         self.listener = AmbientListener(self.mind, self.memory, self.journal)
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("ambient_listener", self.listener.stop)
+
+    def _init_economy(self):
+        """Шаг 8 из 13. Экономика, доход, работа, правила сервиса, мандаты, автопилот, стойка заказов."""
         self.economy = Economy(self.root / "state.json", self.journal)
         # Economy subscribes internally; retain its bound callback so shutdown
         # can detach it together with the other Core observers.
@@ -912,6 +955,8 @@ class Symbiont(ImmunityMixin):
                                         self.autopilot, self.income, self.journal,
                                         mandates=self.mandates, memory=self.translation_memory)
 
+    def _init_smsa(self):
+        """Шаг 9 из 13. SMSA (зеркало разрешений) и SecureSettlement."""
         # SMSA compatibility mode:
         # Core PermissionGate remains the source of truth.
         # SMSA receives only a runtime mirror of mapped capabilities.
@@ -958,6 +1003,8 @@ class Symbiont(ImmunityMixin):
                 self.smsa.security,
             )
 
+    def _init_quests(self):
+        """Шаг 10 из 13. Соседи и доска квестов (узкий контекст с поздней привязкой)."""
         self.peers = PeerDirectory()
         # QuestBoard receives a narrow context instead of the whole Core.
         # Lambdas keep late binding: p2p is created after this point and
@@ -978,6 +1025,9 @@ class Symbiont(ImmunityMixin):
             work_board=lambda: getattr(self, "work_board", None),
         )
         self.quests = QuestBoard(quest_context)
+
+    def _init_tsk(self):
+        """Шаг 11 из 13. TSK: только проверенное состояние, закреплённое в журнале."""
         # TSK is optional and non-destructive:
         # Load only an existing, integrity-checked TSK state that matches the
         # fingerprint pinned in the verified EventJournal when TSK was enabled.
@@ -1019,6 +1069,8 @@ class Symbiont(ImmunityMixin):
                 except Exception:
                     pass
 
+    def _init_network(self):
+        """Шаг 12 из 13. P2P (узкий контекст с поздней привязкой) и проверка безопасности перед сетью."""
         # P2PNetwork receives a narrow context instead of the whole Core.
         # Lambdas keep late binding (tsk, quests, permissions may change).
         p2p_context = P2PNetworkContext(
@@ -1094,6 +1146,9 @@ class Symbiont(ImmunityMixin):
             )
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("p2p_network", self.p2p.stop)
+
+    def _init_tools_and_sync(self):
+        """Шаг 13 из 13. Инструменты и синхронизация памяти."""
         self._tool_llm_adapter = LLMToolAdapter()
         memory = self.memory
         economy = self.economy
@@ -1134,15 +1189,6 @@ class Symbiont(ImmunityMixin):
             append_event=sync_journal.append,
         )
         self.sync_engine = MemorySyncEngine(sync_context)
-        self.llm_provider = None
-        self._load_llm_config()
-        self.started_at = now_iso()
-        self.journal.append("symbiont.initialized",
-                            {"version": CORE_VERSION, "id": self.identity.id()})
-        if show_recovery_phrase and self.identity.recovery_phrase:
-            print("\n" + "!" * 60)
-            print("  ЗАПИШИ RECOVERY PHRASE (больше не покажется):")
-            print(f"  {self.identity.recovery_phrase}")
 
 
 
