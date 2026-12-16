@@ -19,3 +19,24 @@ def _isolate_symbiont_environment(monkeypatch):
     for name in list(os.environ):
         if name.startswith("SYMBIONT_"):
             monkeypatch.delenv(name, raising=False)
+
+
+# Долгие тесты — каждый идёт десятки секунд или минуты (замер --durations, 16.12.2026).
+# Полный прогон по-прежнему запускает всё. Быстрый прогон во время работы:
+#   python -m pytest -q -n 4 -m "not slow" tests
+# Перед слиянием в main — всегда полный прогон.
+SLOW_TESTS = (
+    "test_memory_v2_stress.py::",                                   # 30 000 записей
+    "test_modes.py::test_all_combinations_and_transitions_hold_the_laws",
+    "test_modes.py::test_cli",
+    "test_p2p_drill.py::test_drill_runs_against_a_working_network",
+    "test_fault_drill.py::test_drill_runs_on_copies_and_never_touches_live_data",
+    "test_toggles.py::test_cli",
+    "test_toggles.py::test_every_switch_holds_the_laws",
+)
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        if any(slow in item.nodeid for slow in SLOW_TESTS):
+            item.add_marker(pytest.mark.slow)
