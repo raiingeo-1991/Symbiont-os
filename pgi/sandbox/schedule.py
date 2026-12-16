@@ -38,13 +38,17 @@ def code_fingerprint(project=PROJECT) -> str:
 
 
 class SandboxSchedule:
-    def __init__(self, root, project=PROJECT, every=EVERY_SECONDS, clock=time.time, runner=None):
+    def __init__(self, root, project=PROJECT, every=EVERY_SECONDS, clock=time.time, runner=None,
+                 extend=None):
         self.dir = Path(root) / "sandbox_runs"
         self.state_path = self.dir / "schedule.json"
         self.project = Path(project)
         self.every = every
         self.clock = clock
         self.runner = runner or self._subprocess
+        # extend(report, previous_summary) -> (extra summary fields, extra "worse" items).
+        # Lets pgi.sandbox.drill add the attack polygon to the same drill and the same record.
+        self.extend = extend
 
     def _state(self):
         try:
@@ -75,6 +79,7 @@ class SandboxSchedule:
         due, why = self.due()
         if not (due or force):
             return None
+        previous = self.last()
         code = code_fingerprint(self.project)
         self.dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -93,6 +98,10 @@ class SandboxSchedule:
                        "total": report.get("total"), "not_pass": not_pass,
                        "worse": [{"sid": s, "status": not_pass.get(s, "PASS")} for s in news],
                        "better": list(change.get("better") or [])}
+            if self.extend is not None:
+                extra, worse = self.extend(report, previous)
+                summary.update(extra)
+                summary["worse"] = summary["worse"] + list(worse)
         # Even a failed run is recorded, so a broken sandbox does not retry every cycle.
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"at": self.clock(), "code": code, "last": summary},

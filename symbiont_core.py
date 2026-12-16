@@ -2857,11 +2857,14 @@ class Symbiont:
             summary["integration_findings"] = finding_keys(IntegrationChainProbe.from_symbiont(self).check())
         except Exception as exc:
             summary["integration_error"] = type(exc).__name__
-        # The immune system drills itself: the sandbox, in a child process, when the
-        # code changed or once a day. Only what got worse becomes an alert.
+        # The immune system drills itself (pgi.sandbox.drill), when the code changed or
+        # once a day: Law Gate → authority → sandbox → attack polygon → completeness →
+        # suspicions → vaccine drafts → owner decision. It detects; it never accepts a
+        # risk and never fixes. Only what is new and undecided becomes an alert.
         try:
-            from pgi.sandbox.schedule import SandboxSchedule
-            drill = SandboxSchedule(self.root).run()
+            from pgi.sandbox.drill import ImmunityDrill
+            drill = ImmunityDrill(self.root, law_guard=self.law, immune_memory=self.immune_memory,
+                                  sis_integrity=self.sis_integrity, journal=self.journal).run()
             if drill is not None:
                 summary["sandbox"] = drill
         except Exception as exc:
@@ -4312,13 +4315,17 @@ class Shell:
             return self._cmd_pgi_joint_map(module="pgi.sandbox.modes", title="полигон режимов")
         if sub in ("fuzz", "перебор"):
             return self._cmd_pgi_joint_map(module="pgi.sandbox.fuzz", title="перебор сбоев по стыкам")
+        if sub in ("attacks", "атаки"):
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.attacks", title="полигон атак")
+        if sub.split(" ", 1)[0] in ("drill", "учения", "risk", "риск"):
+            return self._cmd_pgi_drill((arg or "").strip())
         if sub in ("all", "всё", "все"):
             return self._cmd_pgi_all()
         if sub.split(" ", 1)[0] in ("validate", "проверить"):
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi атаки | pgi учения [стоп|старт] | pgi риск принять|отозвать <ID> [причина] | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
             return True
         if SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -4693,6 +4700,64 @@ class Shell:
         print(done.stdout.rstrip() or f"[PGI] Полигон без вывода (код {done.returncode})")
         return True
 
+    def _cmd_pgi_drill(self, arg):
+        """Учения иммунитета: состояние и решения ВЛАДЕЛЬЦА. Только здесь риск
+        может быть принят, и только после ответа владельца «да»."""
+        from pgi.sandbox.drill import OwnerDecisions
+        from pgi.sandbox.schedule import SandboxSchedule
+        parts = arg.split()
+        head = parts[0].lower() if parts else ""
+        action = parts[1].lower() if len(parts) > 1 else ""
+        decisions = OwnerDecisions(self.sym.root, self.sym.journal)
+        if head in ("risk", "риск") and action in ("принять", "accept") and len(parts) >= 3:
+            fid, reason = parts[2].upper(), " ".join(parts[3:])
+            if not reason:
+                print("Нужна причина: pgi риск принять <ID> <почему риск приемлем>")
+                return True
+            answer = self._ask_owner(f"Ты, владелец, принимаешь риск {fid} как приемлемый? "
+                                     f"Он останется подозрением и будет виден в отчётах, но "
+                                     f"перестанет быть тревогой. (да / нет)")
+            if str(answer).strip().lower() not in ("да", "д", "yes"):
+                self._say_as_sim("Хорошо, риск не принят.")
+                return True
+            decisions.accept_risk(fid, reason, confirmed_by_owner=True)
+            print(f"[учения] Риск {fid} принят владельцем: {reason}")
+            return True
+        if head in ("risk", "риск") and action in ("отозвать", "revoke") and len(parts) >= 3:
+            fid = parts[2].upper()
+            done = decisions.revoke_risk(fid, confirmed_by_owner=True)
+            print(f"[учения] Решение по {fid} отозвано." if done else f"[учения] Решения по {fid} нет.")
+            return True
+        if action in ("стоп", "stop"):
+            decisions.stop("команда владельца", confirmed_by_owner=True)
+            print("[учения] Остановлены владельцем. Включить: pgi учения старт")
+            return True
+        if action in ("старт", "start"):
+            decisions.start(confirmed_by_owner=True)
+            print("[учения] Включены.")
+            return True
+        last = SandboxSchedule(self.sym.root).last() or {}
+        data = decisions.load()
+        print("[учения] Последний прогон:" if last else "[учения] Прогонов ещё не было.")
+        for step in (last.get("drill") or {}).get("steps") or last.get("steps") or []:
+            print(f"  {step['step']}: {step['status']}")
+        if last.get("error"):
+            print(f"  не выполнены: {last['error']}")
+        try:
+            gate = json.loads((Path(self.sym.root) / "sandbox_runs" / "gate.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            gate = {}
+        if gate.get("state") not in (None, "open"):
+            print(f"  сейчас учения не идут: {gate['state']}")
+        for fid, status in sorted(((last.get("drill") or {}).get("open") or {}).items()):
+            print(f"  - {fid}: {status}")
+        for fid, entry in sorted((data.get("risks") or {}).items()):
+            print(f"  решение владельца: {fid} — риск принят ({entry.get('reason')})")
+        if data.get("stopped"):
+            print("  учения остановлены владельцем")
+        print("  Решение: pgi риск принять <ID> <причина> | pgi риск отозвать <ID>")
+        return True
+
     def _cmd_witness(self, arg):
         """Свидетель SCA-1: состояние; «создать» один раз; «принять» журнал, ушедший вперёд."""
         sym = self.sym
@@ -4994,7 +5059,8 @@ class Shell:
                     print("[иммунитет] Полигон: защита стала хуже, чем в прошлый раз:")
                     for item in drill.get("worse", []):
                         print(f"  - {item['sid']}: {item['status']}")
-                    print("  Подробности: pgi полигон")
+                    print("  Подробности: pgi полигон, pgi учения")
+                    print("  Риск приемлемым объявляешь только ты: pgi риск принять <ID> <причина>")
                 if alert.get("reason") == "sandbox":
                     continue
             if alert.get("integration"):
