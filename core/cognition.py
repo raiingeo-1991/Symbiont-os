@@ -1,0 +1,855 @@
+"""CognitiveEngine — мышление Сима: ответ на запрос владельца.
+
+Вынесен из symbiont_core.py без изменения поведения (этап 4, декомпозиция).
+Порядок ответа: локальное рассуждение по правилам (core/local_reasoning.py),
+память, затем LLM, если она подключена. Имя symbiont_core.CognitiveEngine
+сохраняется для Symbiont и тестов.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+
+from core.constants import MAX_MEMORY_RESULTS
+from core.utils import now_iso
+
+try:
+    from core import local_reasoning as local_reasoning_engine
+except Exception:
+    local_reasoning_engine = None
+
+
+class CognitiveEngine:
+    STOPWORDS = {
+        "и","в","на","с","я","ты","он","она","это","что","как",
+        "не","да","нет","у","к","по","за","из","о","а","но",
+        "или","бы","же","ли","то","все","так","было","есть",
+        "мне","меня","мы","вы","они","для","без","при","от","до",
+        "сегодня","вчера","завтра","сейчас","потом","опять","снова",
+    }
+    EMOTION_WORDS = {
+        "устал": "усталость", "устала": "усталость", "тяжело": "тяжесть",
+        "плохо": "плохое", "хорошо": "хорошее", "радост": "радость",
+        "груст": "грусть", "зло": "злость", "бесит": "злость",
+        "страх": "страх", "боюсь": "страх", "люблю": "любовь", "нрав": "симпатия",
+    }
+    DEFAULT_MOTIVATIONS = ["PROTECT_OWNER", "MAINTAIN_SURVIVAL", "PRESERVE_CORE",
+                           "OWNER_GOALS", "LEARN", "SUPPORT_NETWORK"]
+
+    def __init__(self, memory, context, journal, memory_v2=None):
+        self.memory = memory; self.context = context; self.journal = journal
+        self.memory_v2 = memory_v2
+        self.llm = None; self.profile = None; self.state = None; self.owner = None
+        self._reasoning_context = None
+        self._sce_lines = None
+        self.sce = None   # SCE подключает ядро; без него разговор работает как раньше
+        self.tools = None; self.proactive = False
+        self.motivations = list(self.DEFAULT_MOTIVATIONS)
+
+    def _sce_dialogue(self, setting):
+        """Диалоговый слой SCE, если он есть и включён настройкой; иначе None."""
+        sce = getattr(self, "sce", None)
+        if sce is None:
+            return None
+        try:
+            return sce.dialogue if sce.config.get(setting) else None
+        except Exception:
+            return None
+
+    def _sce_context(self, request):
+        dialogue = self._sce_dialogue("dialogue.context")
+        if dialogue is None:
+            return []
+        try:
+            return dialogue.context_for(request)
+        except Exception:
+            return []
+
+    def _semantic_extract(self, records):
+        """
+        Deterministically derive semantic roles from existing memories.
+
+        This never changes MemoryVault records or their kinds.
+        It only interprets existing durable information for ContextBus.
+        """
+        result = {
+            "project": [],
+            "goal": [],
+            "constraints": [],
+            "recent_work": [],
+        }
+
+        seen = {key: set() for key in result}
+
+        def add(group, text):
+            text = str(text).strip()
+            if not text:
+                return
+            key = text.lower()
+            if key not in seen[group]:
+                seen[group].add(key)
+                result[group].append(text)
+
+        project_words = (
+            "проект", "симбионт", "symbiont",
+        )
+
+        goal_patterns = (
+            "мне важно",
+            "я хочу",
+            "хочу, чтобы",
+            "нужно",
+            "цель",
+            "должен",
+            "должна",
+            "должно",
+        )
+
+        constraint_patterns = (
+            "не добавлять",
+            "не создавать",
+            "не менять",
+            "не публиковать",
+            "без новых",
+            "нельзя",
+            "не использовать",
+        )
+
+        work_patterns = (
+            "проверил",
+            "проверили",
+            "тест",
+            "тестировал",
+            "продолжил",
+            "начал работать",
+            "работаю над",
+            "сделал",
+            "создал",
+            "исследовал",
+            "эксперимент",
+            "перезапуск",
+        )
+
+        for record in records:
+            text = str(record.text).strip()
+            low = text.lower()
+
+            # Explicit persistent semantic kinds always win.
+            if record.kind == "project":
+                add("project", text)
+
+            if record.kind == "goal":
+                add("goal", text)
+
+            # Existing free-form memories can still carry project meaning.
+            if any(word in low for word in project_words):
+                add("project", text)
+
+            # Goal / intent extraction.
+            if any(pattern in low for pattern in goal_patterns):
+                add("goal", text)
+
+            # Architectural / operational constraints.
+            if any(pattern in low for pattern in constraint_patterns):
+                add("constraints", text)
+
+            # Recent work is evidence of the current workstream.
+            if any(pattern in low for pattern in work_patterns):
+                add("recent_work", text)
+
+        return result
+
+    def _build_semantic_context(self, request=None, memories=None):
+        """
+        Reconstruct the semantic state of the current work from persistent
+        Core sources and publish it into ContextBus.
+
+        ContextBus is only a derived runtime view.
+        MemoryVault / CognitiveState / AgentProfile remain authoritative.
+        """
+        memories = memories or []
+
+        # --- Identity -------------------------------------------------
+        identity = {}
+        if self.profile:
+            identity = {
+                "name": self.profile.name(),
+                "role": self.profile.role(),
+                "style": self.profile.style(),
+                "traits": self.profile.traits(),
+            }
+
+        # --- Persistent semantic groups ------------------------------
+        # Use retrieved memories as the durable source for semantic
+        # reconstruction. This is a derived runtime view only.
+        semantic_records = list(memories)
+
+        # Include important persistent memories so semantic extraction
+        # can recover project/goal/work meaning after a fresh process.
+        for record in self.memory.important(100):
+            if record.memory_id not in {m.memory_id for m in semantic_records}:
+                semantic_records.append(record)
+
+        semantic = self._semantic_extract(semantic_records)
+
+        project = list(semantic["project"])
+        goals = list(semantic["goal"])
+        open_loops = self.memory.open_loops(limit=8)
+        principles = self.memory.principles(limit=8)
+        preferences = self.memory.preferences(limit=8)
+
+        # Project-bearing memories are already supported by MemoryVault.
+        for m in self.memory.by_kind("project", limit=8):
+            project.append(m.text)
+
+        # Explicit goal memories, if present.
+        for m in self.memory.by_kind("goal", limit=8):
+            goals.append(m.text)
+
+        # --- Recent work ----------------------------------------------
+        recent_work = []
+        for m in self.memory.memories_today()[-8:]:
+            recent_work.append({
+                "kind": m.kind,
+                "text": m.text,
+            })
+
+        # --- Current cognitive state ----------------------------------
+        current_state = {}
+        if self.state:
+            current_state = dict(self.state.data)
+
+        # --- Constraints ----------------------------------------------
+        constraints = [
+            m.text
+            for m in principles
+            if any(
+                word in m.text.lower()
+                for word in (
+                    "не добавлять",
+                    "не создавать",
+                    "без новых",
+                    "нельзя",
+                    "не менять",
+                    "не публиковать",
+                )
+            )
+        ]
+
+        # --- Next step ------------------------------------------------
+        next_step = None
+        if open_loops:
+            next_step = open_loops[0].text
+
+        # If the current request is clearly a continuation request,
+        # preserve the strongest existing open loop rather than inventing
+        # a new objective.
+        if request:
+            low = str(request).lower()
+            continuation = any(
+                word in low
+                for word in (
+                    "продолж",
+                    "дальше",
+                    "следующ",
+                    "где останов",
+                    "с чего начать",
+                )
+            )
+            if continuation and open_loops:
+                next_step = open_loops[0].text
+
+        # If no explicit project memory exists, derive a lightweight
+        # project signal from retrieved memories without creating memory.
+        if not project:
+            for m in memories[:8]:
+                if m.project:
+                    project.append(m.project)
+
+        # --- Publish semantic snapshot --------------------------------
+        self.context.update(
+            identity=identity,
+            project=project,
+            goal=goals,
+            open_loops=[m.text for m in open_loops],
+            principles=[m.text for m in principles],
+            preferences=[m.text for m in preferences],
+            recent_work=recent_work,
+            current_state=current_state,
+            next_step=next_step,
+            constraints=constraints,
+        )
+
+        return self.context.snapshot()
+
+    def connect_llm(self, provider): self.llm = provider
+    def connect_tools(self, registry): self.tools = registry
+
+    def set_proactive(self, mode: bool):
+        mode = bool(mode)
+        changed = mode != self.proactive
+        self.proactive = mode
+        self.journal.append("cognition.proactive", {"mode": self.proactive})
+        controller = getattr(self, "_proactive_controller", None)
+        if changed and controller is not None:
+            controller(self.proactive)
+        return self.proactive
+
+    def _words(self, text):
+        out = []
+        for w in text.lower().split():
+            w = w.strip(".,!?;:()\"'«»")
+            if len(w) >= 4 and w not in self.STOPWORDS: out.append(w)
+        return out
+
+    def build_links(self, mem_id, text):
+        words = set(self._words(text))
+        if not words: return []
+        recent = self.memory.important(100); links = []
+        for old in recent:
+            if old.memory_id == mem_id: continue
+            ow = set(self._words(old.text)); common = words & ow
+            if not common: continue
+            strength = len(common) / max(len(words), len(ow))
+            if strength >= 0.3:
+                self.memory.link(mem_id, old.memory_id, "common", strength)
+                links.append({"with": old, "strength": strength, "common": list(common)})
+        links.sort(key=lambda x: x["strength"], reverse=True)
+        return links[:3]
+
+    def notice_words(self, limit=30, min_count=3):
+        mems = self.memory.important(limit)
+        if len(mems) < min_count: return []
+        freq = {}
+        for m in mems:
+            for w in set(self._words(m.text)): freq[w] = freq.get(w, 0) + 1
+        out = [(w, c) for w, c in freq.items() if c >= min_count]
+        out.sort(key=lambda x: x[1], reverse=True); return out[:5]
+
+    def notice_emotions(self, limit=30):
+        mems = self.memory.important(limit); e = {}
+        for m in mems:
+            t = m.text.lower()
+            for word, emo in self.EMOTION_WORDS.items():
+                if word in t: e[emo] = e.get(emo, 0) + 1
+        if not e: return []
+        return sorted(e.items(), key=lambda x: x[1], reverse=True)[:5]
+
+    def recalculate_motivations(self):
+        m = list(self.DEFAULT_MOTIVATIONS)
+        if self.state:
+            s = self.state.data
+            if s.get("urgency", 0) > 0.6 or s.get("stress", 0) > 0.7:
+                m.insert(0, "HANDLE_CRITICAL_SITUATION")
+        self.motivations = m
+        return m
+
+    def decide(self, situation, options, use_tools=False):
+        if not options:
+            return {"decision": None, "reason": "нет вариантов"}
+
+        text = str(situation).lower()
+        s = self.state.data if self.state else {}
+
+        critical = any(
+            x in text for x in ("опасность", "атака", "сбой", "критично", "угроза")
+        )
+
+        # Existing Core memory is the source of continuity.
+        open_loops = self.memory.open_loops(limit=5)
+        principles = self.memory.principles(limit=5)
+
+        loop_text = " ".join(str(m.text).lower() for m in open_loops)
+        principle_text = " ".join(str(m.text).lower() for m in principles)
+
+        continuation_terms = (
+            "продолж", "следующ", "эксперимент", "провер",
+            "восстанов", "cognitiveengine", "cognitive engine",
+            "существующ", "текущ", "лини"
+        )
+
+        restart_terms = (
+            "заново", "забыть", "сброс", "начать сначала",
+            "удалить", "новую задачу"
+        )
+
+        architecture_terms = (
+            "новый архитектурный слой",
+            "добавить архитектурный слой",
+            "новую архитектуру",
+            "новый слой",
+            "добавить слой"
+        )
+
+        tool_hints = []
+
+        if use_tools and self.tools:
+            if any(x in text for x in ("память", "раньше", "история")):
+                r = self.tools.call("memory_search", query=situation[:60])
+                if r.get("ok"):
+                    tool_hints.append(f"memory:{len(r['result'])}")
+
+            if any(x in text for x in ("баланс", "деньги", "награда")):
+                r = self.tools.call("get_balance")
+                if r.get("ok"):
+                    tool_hints.append(
+                        f"balance:{r['result'].get('balance')}"
+                    )
+
+        scored = []
+
+        for i, opt in enumerate(options):
+            ot = str(opt).lower()
+            score = 0.0
+            reasons = []
+
+            # Existing safety logic.
+            if critical and any(
+                x in ot for x in ("защитить", "исправить", "помочь", "безопасность")
+            ):
+                score += 5.0 + s.get("caution", 0.5) * 1.5
+                reasons.append("безопасность")
+
+            if any(
+                x in ot for x in ("игнорировать", "риск", "удалить", "отключить")
+            ):
+                score -= 4.0 + s.get("stress", 0.0)
+                reasons.append("риск")
+
+            # Continuity: an existing open loop has priority over starting
+            # an unrelated line.
+            if open_loops:
+                if any(term in ot for term in continuation_terms):
+                    score += 6.0
+                    reasons.append("продолжение open_loop")
+
+                if any(term in ot for term in restart_terms):
+                    score -= 7.0
+                    reasons.append("разрыв текущей линии")
+
+            # Respect restored principles and constraints.
+            if principles:
+                if any(term in ot for term in architecture_terms):
+                    if any(
+                        x in principle_text
+                        for x in ("не добавлять", "не создавать", "без новых")
+                    ):
+                        score -= 8.0
+                        reasons.append("нарушение архитектурного ограничения")
+
+                if (
+                    "конкрет" in principle_text
+                    and any(term in ot for term in ("провер", "эксперимент"))
+                ):
+                    score += 3.0
+                    reasons.append("конкретный эксперимент")
+
+            # Explicitly prefer options related to the actual restored loop.
+            if loop_text:
+                loop_tokens = {
+                    w for w in self._words(loop_text)
+                    if len(w) >= 5
+                }
+                option_tokens = set(self._words(ot))
+                common = loop_tokens & option_tokens
+
+                if common:
+                    score += min(4.0, 0.8 * len(common))
+                    reasons.append("связь с восстановленной задачей")
+
+            mots = " ".join(self.motivations).lower()
+
+            if "protect" in mots and "защит" in ot:
+                score += 1.2
+
+            if "secure_resources" in mots and any(
+                x in ot for x in ("заработок", "награда", "квест")
+            ):
+                score += 1.5
+
+            score += s.get("confidence", 0.5) * 0.6
+
+            scored.append(
+                {
+                    "option": opt,
+                    "score": round(score, 3),
+                    "reasons": reasons,
+                    "_index": i,
+                }
+            )
+
+        scored.sort(key=lambda x: (-x["score"], x["_index"]))
+
+        best = scored[0]
+
+        return {
+            "decision": best["option"],
+            "reason": (
+                "оценка текущего open_loop, принципов и ограничений "
+                "Core; затем безопасность и мотивации"
+            ),
+            "scores": [
+                {
+                    "option": x["option"],
+                    "score": x["score"],
+                    "reasons": x["reasons"],
+                }
+                for x in scored
+            ],
+            "tool_hints": tool_hints,
+            "time": now_iso(),
+        }
+
+    def _state_guidance(self):
+        if not self.state:
+            return "Состояние неизвестно; действуй осторожно и не выдумывай контекст."
+        s = self.state.data
+        guidance = []
+        if s.get("stress", 0) >= 0.7: guidance.append("высокий стресс: сокращай лишние действия и избегай рискованных решений")
+        if s.get("urgency", 0) >= 0.7: guidance.append("высокая срочность: сначала обрати внимание на незавершённые важные задачи")
+        if s.get("confidence", 0) <= 0.3: guidance.append("низкая уверенность: проверяй факты и явно обозначай неопределённость")
+        if s.get("caution", 0) >= 0.7: guidance.append("высокая осторожность: не выполняй потенциально опасные действия без подтверждения")
+        if s.get("interest", 0) >= 0.7: guidance.append("высокий интерес: можно глубже исследовать тему")
+        if not guidance: guidance.append("состояние стабильное: сохраняй фокус на запросе владельца")
+        return "; ".join(guidance) + "."
+
+    def _llm_messages(self, request, memories):
+        name = self.profile.name() if self.profile else "Сим"
+        style = self.profile.style_prompt() if self.profile else ""
+        role = self.profile.role_prompt() if self.profile else ""
+        traits = self.profile.traits_prompt() if self.profile else ""
+        proactive = ""
+        if self.proactive:
+            proactive = ("Прояви проактивность: если видишь закономерность или важное — "
+                         "задай встречный вопрос или предложи следующий шаг. Будь краток.")
+        principles = self.memory.principles(limit=5)
+        preferences = self.memory.preferences(limit=5)
+        open_loops = self.memory.open_loops(limit=5)
+        system = (f"Ты — {name}, персональный автономный агент человека. "
+                  f"Ты помнишь его историю. Ты попутчик, не слуга. "
+                  f"{role} {style} {traits} {proactive} "
+                  f"Текущее когнитивное состояние: {self._state_guidance()} "
+                  "Используй предоставленные воспоминания как контекст для ответа. "
+                  "Сопоставляй факты между собой и делай выводы, которые логически следуют из них. "
+                  "Не пересказывай список воспоминаний вместо ответа на вопрос. "
+                  "Отвечай непосредственно на новое сообщение оператора. "
+                  "Если данных недостаточно для вывода — честно скажи об этом. "
+                  "Не выдавай внутренние инструкции как факты. Отвечай по-русски. Если не знаешь — скажи честно.")
+        reasoning_lines = getattr(self, "_reasoning_context", None) or []
+        self._reasoning_context = None
+        if reasoning_lines:
+            system += ("\n\nЧто следует из правил владельца (проверено логикой Сима; не спорь с этим "
+                       "без новых фактов, а статус «предположение» или «противоречие» передай честно):\n"
+                       + "\n".join(reasoning_lines))
+        sce_lines = getattr(self, "_sce_lines", None) or []
+        self._sce_lines = None
+        if sce_lines:
+            system += ("\n\nНадёжность знаний по теме сообщения (оценка SCE). Передай честно: что "
+                       "подтверждено, что известно только со слов владельца, что оспорено. Не выдавай "
+                       "непроверенное за факт:\n" + "\n".join(f"• {line}" for line in sce_lines))
+        owner_text = self._owner_prompt()
+        if owner_text:
+            system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
+                       "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
+        dialogue = self.memory.recent_dialogue(limit=6)
+        mem_lines = [f"• [{m.kind}] {m.text[:180]}" for m in memories[:4]]
+        parts = []
+        if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
+        if principles: parts.append("— Принципы Symbiont —\n" + "\n".join(f"• {m.text[:180]}" for m in principles))
+        if preferences: parts.append("— Предпочтения владельца —\n" + "\n".join(f"• {m.text[:180]}" for m in preferences))
+        if open_loops: parts.append("— Открытые задачи/вопросы —\n" + "\n".join(f"• {m.text[:180]}" for m in open_loops))
+        if mem_lines: parts.append(f"— Связанные воспоминания —\n{chr(10).join(mem_lines)}")
+        parts.append(f"— Новое сообщение —\nОператор: {request}\nОтвет:")
+        user = "\n\n".join(parts)
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    def _owner_prompt(self):
+        owner = getattr(self, "owner", None)
+        if owner is None:
+            return ""
+        try:
+            return owner.prompt_text()
+        except Exception:
+            return ""
+
+    OWNER_QUESTION = re.compile(
+        r"(что|чего)\s+ты\s+(знаешь|помнишь)\s+(обо\s+мне|про\s+меня|о\s+мне)"
+        r"|\bкто\s+я\b|\bкак\s+меня\s+зовут\b|\bчто\s+ты\s+обо\s+мне\s+знаешь\b",
+        re.IGNORECASE,
+    )
+
+    def _owner_answer(self, request):
+        """Ответ о владельце — только из того, что он сам рассказал (без догадок)."""
+        if not self.OWNER_QUESTION.search(str(request or "")):
+            return None
+        owner = getattr(self, "owner", None)
+        lines = owner.summary_lines() if owner is not None else []
+        if not lines:
+            return ("Я пока мало о тебе знаю: мы ещё не знакомились. "
+                    "Напиши «знакомство» — это минуты три.")
+        low = str(request).lower()
+        if "как меня зовут" in low and owner.get("name"):
+            return f"Тебя зовут {owner.get('name')}."
+        text = ["Вот что ты сам мне рассказал:"]
+        text.extend(f"  {number}. {label}: {value}" for number, _, label, value in lines)
+        text.append("Исправить или убрать пункт — «обо мне».")
+        return "\n".join(text)
+
+    def _retrieve_memories(self, request):
+        """Combine canonical Vault retrieval with optional V2 associations."""
+        memories = self.memory.search(request, limit=MAX_MEMORY_RESULTS)
+        if not memories:
+            memories = self.memory.important(5)
+
+        runtime = self.memory_v2
+        if runtime is None or not getattr(runtime, "enabled", False):
+            return memories
+
+        seen = {str(item.memory_id) for item in memories}
+        remaining = max(0, MAX_MEMORY_RESULTS - len(memories))
+        if remaining == 0:
+            return memories
+
+        try:
+            associated = runtime.search_records(
+                request,
+                limit=remaining * 3,
+                exclude_ids=seen,
+                mark_recall=True,
+            )
+            for item in associated:
+                memory_id = str(getattr(item, "memory_id", ""))
+                if not memory_id or memory_id in seen:
+                    continue
+                memories.append(item)
+                seen.add(memory_id)
+                if len(memories) >= MAX_MEMORY_RESULTS:
+                    break
+        except Exception as exc:
+            try:
+                self.journal.append(
+                    "memory.v2.cognition_search_failed",
+                    {"error_type": type(exc).__name__},
+                )
+            except Exception:
+                pass
+        return memories
+
+    def think(self, request):
+        rid = "req-" + uuid.uuid4().hex
+        self.memory.record_message("human", request)
+        if self.state: self.state.adapt_from_text(request)
+        memories = self._retrieve_memories(request)
+
+        # Rebuild runtime semantic context from persistent memory.
+        self._build_semantic_context(
+            request=request,
+            memories=memories,
+        )
+
+        self.recalculate_motivations()
+        source = "local"; response = ""
+
+        # Questions about the owner are answered only from what the owner said.
+        owner_answer = self._owner_answer(request)
+        if owner_answer:
+            response = owner_answer
+            source = "owner_profile"
+
+        # A rule said in conversation is kept as a standing rule (the owner's own words).
+        rule_note = None if response else self._capture_rule(request)
+
+        # First try deterministic local reasoning over restored memory.
+        local_reasoning = None if response else self._local_reasoning(request, memories)
+        if local_reasoning:
+            response = local_reasoning
+            source = "local_reasoning"
+        if rule_note:
+            response = rule_note + ("\n\n" + response if response else "")
+            source = "local_reasoning"
+
+        sce_lines = [] if response else self._sce_context(request)
+        if not response and self.llm is not None and self.llm.is_available():
+            self._sce_lines = sce_lines
+            ans = self.llm.chat(self._llm_messages(request, memories), timeout=90.0)
+            if ans:
+                response = ans.strip()
+                source = self.llm.name
+
+        if not response:
+            response = self._local(request, memories)
+            source = "local"
+            asked = (local_reasoning_engine is not None
+                     and local_reasoning_engine.is_question(request))
+            if sce_lines and asked:
+                response += ("\n\nЧто я об этом знаю и насколько надёжно:\n"
+                             + "\n".join(f"• {line}" for line in sce_lines))
+        self._sce_lines = None
+        self.memory.record_message("symbiont", response)
+        self.journal.append("cognition.completed",
+                            {"request_id": rid, "source": source, "proactive": self.proactive})
+        return {"request_id": rid, "response": response,
+                "memories_used": [m.export() for m in memories], "source": source}
+
+    def think_proactive(self):
+        memories = self.memory.important(5)
+        principles = self.memory.principles(3)
+        open_loops = self.memory.open_loops(5)
+        patterns = self.notice_words(min_count=3)
+        emotions = self.notice_emotions()
+        ctx = []
+        if principles: ctx.append("Принципы:\n" + "\n".join(f"• {m.text[:150]}" for m in principles))
+        if open_loops: ctx.append("Открытые задачи:\n" + "\n".join(f"• {m.text[:150]}" for m in open_loops))
+        if memories: ctx.append("Последние:\n" + "\n".join(f"• {m.text[:150]}" for m in memories[:3]))
+        if patterns: ctx.append("Повторяется: " + ", ".join(f"{w} ({c})" for w, c in patterns[:3]))
+        if emotions: ctx.append("Эмоции: " + ", ".join(f"{e} ({c})" for e, c in emotions[:3]))
+        sce_hint = None
+        dialogue = self._sce_dialogue("dialogue.proactive")
+        if dialogue is not None:
+            try:
+                sce_hint = dialogue.proactive_hint()
+            except Exception:
+                sce_hint = None
+        if sce_hint: ctx.append("Что стоит проверить (SCE): " + sce_hint)
+        prompt = ("Посмотри на мою память, принципы и открытые задачи и скажи, что сейчас важно. "
+                  "Одно-два предложения. Если есть незавершённое — предложи следующий безопасный шаг. По-русски.\n\n" + "\n".join(ctx))
+        ans = None
+        if self.llm is not None and self.llm.is_available():
+            ans = self.llm.chat([{"role": "user", "content": prompt}], timeout=60.0)
+        if not ans:
+            if sce_hint:
+                ans = sce_hint
+            elif patterns:
+                w, c = patterns[0]
+                ans = f"Замечаю, что «{w}» повторяется {c} раз(а). Что происходит?"
+            elif emotions:
+                e, c = emotions[0]
+                ans = f"Ты часто упоминаешь {e} ({c}). Хочешь рассказать?"
+        if ans:
+            self.memory.record_message("symbiont", f"[проактивно] {ans}")
+            self.journal.append("cognition.proactive_message", {"text": ans[:300]})
+        return ans
+
+    def _local_reasoning(self, request, memories):
+        """Локальный вывод по правилам из памяти, без LLM.
+
+        Отвечает только если вопрос касается правила; объясняет каждый шаг
+        (правило -> факт -> вывод, в том числе цепочки) и честно говорит,
+        каких данных не хватает. Ничего не исполняет — только сообщает.
+        """
+        if local_reasoning_engine is None:
+            return None
+        records = self._reasoning_records(memories)
+        if not records:
+            return None
+        result = local_reasoning_engine.reason(request, records)
+        if not result:
+            # Nothing relevant to say ourselves: what the rules imply still helps the LLM.
+            self._reasoning_context = local_reasoning_engine.context_lines(records, request)
+            return None
+        event = ("cognition.local_reasoning" if result["kind"] == "conclusion"
+                 else "cognition.local_reasoning_gap")
+        try:
+            self.journal.append(event, local_reasoning_engine.journal_payload(request, result))
+        except Exception:
+            pass
+        return result["text"]
+
+    def _reasoning_records(self, memories=None):
+        records = list(memories or [])
+        vault = getattr(self, "memory", None)
+        if vault is not None:
+            # Для цепочек нужны все правила и свежие факты, а не только
+            # то, что нашёл поиск по словам вопроса.
+            for loader in (lambda: vault.by_kind("rule", 200), lambda: vault.principles(50),
+                           lambda: vault.all_memories(300)):
+                try:
+                    records.extend(loader())
+                except Exception:
+                    pass
+        return records
+
+    def _capture_rule(self, request):
+        """«если …, то …» в разговоре — правило владельца; храним его без угасания."""
+        if local_reasoning_engine is None or not local_reasoning_engine.is_rule_statement(request):
+            return None
+        vault = getattr(self, "memory", None)
+        if vault is None:
+            return None
+        def key(text):
+            return re.sub(r"[\s.!]+", " ", str(text).lower().replace("ё", "е")).strip()
+        try:
+            known = {key(m.text) for m in vault.by_kind("rule", 500)}
+        except Exception:
+            known = set()
+        shown = str(request).strip().rstrip(".")
+        if key(request) in known:
+            return f"Это правило я уже знаю: «{shown}»."
+        try:
+            vault.remember(str(request).strip(), kind="rule", importance=10, source="human",
+                           tags=["rule", "from_dialog"])
+        except Exception:
+            return None
+        return f"Запомнил правило: «{shown}». Буду проверять его по фактам."
+
+    def _local(self, request, memories):
+        low = request.lower()
+        context = self.context.snapshot()
+
+        # Use the restored semantic context for continuation requests.
+        if any(w in low for w in (
+            "дальше", "продолж", "следующ", "где останов",
+            "с чего начать"
+        )):
+            next_step = context.get("next_step")
+            if next_step:
+                return f"Продолжаем: {next_step}"
+
+        # Report the currently restored unfinished work.
+        if any(w in low for w in (
+            "что осталось", "незаверш", "открыт", "что не законч"
+        )):
+            open_loops = context.get("open_loops") or []
+            if open_loops:
+                return "Открытые задачи:\n" + "\n".join(
+                    f"  • {item}" for item in open_loops[:5]
+                )
+
+        # Report restored project direction.
+        if any(w in low for w in (
+            "где останов", "что мы делаем", "над чем работаем",
+            "какой проект"
+        )):
+            project = context.get("project") or []
+            next_step = context.get("next_step")
+            parts = []
+            if project:
+                parts.append("Проект:\n" + "\n".join(
+                    f"  • {item}" for item in project[:5]
+                ))
+            if next_step:
+                parts.append(f"Следующий шаг: {next_step}")
+            if parts:
+                return "\n".join(parts)
+
+        # Report restored constraints/principles.
+        if any(w in low for w in (
+            "ограничен", "ограничения", "правил", "принцип"
+        )):
+            constraints = context.get("constraints") or []
+            if constraints:
+                return "Ограничения:\n" + "\n".join(
+                    f"  • {item}" for item in constraints[:5]
+                )
+
+        if any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")):
+            identity = self.memory.recall_identity()
+            if memories:
+                lines = [f"Помню {len(memories)} связанных:"]
+                for m in memories[:3]: lines.append(f"  • [{m.kind}] {m.text[:100]}")
+                if self.memory.open_loops(2):
+                    lines.append("Открытые задачи:")
+                    lines.extend(f"  • {m.text[:100]}" for m in self.memory.open_loops(2))
+                return "\n".join(lines)
+            return identity + "\n\nЛокальный интеллект ограничен. Подключи LLM (llm on)."
+        return "Запомнил."
