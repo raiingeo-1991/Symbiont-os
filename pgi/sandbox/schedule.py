@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
-CODE_DIRS = ("core", "gateway", "pgi")
-CODE_FILES = ("symbiont_core.py",)
+CODE_DIRS = ("core", "gateway", "pgi", "ui")
+CODE_FILES = ("symbiont_core.py", "tsk.py")
 EVERY_SECONDS = 24 * 3600
 TIMEOUT_SECONDS = 600
 
