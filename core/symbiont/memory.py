@@ -1,0 +1,195 @@
+"""Память Сима: запись, печать и целостность памяти, чужие записи, Memory V2.
+
+Вынесено из class Symbiont (symbiont_core.py) без изменения поведения.
+Symbiont наследует MemoryMixin, поэтому self здесь — это сам Symbiont.
+"""
+from __future__ import annotations
+
+
+from core.symbiont import _core
+
+
+class MemoryMixin:
+    def _guard_memory_store(self, path):
+        """Refuse to start with an empty memory the journal says once existed."""
+        path = _core.Path(path)
+        if not path.exists() or path.stat().st_size == 0:
+            if any(e.get("type") == "memory.created" for e in self.journal.all_events()):
+                raise _core.StartupIntegrityError(
+                    "memory.sqlite3 is missing or empty, but EventJournal records "
+                    "saved memories; refusing to start with an empty memory"
+                )
+            return
+        problem = _core.sqlite_quick_check(path)
+        if problem:
+            raise _core.StartupIntegrityError(
+                "memory.sqlite3 failed SQLite integrity check: " + problem
+            )
+
+    def remember(self, text, kind="general", importance=5, tags=None):
+        # An owner's rule ("если …, то …") is kept as a rule: it does not fade like memories.
+        if (kind == "general" and _core.local_reasoning_engine is not None
+                and _core.local_reasoning_engine.is_rule_statement(text)):
+            kind, importance = "rule", max(int(importance), 10)
+        return self.memory.remember(text=text, kind=kind, importance=importance,
+                                    tags=tags, source="human")
+
+    def _memory_seal_attested(self):
+        """Was memory ever sealed? The journal and the SIS-anchored immune memory say.
+
+        A deleted seal file must read as an alarm, not as "never sealed".
+        """
+        if getattr(self, "_memory_seal_seen", False):
+            return True
+        found = False
+        journal = getattr(self, "journal", None)
+        if journal is not None:
+            try:
+                found = any(
+                    event.get("type") == "security.memory_integrity.sealed"
+                    for event in journal.all_events()
+                )
+            except Exception:
+                found = False
+        immune = getattr(self, "immune_memory", None)
+        if not found and immune is not None:
+            try:
+                found = any(
+                    item.get("source_event_type") == "security.memory_integrity.sealed"
+                    for item in immune.list_evidence()
+                )
+            except Exception:
+                found = False
+        if found:
+            self._memory_seal_seen = True
+        return found
+
+    def seal_memory_integrity(self, allow_broken=False):
+        """Owner: seal memory fingerprints with the SIS-derived key."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        result = integrity.seal(allow_broken=allow_broken)
+        # security.* events become immune evidence with a SIS anchor, so the
+        # fact "memory was sealed" itself cannot be quietly removed.
+        self.journal.append("security.memory_integrity.sealed", {
+            "actor": "owner_shell",
+            "sealed_records": result["sealed_records"],
+            "sealed_ledger_lines": result["sealed_ledger_lines"],
+            "manifest_sha256": result["manifest_sha256"],
+            "resealed_over_broken": result["resealed_over_broken"],
+            "resealed_forged": result["resealed_forged"],
+        })
+        self._memory_seal_seen = True
+        self.memory_integrity_status = integrity.baseline_status()
+        return result
+
+    def _memory_integrity_status(self):
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            return {"status": "UNAVAILABLE", "valid": None}
+        try:
+            return integrity.baseline_status()
+        except Exception as exc:
+            return {
+                "status": "ERROR",
+                "valid": False,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            }
+
+    def _import_external_memory(self, record):
+        """A record from another device waits for the owner's confirmation."""
+        self._integrity_untrusted.active = True
+        try:
+            return self.memory.import_record(record)
+        finally:
+            self._integrity_untrusted.active = False
+
+    def memory_integrity_pending(self):
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        return integrity.pending()
+
+    def confirm_memory(self, memory_id):
+        """Owner: «да, это моя память»."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        status = integrity.confirm_pending(memory_id)
+        self.memory_integrity_status = status
+        self.journal.append("security.memory_integrity.owner_confirmed", {
+            "memory_id": str(memory_id),
+            "actor": "owner_shell",
+        })
+        return status
+
+    def upgrade_memory_integrity_baseline(self):
+        """Owner-triggered move from a legacy baseline; the old file is archived."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        result = integrity.upgrade_baseline()
+        self.memory_integrity_status = integrity.baseline_status()
+        self.journal.append("security.memory_integrity.baseline_upgraded", {
+            "memory_count": result.get("memory_count", 0),
+            "version": result.get("version"),
+            "actor": "owner_shell",
+        })
+        return self.memory_integrity_status
+
+    def create_memory_integrity_baseline(self):
+        """Owner-triggered, write-once enrollment of current MemoryVault state."""
+        integrity = getattr(self, "memory_integrity", None)
+        if integrity is None:
+            raise RuntimeError("MemoryIntegrity unavailable")
+        result = integrity.create_baseline()
+        self.memory_integrity_status = integrity.baseline_status()
+        self.journal.append("security.memory_integrity.baseline_created", {
+            "memory_count": result.get("memory_count", 0),
+            "version": result.get("version"),
+            "actor": "owner_shell",
+        })
+        return self.memory_integrity_status
+
+    def memory_v2_preview(self, question=None, limit=8):
+        """Что сделал бы Memory V2 с настоящей памятью — только чтение, ничего не пишет.
+
+        Строит временный индекс в памяти процесса; хранилище не меняется, отметки
+        «вспоминалось» не ставятся. Нужен, чтобы решить о включении на данных.
+        """
+        from datetime import datetime, timezone
+        from core.memory_v2_runtime import MemoryV2Runtime, vault_importance
+        runtime = MemoryV2Runtime(self.memory, enabled=True, shadow=True)
+        refreshed = runtime.refresh()
+        records = self.memory.all_memories()
+        own = [r for r in records if (r.source or "") == "symbiont" and (r.kind or "") == "dialog"]
+        out = {"records": len(records), "own_replies": len(own), "indexed": refreshed.get("indexed", 0),
+               "added": [], "generalizations": [], "fading": []}
+        if question:
+            base = self.memory.search(question, limit=_core.MAX_MEMORY_RESULTS, mark=False)
+            seen = {str(m.memory_id) for m in base}
+            free = max(0, _core.MAX_MEMORY_RESULTS - len(base))
+            extra = runtime.search_records(question, limit=free * 3, exclude_ids=seen, mark_recall=False)
+            out["found"] = [m.text for m in base]
+            out["added"] = [m.text for m in extra[:free]]
+        owner_texts = [r.text for r in records if (r.source or "") != "symbiont" and r.text]
+        reflection = runtime.reflect(owner_texts)
+        consolidated = runtime.consolidate(reflection)
+        if consolidated is not None:
+            out["generalizations"] = [c.content for c in consolidated.accepted][:limit]
+        now = datetime.now(timezone.utc)
+        scored = []
+        for r in records:
+            try:
+                created = datetime.fromisoformat(str(r.created_at).replace("Z", "+00:00"))
+                age = max(0.0, (now - created).total_seconds())
+            except Exception:
+                age = 0.0
+            res = runtime.decay_score(importance=vault_importance(r.importance), activation=1.0,
+                                      age_seconds=age, recall_count=int(getattr(r, "recall_count", 0) or 0))
+            scored.append((res.priority, r))
+        scored.sort(key=lambda item: item[0])
+        out["fading"] = [(round(p, 2), r.text, r.importance, r.source) for p, r in scored[:limit]]
+        return out

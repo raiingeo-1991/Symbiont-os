@@ -1,0 +1,249 @@
+"""LLM и разговор: настройки модели, включение и выключение, converse, speak.
+
+Вынесено из class Symbiont (symbiont_core.py) без изменения поведения.
+Symbiont наследует LLMMixin, поэтому self здесь — это сам Symbiont.
+"""
+from __future__ import annotations
+
+import re
+
+from core.symbiont import _core
+
+
+class LLMMixin:
+    LLM_KEY_ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
+
+    LLM_MAX_TOKENS_RANGE = (16, 32768)
+
+    LLM_TEMPERATURE_RANGE = (0.0, 2.0)
+
+    def _save_llm_config(self, provider, url="", model="", settings=None):
+        # В файл попадает только ИМЯ переменной с ключом, никогда сам ключ.
+        data = {"provider": provider, "url": url, "model": model}
+        data.update(settings or {})
+        _core.atomic_write(self.root / "llm.json", _core.json.dumps(data, ensure_ascii=False, indent=2))
+
+    def _llm_settings(self):
+        p = self.llm_provider
+        return {
+            "max_tokens": getattr(p, "max_tokens", None),
+            "temperature": getattr(p, "temperature", None),
+            "api_key_env": getattr(self, "_llm_key_env", ""),
+        }
+
+    @classmethod
+    def _check_llm_settings(cls, max_tokens=None, temperature=None):
+        if max_tokens is not None:
+            lo, hi = cls.LLM_MAX_TOKENS_RANGE
+            if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not lo <= max_tokens <= hi:
+                raise ValueError(f"max_tokens — целое от {lo} до {hi}")
+        if temperature is not None:
+            lo, hi = cls.LLM_TEMPERATURE_RANGE
+            if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) \
+                    or not lo <= float(temperature) <= hi:
+                raise ValueError(f"temperature — число от {lo:g} до {hi:g}")
+
+    def _load_llm_config(self):
+        cfg = self.root / "llm.json"
+        if not cfg.exists():
+            return
+        try:
+            d = _core.json.loads(cfg.read_text(encoding="utf-8"))
+            provider = d.get("provider", "")
+            url = d.get("url", _core.DEFAULT_LLM_URL)
+            model = d.get("model", _core.DEFAULT_LLM_MODEL)
+            if provider and self.llm_url_problem(url):
+                return
+            max_tokens, temperature = d.get("max_tokens"), d.get("temperature")
+            try:
+                self._check_llm_settings(max_tokens, temperature)
+            except ValueError:
+                max_tokens = temperature = None
+            key_env = d.get("api_key_env") or ""
+            if key_env and not self.LLM_KEY_ENV_RE.match(key_env):
+                return
+            api_key = _core.os.environ.get(key_env) if key_env else None
+            if key_env and not api_key:
+                self._llm_error = f"нет ключа в переменной {key_env} — LLM не подключён"
+                return
+            self._llm_key_env = key_env
+            if provider == "openai":
+                kwargs = {"api_key": api_key}
+                if max_tokens is not None: kwargs["max_tokens"] = max_tokens
+                if temperature is not None: kwargs["temperature"] = temperature
+                self.llm_provider = _core.OpenAIProvider(url=url, model=model, **kwargs)
+                self._tool_llm_adapter.set_provider(self.llm_provider)
+                self.mind.connect_llm(self.llm_provider)
+            elif provider == "ollama":
+                self.llm_provider = _core.OllamaProvider(url=url, model=model,
+                                                   max_tokens=max_tokens, temperature=temperature)
+                self._tool_llm_adapter.set_provider(self.llm_provider)
+                self.mind.connect_llm(self.llm_provider)
+        except Exception:
+            pass
+
+    @staticmethod
+    def llm_url_problem(url):
+        """None if the LLM address is acceptable, else a reason in plain words.
+
+        Conversations go to this address, so plain http is allowed only to this
+        device; anything else must be https. Other schemes (file:, ftp:) are refused.
+        """
+        from urllib.parse import urlparse
+        try:
+            parsed = urlparse(str(url).strip())
+        except ValueError:
+            return "адрес не разобран"
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and host:
+            return None
+        if parsed.scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+            return None
+        if parsed.scheme == "http":
+            return "незашифрованный http разрешён только для localhost — используй https"
+        return f"схема «{parsed.scheme or 'нет'}» не поддерживается — нужен https"
+
+    def llm_enable(self, url=_core.DEFAULT_LLM_URL, model=_core.DEFAULT_LLM_MODEL, api_key_env=""):
+        problem = self.llm_url_problem(url)
+        if problem:
+            return False, f"LLM не подключён: {problem}"
+        api_key = None
+        if api_key_env:
+            if not self.LLM_KEY_ENV_RE.match(api_key_env):
+                return False, "Имя переменной для ключа — латиница, цифры и _, например SYMBIONT_LLM_KEY"
+            api_key = _core.os.environ.get(api_key_env)
+            if not api_key:
+                return False, (f"Переменная {api_key_env} пуста. Задай её в Termux сам "
+                               f"(не в чате) и перезапусти симбионта.")
+        if _core.OpenAIProvider is not None:
+            p = _core.OpenAIProvider(url=url, model=model, api_key=api_key)
+            if p.is_available():
+                self.llm_provider = p
+                self._llm_key_env = api_key_env
+                self._tool_llm_adapter.set_provider(p)
+                self.mind.connect_llm(p)
+                self._save_llm_config("openai", url, model, self._llm_settings())
+                self._llm_event("llm.connected", url, model, api_key_env)
+                key_note = f" (ключ из {api_key_env})" if api_key_env else ""
+                return True, f"LLM: {url} / {model}{key_note}"
+        if api_key_env:
+            return False, f"LLM недоступен по {url} с ключом из {api_key_env}"
+        p = _core.OllamaProvider(url=url, model=model)
+        if not p.is_available():
+            return False, f"LLM недоступен по {url}"
+        self.llm_provider = p
+        self._tool_llm_adapter.set_provider(p)
+        self.mind.connect_llm(p)
+        self._llm_key_env = ""
+        self._save_llm_config("ollama", url, model, self._llm_settings())
+        self._llm_event("llm.connected", url, model)
+        return True, f"Ollama: {url} / {model}"
+
+    def llm_configure(self, max_tokens=None, temperature=None):
+        """Изменить длину ответа и температуру подключённого LLM."""
+        if self.llm_provider is None:
+            raise ValueError("LLM не подключён: сначала llm on <url> <model>")
+        self._check_llm_settings(max_tokens, temperature)
+        p = self.llm_provider
+        if max_tokens is not None:
+            p.max_tokens = max_tokens
+        if temperature is not None:
+            p.temperature = float(temperature)
+        self._save_llm_config(p.name, getattr(p, "url", ""), getattr(p, "model", ""),
+                              self._llm_settings())
+        return self._llm_settings()
+
+    def _llm_event(self, kind, url="", model="", key_env=""):
+        """Where the owner's texts may go is history: host and model, never the key or path."""
+        from urllib.parse import urlparse
+        host = urlparse(url).hostname or "" if url else ""
+        try:
+            self.journal.append(kind, {"host": host, "model": model,
+                                       "local": host in ("localhost", "127.0.0.1", "::1"),
+                                       "key_from_env": bool(key_env)})
+        except Exception:
+            pass
+
+    def llm_disable(self):
+        was = self.llm_provider
+        self._llm_key_env = ""
+        self.llm_provider = None
+        self._tool_llm_adapter.set_provider(None)
+        self.mind.connect_llm(None)
+        self._save_llm_config("none")
+        if was is not None:
+            self._llm_event("llm.disconnected", getattr(was, "url", ""), getattr(was, "model", ""))
+
+    def llm_status(self):
+        if self.llm_provider is None:
+            status = {"enabled": False}
+            if getattr(self, "_llm_error", None):
+                status["error"] = self._llm_error
+            return status
+        settings = self._llm_settings()
+        return {
+            "enabled": True,
+            "name": self.llm_provider.name,
+            "available": self.llm_provider.is_available(),
+            "url": getattr(self.llm_provider, "url", "?"),
+            "model": getattr(self.llm_provider, "model", "?"),
+            "max_tokens": settings["max_tokens"],
+            "temperature": settings["temperature"],
+            "api_key_env": settings["api_key_env"] or None,
+            "api_key_loaded": bool(getattr(self.llm_provider, "has_api_key", False)),
+        }
+
+    def speak(self, text): return self.mind.think(text)
+
+    def converse(self, text):
+        """One dialogue turn owned by the Core, identical for every interface.
+
+        The owner's words and the Symbiont's own reply both become long-term
+        memory, so the Symbiont remembers what it said, not only what it heard.
+        """
+        mem_id = self.remember(text, kind="dialog", importance=5)
+        links = self.mind.build_links(mem_id, text)
+        sce_note = self._sce_message_note(mem_id, text)
+        result = self.speak(text)
+        reply_id = None
+        reply = str(result.get("response") or "").strip()
+        if sce_note:
+            reply = f"{reply}\n\n{sce_note}" if reply else sce_note
+            result["response"] = reply
+            result["sce_note"] = sce_note
+        if reply:
+            try:
+                reply_id = self.memory.remember(
+                    reply, kind="dialog", importance=5, source="symbiont",
+                    metadata={"in_reply_to": mem_id,
+                              "request_id": result.get("request_id")},
+                )
+                self.memory.link(mem_id, reply_id, "reply", 1.0)
+            except Exception as exc:
+                try:
+                    self.journal.append("memory.reply_store_failed", {
+                        "in_reply_to": mem_id,
+                        "error_type": type(exc).__name__,
+                    })
+                except Exception:
+                    pass
+        result["memory_id"] = mem_id
+        result["reply_memory_id"] = reply_id
+        result["links"] = links
+        return result
+
+    def _sce_message_note(self, mem_id, text):
+        """SCE сразу учитывает сообщение владельца и замечает противоречие."""
+        dialogue = self.mind._sce_dialogue("dialogue.notes") if getattr(self, "mind", None) else None
+        if dialogue is None:
+            return ""
+        try:
+            record = self.memory.get_by_id(mem_id)
+            notes = dialogue.ingest_message(
+                mem_id, text, source=getattr(record, "source", "human") or "human",
+                kind=getattr(record, "kind", "dialog") or "dialog",
+                created_at=getattr(record, "created_at", "") or "",
+            )
+            return notes.text()
+        except Exception:
+            return ""
