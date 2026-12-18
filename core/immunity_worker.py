@@ -33,8 +33,13 @@ class ImmunityWorker:
         self._last_duration = None
         self._previous_candidates = None
         self._previous_integration = None
+        self._previous_delivery = None
         self._runs = 0
         self._alerts = []
+        # A journal write that fails is counted and shown, never silently dropped:
+        # a scan that ran is not the same as a scan whose result reached the journal.
+        self._journal_failures = 0
+        self._last_journal_error = None
 
     # ------------------------------------------------------------------
 
@@ -49,14 +54,26 @@ class ImmunityWorker:
                 daemon=True,
             )
             self._thread.start()
-        try:
-            self.journal.append("immunity.worker.started", {
-                "interval_seconds": self.interval_seconds,
-                "first_delay_seconds": self.first_delay_seconds,
-            })
-        except Exception:
-            pass
+        self._journal("immunity.worker.started", {
+            "interval_seconds": self.interval_seconds,
+            "first_delay_seconds": self.first_delay_seconds,
+        })
         return True
+
+    def _journal(self, event_type, payload):
+        """Append to the journal. A failure is recorded in status(), not hidden."""
+        try:
+            self.journal.append(event_type, payload)
+            return True
+        except Exception as exc:
+            with self._lock:
+                self._journal_failures += 1
+                self._last_journal_error = {
+                    "at": now_iso(),
+                    "event_type": event_type,
+                    "error": f"{type(exc).__name__}: {exc}"[:300],
+                }
+            return False
 
     def _run(self):
         if self._stop_event.wait(self.first_delay_seconds):
@@ -112,17 +129,24 @@ class ImmunityWorker:
         drill_news = bool(drill.get("worse")) or bool(drill.get("error"))
         if drill_news:
             reasons.append("sandbox")
+        # Evidence delivery stopped (an event the cursor cannot deliver, or a cursor
+        # that does not match the journal): news for the owner once, when it starts.
+        delivery = summary.get("evidence_delivery")
+        with self._lock:
+            previous_delivery = self._previous_delivery
+            self._previous_delivery = delivery
+        delivery_news = delivery in ("BLOCKED", "CURSOR_INVALID") and delivery != previous_delivery
+        if delivery_news:
+            reasons.append("evidence_delivery")
 
-        try:
-            self.journal.append("immunity.cycle.completed", {
-                "candidate_count": candidates,
-                "integrity_fail": summary.get("integrity_fail", 0),
-                "error_count": len(summary.get("errors") or []),
-                "duration_seconds": duration,
-                "law_deviations": summary.get("law_deviations"),
-            })
-        except Exception:
-            pass
+        self._journal("immunity.cycle.completed", {
+            "candidate_count": candidates,
+            "integrity_fail": summary.get("integrity_fail", 0),
+            "error_count": len(summary.get("errors") or []),
+            "duration_seconds": duration,
+            "law_deviations": summary.get("law_deviations"),
+            "evidence_delivery": delivery,
+        })
         if reasons:
             self._alert(",".join(reasons), {
                 "candidate_count": candidates,
@@ -133,6 +157,7 @@ class ImmunityWorker:
                 "sandbox": ({"worse": drill.get("worse", [])[:10], "error": drill.get("error"),
                              "passed": drill.get("passed"), "total": drill.get("total")}
                             if drill_news else None),
+                "evidence_delivery": delivery if delivery_news else None,
             })
         return summary
 
@@ -141,10 +166,9 @@ class ImmunityWorker:
         with self._lock:
             self._alerts.append(alert)
             del self._alerts[:-20]
-        try:
-            self.journal.append("security.immunity.alert", alert)
-        except Exception:
-            pass
+        # The owner still sees the alert in the shell; the flag says whether it
+        # also reached the journal (and through it the evidence chain).
+        alert["journal_recorded"] = self._journal("security.immunity.alert", dict(alert))
 
     def pop_alerts(self):
         """Alerts not yet shown to the owner."""
@@ -165,10 +189,7 @@ class ImmunityWorker:
             with self._lock:
                 if self._thread is thread:
                     self._thread = None
-            try:
-                self.journal.append("immunity.worker.stopped", {})
-            except Exception:
-                pass
+            self._journal("immunity.worker.stopped", {})
         return stopped
 
     def status(self):
@@ -182,4 +203,6 @@ class ImmunityWorker:
                 "last_duration_seconds": self._last_duration,
                 "last_summary": self._last_summary,
                 "unread_alerts": len(self._alerts),
+                "journal_failures": self._journal_failures,
+                "last_journal_error": self._last_journal_error,
             }

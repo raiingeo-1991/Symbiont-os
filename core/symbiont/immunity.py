@@ -6,6 +6,10 @@ Symbiont наследует ImmunityMixin, поэтому self здесь — э
 """
 from __future__ import annotations
 
+from core.sss.evidence_cursor import (
+    CATCH_UP_BATCH, STAGE_MEMORY_WRITE, EvidenceDeliveryError, deliver_evidence,
+)
+from core.sss.evidence_domains import is_evidence_event_type
 from core.symbiont import _core
 
 
@@ -45,64 +49,42 @@ class ImmunityMixin:
     def _record_immune_evidence(self, event):
         """Persist security, economy, quest, income and work events as factual evidence."""
         event_type = str(event.get("type", ""))
-        # income./work. — реальные деньги и заказы: иммунитет должен их видеть.
-        if not event_type.startswith(("security.", "economy.", "quest.", "tsk.", "income.", "work.")):
+        # Один список доменов на всех: слушатель, курсор доставки и проба PGI.
+        if not is_evidence_event_type(event_type):
             return
         if self.immune_memory is None:
             return
 
-        payload = event.get("payload")
-        if not isinstance(payload, dict):
-            payload = {}
-
+        # Та же функция доставки, что у курсора (core/sss/evidence_cursor.py):
+        # формат доказательства один, иначе повторная доставка — «конфликт».
+        # Сорвавшееся здесь событие догонит курсор: при запуске, в цикле
+        # ImmunityWorker или по команде «иммунитет доставка».
         try:
-            event_id = str(event["event_id"])
-            incident_id = (
-                payload.get("incident_id")
-                or payload.get("quest_id")
-                or payload.get("work_id")
-                or event_id
-            )
-            domain = event_type.split(".", 1)[0]
-            evidence_id = self.immune_memory.record_evidence(
-                source_event_id=event_id,
-                source_event_type=event_type,
-                source_event_hash=str(event["hash"]),
-                evidence_kind="fact",
-                summary=f"Observed Core {domain} event: {event_type}",
-                incident_id=str(incident_id),
-                details={
-                    "event_type": event_type,
-                    "payload": payload,
-                },
-            )
-            self.immune_memory_error = None
-
-            if self.sis_integrity is not None:
-                try:
-                    evidence = next(
-                        (
-                            item
-                            for item in self.immune_memory.list_evidence(
-                                incident_id=str(incident_id)
-                            )
-                            if item["evidence_id"] == evidence_id
-                        ),
-                        None,
-                    )
-                    if evidence is None:
-                        raise RuntimeError(
-                            "Recorded Immune Memory evidence could not be retrieved"
-                        )
-                    self.sis_integrity.anchor_evidence(evidence)
-                    self.sis_integrity_error = None
-                except Exception as exc:
-                    self.sis_integrity_error = (
-                        f"{type(exc).__name__}: {exc}"
-                    )
-        except Exception as exc:
+            deliver_evidence(event, self.immune_memory, self.sis_integrity)
+        except EvidenceDeliveryError as exc:
             # EventJournal isolates observer failures; expose them on Core.
-            self.immune_memory_error = f"{type(exc).__name__}: {exc}"
+            message = f"{type(exc.cause).__name__}: {exc.cause}"
+            if exc.stage == STAGE_MEMORY_WRITE:
+                self.immune_memory_error = message
+            else:
+                self.immune_memory_error = None
+                self.sis_integrity_error = message
+            return
+        self.immune_memory_error = None
+        if self.sis_integrity is not None:
+            self.sis_integrity_error = None
+
+    def evidence_catch_up(self, max_events=CATCH_UP_BATCH):
+        """Догнать доставку доказательств по курсору; вернуть её состояние.
+
+        Только доставка уже записанных событий в ImmuneMemory/SIS: ничего не
+        пропускает, не чинит и не даёт прав.
+        """
+        delivery = getattr(self, "evidence_delivery", None)
+        if delivery is None:
+            return {"delivery_state": "DISABLED",
+                    "error": getattr(self, "evidence_delivery_error", None)}
+        return delivery.catch_up(max_events=max_events)
 
     def _autonomous_immunity_scan(self):
         """Read-only cycle for ImmunityWorker: discovery and diagnostics only."""
@@ -140,6 +122,11 @@ class ImmunityMixin:
                 summary["sandbox"] = drill
         except Exception as exc:
             summary["sandbox"] = {"ran": False, "error": type(exc).__name__}
+        # Evidence delivery: deliver what the live listener could not record.
+        try:
+            summary["evidence_delivery"] = self.evidence_catch_up().get("delivery_state")
+        except Exception as exc:
+            summary["evidence_delivery_error"] = type(exc).__name__
         # Law, articles 15–17: the Law's hash and the journal are checked every cycle.
         try:
             law_report = self.law_check(record=True)

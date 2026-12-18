@@ -3,10 +3,12 @@
 Contracts observed in Symbiont:
 
 * journal -> immune_memory (symbiont_core.Symbiont._record_immune_evidence):
-  every journal event of the security./economy./quest./tsk. domains is recorded
-  synchronously as ``fact`` evidence with the same source_event_id and
-  source_event_hash. There is no outbox and no retry: a missing record is a
-  deviation, not a delay.
+  every journal event of the evidence domains (core/sss/evidence_domains.py:
+  security./economy./quest./tsk./income./work.) is recorded synchronously as
+  ``fact`` evidence with the same source_event_id and source_event_hash.
+  A failed recording is retried by the replay cursor
+  (core/sss/evidence_cursor.py) and at the next start, but a missing record is
+  still reported as a deviation: the probe does not guess about retries.
 * immune_memory -> sis (core/sss/sis_integrity.py: anchor_evidence, cross_check):
   every evidence record is anchored in the keyed SIS Anchor Ledger with a
   manifest equal to SISIntegrity._manifest(evidence).
@@ -20,11 +22,14 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
+from core.sss.evidence_domains import EVIDENCE_DOMAINS
+
 from .transition import TransitionContract, TransitionStatus, overall_status
 
 SCHEMA = "PGI-TRANSITION-CHECK/1"
-VERSION = "PGI-IMMUNE-CHAIN-PROBE/0.1"
-DOMAINS = ("security.", "economy.", "quest.", "tsk.")
+VERSION = "PGI-IMMUNE-CHAIN-PROBE/0.2"
+# Shared with the evidence listener; the probe used to miss income./work.
+DOMAINS = EVIDENCE_DOMAINS
 
 JOURNAL_TO_IMMUNE = TransitionContract(
     contract_id="event_journal->immune_memory",

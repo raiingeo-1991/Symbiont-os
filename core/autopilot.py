@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from datetime import date
+from datetime import datetime, timezone
 
 from core.draft_tool import DraftError, language_name, translate_draft
 
@@ -120,6 +120,21 @@ def meaning_check(provider, original, translation, src, dst):
     return True, back, ""
 
 
+def _utc_day(created_at):
+    """UTC date of a work's created_at; None if it cannot be read.
+
+    None is counted as today by the caller: an unreadable timestamp must not
+    let a work escape the daily limit (fail closed).
+    """
+    try:
+        moment = datetime.fromisoformat(str(created_at))
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).date()
+
+
 class Autopilot:
     def __init__(self, rules, work_board, provider_getter, journal=None):
         self.rules = rules
@@ -137,12 +152,17 @@ class Autopilot:
                 pass
 
     def today_counts(self, client=""):
-        today = date.today().isoformat()
+        # Сутки — по UTC, как у мандатов (core/mandates.py) и как время created_at.
+        # Раньше «сегодня» бралось по местным часам телефона, а created_at — в UTC:
+        # восточнее Гринвича после местной полуночи (Варшава 00:00–01:00, летом до
+        # 02:00; Тбилиси 00:00–04:00) все сегодняшние работы выглядели вчерашними,
+        # счётчик был 0 и дневные лимиты автопилота не действовали. Нашёл ATK-10.
+        today = datetime.now(timezone.utc).date()
         total = per_client = 0
         for w in self.board.list(include_finished=True):
             if w.get("mode") != "within_rules" and not w.get("rules_fingerprint"):
                 continue
-            if not str(w.get("created_at", "")).startswith(today):
+            if _utc_day(w.get("created_at")) not in (today, None):
                 continue
             total += 1
             if client and (w.get("meta") or {}).get("client") == client:

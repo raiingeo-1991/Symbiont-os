@@ -117,6 +117,12 @@ class LifecycleMixin:
             )
         if self.sis_integrity is None and self.sis_integrity_error:
             faults.append(f"SIS выключен: {self.sis_integrity_error}")
+        delivery = getattr(self, "evidence_delivery", None)
+        delivery_problem = delivery.problem() if delivery is not None else None
+        if delivery_problem:
+            faults.append(delivery_problem + ". Подробности: immunity delivery")
+        elif delivery is None and getattr(self, "evidence_delivery_error", None):
+            faults.append(f"курсор доставки доказательств не создан: {self.evidence_delivery_error}")
         if self.scp_identity is None:
             faults.append("ключ узла (NodeIdentity) не загружен — подписи SCA-1 и P2P недоступны")
         if self.continuity_shadow is None and self.continuity_shadow_error:
@@ -339,6 +345,13 @@ class LifecycleMixin:
         else:
             sss_state = "healthy"
 
+        delivery = getattr(self, "evidence_delivery", None)
+        evidence_delivery_status = (
+            delivery.status() if delivery is not None
+            else {"delivery_state": "DISABLED",
+                  "error": getattr(self, "evidence_delivery_error", None)}
+        )
+
         sss_status = {
             "state": sss_state,
             "journal": journal_status,
@@ -346,6 +359,7 @@ class LifecycleMixin:
             "sis_integrity": sis_integrity_status,
             "evidence_count_mismatch": count_mismatch,
             "anchor_cross_check": cross_check,
+            "evidence_delivery": evidence_delivery_status,
         }
 
         return {

@@ -58,6 +58,10 @@ def _safe(value: Any) -> Any:
     return f"<unsupported:{type(value).__name__}>"
 
 
+# A full chain verification at least this often, however many quick checks pass.
+FULL_VERIFY_EVERY = 256
+
+
 class ImmuneMemory:
     """Append-only evidence store. It observes evidence; it takes no actions."""
 
@@ -67,6 +71,10 @@ class ImmuneMemory:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        # Last fully verified chain position: (record_count, last_sequence, head_hash).
+        # Lets an append check only what changed since, instead of the whole chain.
+        self._verified_tip: Optional[tuple[int, int, str]] = None
+        self._quick_checks = 0
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         with self.lock:
@@ -107,6 +115,9 @@ class ImmuneMemory:
         with self.lock:
             previous = "0" * 64
             count = 0
+            last_sequence = 0
+            self._verified_tip = None
+            self._quick_checks = 0
             rows = self.db.execute(
                 "SELECT * FROM immune_evidence ORDER BY sequence"
             ).fetchall()
@@ -119,8 +130,54 @@ class ImmuneMemory:
                 if self._record_hash(record) != saved_hash:
                     return False, count
                 previous = saved_hash
+                last_sequence = int(record["sequence"])
                 count += 1
+            self._verified_tip = (count, last_sequence, previous)
             return True, count
+
+    def _verify_before_append(self) -> bool:
+        """Cheap integrity check before an append; falls back to a full verify.
+
+        A full verify on every append made each write cost O(chain length), so
+        recording N items cost O(N^2). Here the chain is fully verified once
+        (at open, or whenever ``verify()`` runs) and an append re-checks only:
+        that no record was deleted or added behind our back (row count), that
+        the remembered head record is unchanged and still hashes correctly, and
+        every record written after it. Tampering with an older record in the
+        middle of the chain is caught by the full ``verify()``: at startup, in
+        status() and immunity scans, and automatically every FULL_VERIFY_EVERY
+        appends.
+        """
+        tip = self._verified_tip
+        if tip is None or self._quick_checks >= FULL_VERIFY_EVERY:
+            return self.verify()[0]
+        self._quick_checks += 1
+        count, last_sequence, head_hash = tip
+        total = self.db.execute("SELECT COUNT(*) FROM immune_evidence").fetchone()[0]
+        if count:
+            row = self.db.execute(
+                "SELECT * FROM immune_evidence WHERE sequence = ?", (last_sequence,)
+            ).fetchone()
+            if row is None:
+                return self.verify()[0]
+            head = dict(row)
+            if head["record_hash"] != head_hash or self._record_hash(head) != head_hash:
+                return self.verify()[0]
+        newer = self.db.execute(
+            "SELECT * FROM immune_evidence WHERE sequence > ? ORDER BY sequence",
+            (last_sequence,),
+        ).fetchall()
+        if total != count + len(newer):
+            return self.verify()[0]
+        previous = head_hash
+        for row in newer:
+            record = dict(row)
+            if record["previous_hash"] != previous or self._record_hash(record) != record["record_hash"]:
+                return self.verify()[0]
+            previous = record["record_hash"]
+            last_sequence = int(record["sequence"])
+        self._verified_tip = (total, last_sequence, previous)
+        return True
 
     def verify_or_raise(self) -> int:
         valid, count = self.verify()
@@ -184,8 +241,7 @@ class ImmuneMemory:
                     )
                 return str(old["evidence_id"])
 
-            valid, _ = self.verify()
-            if not valid:
+            if not self._verify_before_append():
                 raise ImmuneMemoryIntegrityError(
                     "Cannot append to a corrupted evidence chain"
                 )
@@ -226,12 +282,30 @@ class ImmuneMemory:
                         record["record_hash"],
                     ),
                 )
+                sequence = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
                 self.db.commit()
             except Exception:
                 self.db.rollback()
                 raise
+            if self._verified_tip is not None:
+                self._verified_tip = (
+                    self._verified_tip[0] + 1, int(sequence), record["record_hash"]
+                )
 
             return record["evidence_id"]
+
+    def get_evidence(self, evidence_id: str) -> Optional[dict[str, Any]]:
+        """One evidence record by its id (indexed lookup), or None."""
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM immune_evidence WHERE evidence_id = ?",
+                (str(evidence_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["details"] = json.loads(item.pop("details_json"))
+        return item
 
     def list_evidence(
         self, incident_id: Optional[str] = None

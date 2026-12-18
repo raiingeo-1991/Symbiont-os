@@ -17,6 +17,8 @@ from pathlib import Path
 
 
 ZERO_HASH = "0" * 64
+# A full chain verification at least this often, however many quick checks pass.
+FULL_VERIFY_EVERY = 256
 
 
 class IntegrityError(RuntimeError):
@@ -68,6 +70,9 @@ class AnchorLedger:
         self.key_file = Path(key_file)
         self.lock = threading.RLock()
         self.lock_path = self.database.with_name(self.database.name + ".lock")
+        # Last verified chain position (record_count, head_hash); see _quick_verify_unlocked.
+        self._verified_tip = None
+        self._quick_checks = 0
 
         for path in (self.database, self.checkpoint, self.key_file):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +114,7 @@ class AnchorLedger:
                     self.db.commit()
                     self._write_checkpoint(0, ZERO_HASH)
 
-                self._verify_or_raise_unlocked()
+                self._verify_or_raise_unlocked(full=True)
             except BaseException:
                 self.db.close()
                 raise
@@ -198,6 +203,70 @@ class AnchorLedger:
         })
 
     def _verify_unlocked(self) -> tuple[bool, int]:
+        """Full verification of every record and the authenticated checkpoint."""
+        self._verified_tip = None
+        self._quick_checks = 0
+        valid, count, head = self._full_chain_unlocked()
+        if valid:
+            self._verified_tip = (count, head)
+        return valid, count
+
+    def _quick_verify_unlocked(self) -> tuple[bool, int]:
+        """Verify only what can have changed since the last verified tip.
+
+        A full verify on every append made each anchoring cost O(ledger size):
+        replaying a journal of N events at startup cost O(N^2) (about 50 s for
+        3000 events). This check reads the HMAC-authenticated checkpoint, the row
+        count, the remembered head record and every record after it. Anything
+        unexpected falls back to the full verify, so a broken ledger still fails
+        closed exactly as before. An edit to an older record in the middle of the
+        chain is caught by the full verify: at open, by verify()/verify_or_raise(),
+        by entries() (the SIS cross-check) and automatically every
+        FULL_VERIFY_EVERY quick checks.
+        """
+        tip = self._verified_tip
+        if tip is None or self._quick_checks >= FULL_VERIFY_EVERY:
+            return self._verify_unlocked()
+        self._quick_checks += 1
+        count, head = tip
+        try:
+            checkpoint = self._read_checkpoint()
+            total = self.db.execute("SELECT COUNT(*) FROM evidence").fetchone()[0]
+            if count:
+                row = self.db.execute(
+                    "SELECT * FROM evidence WHERE sequence = ?", (count,)
+                ).fetchone()
+                if row is None or not hmac.compare_digest(str(row["record_hash"]), head):
+                    return self._verify_unlocked()
+                recomputed = self._record_hash(
+                    row["sequence"], row["event_id"], row["summary"], row["previous_hash"]
+                )
+                if not hmac.compare_digest(recomputed, head):
+                    return self._verify_unlocked()
+            newer = self.db.execute(
+                "SELECT * FROM evidence WHERE sequence > ? ORDER BY sequence", (count,)
+            ).fetchall()
+            if total != count + len(newer):
+                return self._verify_unlocked()
+            previous, expected = head, count
+            for row in newer:
+                expected += 1
+                if row["sequence"] != expected or row["previous_hash"] != previous:
+                    return self._verify_unlocked()
+                recomputed = self._record_hash(
+                    row["sequence"], row["event_id"], row["summary"], previous
+                )
+                if not hmac.compare_digest(recomputed, row["record_hash"]):
+                    return self._verify_unlocked()
+                previous = recomputed
+            if checkpoint["sequence"] != expected or checkpoint["last_hash"] != previous:
+                return self._verify_unlocked()
+            self._verified_tip = (expected, previous)
+            return True, expected
+        except (sqlite3.Error, IntegrityError, TypeError, ValueError):
+            return self._verify_unlocked()
+
+    def _full_chain_unlocked(self) -> tuple[bool, int, str]:
         try:
             checkpoint = self._read_checkpoint()
             previous = ZERO_HASH
@@ -212,9 +281,9 @@ class AnchorLedger:
                 expected_sequence = count + 1
 
                 if record["sequence"] != expected_sequence:
-                    return False, count
+                    return False, count, previous
                 if record["previous_hash"] != previous:
-                    return False, count
+                    return False, count, previous
 
                 expected_hash = self._record_hash(
                     record["sequence"],
@@ -225,26 +294,27 @@ class AnchorLedger:
                 if not hmac.compare_digest(
                     expected_hash, record["record_hash"]
                 ):
-                    return False, count
+                    return False, count, previous
 
                 previous = expected_hash
                 count += 1
 
             if checkpoint["sequence"] != count:
-                return False, count
+                return False, count, previous
             if checkpoint["last_hash"] != previous:
-                return False, count
+                return False, count, previous
 
-            return True, count
+            return True, count, previous
         except (sqlite3.Error, IntegrityError, TypeError, ValueError):
-            return False, 0
+            return False, 0, ZERO_HASH
 
     def verify(self) -> tuple[bool, int]:
+        """Full verification (every record); also refreshes the quick-check tip."""
         with self.lock, _exclusive_file_lock(self.lock_path):
             return self._verify_unlocked()
 
-    def _verify_or_raise_unlocked(self) -> int:
-        valid, count = self._verify_unlocked()
+    def _verify_or_raise_unlocked(self, full: bool = False) -> int:
+        valid, count = self._verify_unlocked() if full else self._quick_verify_unlocked()
         if not valid:
             raise IntegrityError(
                 "Ledger/checkpoint integrity verification failed"
@@ -253,7 +323,7 @@ class AnchorLedger:
 
     def verify_or_raise(self) -> int:
         with self.lock, _exclusive_file_lock(self.lock_path):
-            return self._verify_or_raise_unlocked()
+            return self._verify_or_raise_unlocked(full=True)
 
     def head_anchor(self):
         """Return the verified chain head as a SIS Witness Anchor."""
@@ -324,7 +394,8 @@ class AnchorLedger:
     def entries(self) -> list[tuple[str, str]]:
         """Verified (event_id, summary) pairs in ledger order."""
         with self.lock, _exclusive_file_lock(self.lock_path):
-            self._verify_or_raise_unlocked()
+            # Audit path (SIS cross-check): always the full verification.
+            self._verify_or_raise_unlocked(full=True)
             rows = self.db.execute(
                 "SELECT event_id, summary FROM evidence ORDER BY sequence"
             ).fetchall()

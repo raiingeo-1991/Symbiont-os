@@ -1324,6 +1324,11 @@ class Shell:
                 print("  Подробности: pgi стыки")
                 if alert.get("reason") == "integration":
                     continue
+            if alert.get("evidence_delivery"):
+                print(f"[иммунитет] Доставка доказательств остановлена ({alert['evidence_delivery']}): "
+                      "событие не пропущено и ждёт. Подробности: immunity delivery")
+                if alert.get("reason") == "evidence_delivery":
+                    continue
             print(f"[иммунитет] ВНИМАНИЕ: {alert.get('reason')} "
                   f"(кандидатов: {alert.get('candidate_count')}, "
                   f"сбоев целостности: {alert.get('integrity_fail')}). "
@@ -1349,6 +1354,8 @@ class Shell:
             return True
         if action == "drill":
             return self._cmd_immunity_drill()
+        if action in ("delivery", "доставка"):
+            return self._cmd_immunity_delivery()
         if action == "p2p":
             return self._cmd_immunity_p2p()
         if action.split(" ", 1)[0] in ("heal", "лечение"):
@@ -1357,6 +1364,7 @@ class Shell:
             return self._cmd_immunity_mutate(arg.strip().split()[1:])
         if action != "scan":
             print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | "
+                  "immunity delivery | "
                   "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор | "
                   "immunity heal [N | список | показать <id> | применить <id> | отклонить <id>]")
             return True
@@ -1365,6 +1373,30 @@ class Shell:
             ensure_ascii=False,
             indent=2,
         ))
+        return True
+
+    def _cmd_immunity_delivery(self):
+        """Доставка доказательств: догнать по курсору и показать, где она сейчас."""
+        status = self.sym.evidence_catch_up()
+        state = status.get("delivery_state")
+        explain = {
+            "HEALTHY": "все события журнала доставлены в иммунную память и SIS",
+            "BACKLOG": "доставка идёт частями: остаток догонится следующим проходом",
+            "BLOCKED": "доставка встала на одном событии; оно не пропущено и ждёт",
+            "CURSOR_INVALID": "курсор не совпадает с журналом; доставка остановлена, нужен разбор",
+            "WAITING_FOR_SINKS": "иммунная память или SIS выключены; доставка ждёт их",
+            "DISABLED": "курсор доставки не создан",
+        }.get(state, "")
+        print(f"[иммунитет] Доставка доказательств: {state} — {explain}")
+        if status.get("pending_event_count") is not None:
+            print(f"  Подтверждено событий: {status.get('last_acked_ordinal')}, "
+                  f"ждут доставки: {status.get('pending_event_count')}")
+        failure = status.get("last_failure")
+        if failure:
+            print(f"  Где встала: событие №{failure.get('ordinal', '?')} {failure.get('event_type', '')} "
+                  f"этап {failure.get('stage')}: {failure.get('error_type')}: {failure.get('error')}")
+        if status.get("waiting_for"):
+            print("  Ждёт: " + ", ".join(status["waiting_for"]))
         return True
 
     def _cmd_immunity_mutate(self, words):
@@ -2820,6 +2852,7 @@ class Shell:
   immunity scan       — сканирование активной защиты
   immunity pgi        — записать находки PGI в иммунную память (как подозрения)
   immunity drill      — учебный полигон: сбои на копиях данных (по подтверждению)
+  immunity delivery   — доставка доказательств: догнать по курсору и показать состояние
   immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
   доход [список | <сумма> <валюта> <платёж> [заметка]] — реальный доход
   порог [<сумма> <валюта> [дней]] — цель дохода (по умолчанию 4 USD за 14 дн.)

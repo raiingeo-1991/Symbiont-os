@@ -134,6 +134,12 @@ except Exception:
     SISIntegrity = None
 
 try:
+    from core.sss.evidence_cursor import EvidenceDelivery, STARTUP_CATCH_UP_LIMIT
+except Exception:
+    EvidenceDelivery = None
+    STARTUP_CATCH_UP_LIMIT = 0
+
+try:
     from experiments.active_immunity.immune_cycle import ImmuneCycle
 except Exception:
     ImmuneCycle = None
@@ -423,6 +429,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self._startup_notes = []
         self.immune_cross_check = None
         self.immune_cross_check_error = None
+        self.evidence_delivery_error = None
         self.journal = EventJournal(self.root / "events.log")
         try:
             self._had_history = self.journal.verify()[1] > 0
@@ -499,6 +506,22 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
                     except Exception:
                         pass
                 self.immune_memory = None
+
+        # Курсор доставки доказательств (WP-SAR-03.4): догоняет события, которые
+        # слушатель не смог записать, и честно говорит, где доставка встала.
+        # Без полномочий: только доставка в ImmuneMemory/SIS, ничего не пропускает.
+        self.evidence_delivery = None
+        if EvidenceDelivery is not None:
+            try:
+                self.evidence_delivery = EvidenceDelivery(
+                    self.root / "immune_evidence.cursor.json",
+                    self.journal,
+                    lambda: self.immune_memory,
+                    lambda: self.sis_integrity,
+                )
+                self.evidence_delivery.catch_up(max_events=STARTUP_CATCH_UP_LIMIT)
+            except Exception as exc:
+                self.evidence_delivery_error = f"{type(exc).__name__}: {exc}"
 
     def _init_identity(self):
         """Шаг 3 из 13. Личность, NodeIdentity (до SCA-1: иначе Shadow примет HMAC за Ed25519), Shadow непрерывности."""
