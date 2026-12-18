@@ -1324,6 +1324,11 @@ class Shell:
                 print("  Подробности: pgi стыки")
                 if alert.get("reason") == "integration":
                     continue
+            if alert.get("sar"):
+                print(f"[SAR, режим тени] Стало хуже: {alert['sar'].get('operational_state')}, "
+                      f"шлюз {alert['sar'].get('decision_gate')}. Подробности: immunity sar")
+                if alert.get("reason") == "sar":
+                    continue
             if alert.get("evidence_delivery"):
                 print(f"[иммунитет] Доставка доказательств остановлена ({alert['evidence_delivery']}): "
                       "событие не пропущено и ждёт. Подробности: immunity delivery")
@@ -1356,6 +1361,8 @@ class Shell:
             return self._cmd_immunity_drill()
         if action in ("delivery", "доставка"):
             return self._cmd_immunity_delivery()
+        if action == "sar":
+            return self._cmd_immunity_sar()
         if action == "p2p":
             return self._cmd_immunity_p2p()
         if action.split(" ", 1)[0] in ("heal", "лечение"):
@@ -1364,7 +1371,7 @@ class Shell:
             return self._cmd_immunity_mutate(arg.strip().split()[1:])
         if action != "scan":
             print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | "
-                  "immunity delivery | "
+                  "immunity delivery | immunity sar | "
                   "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор | "
                   "immunity heal [N | список | показать <id> | применить <id> | отклонить <id>]")
             return True
@@ -1397,6 +1404,13 @@ class Shell:
                   f"этап {failure.get('stage')}: {failure.get('error_type')}: {failure.get('error')}")
         if status.get("waiting_for"):
             print("  Ждёт: " + ", ".join(status["waiting_for"]))
+        return True
+
+    def _cmd_immunity_sar(self):
+        """SAR в режиме тени: что видит система о своей устойчивости."""
+        from core.sss.sar_shadow import owner_summary
+        for line in owner_summary(self.sym.sar_evaluate()):
+            print(line)
         return True
 
     def _cmd_immunity_mutate(self, words):
@@ -2853,6 +2867,7 @@ class Shell:
   immunity pgi        — записать находки PGI в иммунную память (как подозрения)
   immunity drill      — учебный полигон: сбои на копиях данных (по подтверждению)
   immunity delivery   — доставка доказательств: догнать по курсору и показать состояние
+  immunity sar        — SAR (режим тени): состояние устойчивости по всем проверкам
   immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
   доход [список | <сумма> <валюта> <платёж> [заметка]] — реальный доход
   порог [<сумма> <валюта> [дней]] — цель дохода (по умолчанию 4 USD за 14 дн.)

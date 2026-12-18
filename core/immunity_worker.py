@@ -138,6 +138,11 @@ class ImmunityWorker:
         delivery_news = delivery in ("BLOCKED", "CURSOR_INVALID") and delivery != previous_delivery
         if delivery_news:
             reasons.append("evidence_delivery")
+        # SAR (shadow) saw the system get worse: news for the owner, never an action.
+        sar = summary.get("sar") or {}
+        sar_news = bool(sar.get("worse"))
+        if sar_news:
+            reasons.append("sar")
 
         self._journal("immunity.cycle.completed", {
             "candidate_count": candidates,
@@ -158,6 +163,8 @@ class ImmunityWorker:
                              "passed": drill.get("passed"), "total": drill.get("total")}
                             if drill_news else None),
                 "evidence_delivery": delivery if delivery_news else None,
+                "sar": ({"operational_state": sar.get("operational_state"),
+                         "decision_gate": sar.get("decision_gate")} if sar_news else None),
             })
         return summary
 

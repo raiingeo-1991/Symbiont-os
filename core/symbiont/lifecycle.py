@@ -245,8 +245,12 @@ class LifecycleMixin:
             "ledger_valid": bool(self.continuity_shadow.ledger.verify()),
         }
 
-    def status(self):
-        self.memory_integrity_status = self._memory_integrity_status()
+    def sss_status(self):
+        """Integrity of the evidence chain: journal, Immune Memory, SIS, delivery.
+
+        The security part of status(), on its own: SAR reads it as evidence.
+        No network calls and no writes.
+        """
         valid, events = self.journal.verify()
         journal_status = {
             "valid": valid,
@@ -361,6 +365,14 @@ class LifecycleMixin:
             "anchor_cross_check": cross_check,
             "evidence_delivery": evidence_delivery_status,
         }
+        return sss_status
+
+    def status(self):
+        self.memory_integrity_status = self._memory_integrity_status()
+        sss_status = self.sss_status()
+        journal_status = sss_status["journal"]
+        immune_memory_status = sss_status["immune_memory"]
+        sis_integrity_status = sss_status["sis_integrity"]
 
         return {
             "core": _core.CORE_VERSION,
@@ -425,6 +437,9 @@ class LifecycleMixin:
                 }
             ),
             "llm": self.llm_status(),
+            # SAR in shadow mode: the last evaluation, not a new one.
+            "sar": (self.sar_shadow.status() if getattr(self, "sar_shadow", None) is not None
+                    else {"mode": "shadow", "error": getattr(self, "sar_shadow_error", None)}),
             "listening": self.listener.is_active(),
             "started_at": self.started_at,
         }

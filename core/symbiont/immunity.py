@@ -86,6 +86,17 @@ class ImmunityMixin:
                     "error": getattr(self, "evidence_delivery_error", None)}
         return delivery.catch_up(max_events=max_events)
 
+    def sar_evaluate(self):
+        """SAR в режиме тени: оценить состояние по существующим проверкам.
+
+        Только наблюдение: ничего не блокирует, не разрешает и не чинит.
+        """
+        shadow = getattr(self, "sar_shadow", None)
+        if shadow is None:
+            return {"mode": "shadow", "operational_state": None,
+                    "error": getattr(self, "sar_shadow_error", None) or "SAR не создан"}
+        return shadow.evaluate()
+
     def _autonomous_immunity_scan(self):
         """Read-only cycle for ImmunityWorker: discovery and diagnostics only."""
         report = self.run_immunity_scan()
@@ -134,6 +145,13 @@ class ImmunityMixin:
             summary["law_alarm"] = bool(law_report.get("alarm"))
         except Exception as exc:
             summary["law_error"] = type(exc).__name__
+        # SAR in shadow mode reads everything above; it decides nothing, it only reports.
+        try:
+            sar = self.sar_evaluate()
+            summary["sar"] = {key: sar.get(key) for key in (
+                "operational_state", "decision_gate", "worse", "changed", "error")}
+        except Exception as exc:
+            summary["sar"] = {"error": type(exc).__name__}
         return summary
 
     def pgi_chain_reports(self):

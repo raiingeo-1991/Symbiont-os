@@ -140,6 +140,11 @@ except Exception:
     STARTUP_CATCH_UP_LIMIT = 0
 
 try:
+    from core.sss.sar_shadow import SARShadow
+except Exception:
+    SARShadow = None
+
+try:
     from experiments.active_immunity.immune_cycle import ImmuneCycle
 except Exception:
     ImmuneCycle = None
@@ -411,6 +416,16 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self.started_at = now_iso()
         self.journal.append("symbiont.initialized",
                             {"version": CORE_VERSION, "id": self.identity.id()})
+        # SAR в режиме тени (WP-SAR): оценивает уже существующие проверки и пишет
+        # смену состояния в журнал. Полномочий нет: ничего не блокирует и не разрешает.
+        self.sar_shadow = None
+        self.sar_shadow_error = None
+        if SARShadow is not None:
+            try:
+                self.sar_shadow = SARShadow(self)
+                self.sar_shadow.evaluate()
+            except Exception as exc:
+                self.sar_shadow_error = f"{type(exc).__name__}: {exc}"
         if show_recovery_phrase and self.identity.recovery_phrase:
             print("\n" + "!" * 60)
             print("  ЗАПИШИ RECOVERY PHRASE (больше не покажется):")
