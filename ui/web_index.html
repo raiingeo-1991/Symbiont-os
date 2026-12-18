@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0F1412">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Симбионт</title>
+<style>
+  :root {
+    --bg: #0F1412; --panel: #161E1A; --panel2: #1A221E; --line: #222B27; --field: #141B18;
+    --text: #E8EDE9; --muted: #9AA8A0; --dim: #8A988F;
+    --green: #7BC47F; --green-text: #9BD49F; --me: #2D4A35;
+    --warn-bg: #2A2215; --warn-line: #5A4520; --warn: #F0B866; --warn-text: #E3CDA8;
+    --mono: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #app { max-width: 560px; margin: 0 auto; height: 100%; display: flex; flex-direction: column; }
+  header { padding: 18px 20px 12px; }
+  .over { font-size: 12px; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+  h1 { margin: 4px 0 0; font-size: 26px; font-weight: 700; }
+  h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  main { flex: 1; overflow-y: auto; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: var(--panel); border-radius: 16px; padding: 12px 14px; }
+  .alert { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 16px; padding: 12px 14px; color: var(--warn-text); font-size: 14px; line-height: 1.4; }
+  .alert b { color: #F6D29B; display: block; margin-bottom: 4px; }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .stat .n { font-size: 22px; font-weight: 700; }
+  .stat .l { font-size: 12px; color: var(--muted); }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 44px; border-top: 1px solid var(--line); font-size: 14px; }
+  .row:first-of-type { border-top: none; }
+  .dot { width: 9px; height: 9px; border-radius: 5px; flex: none; background: var(--dim); }
+  .ok { background: var(--green); } .bad { background: var(--warn); }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .grow { flex: 1; min-width: 0; }
+  .menu { width: 100%; min-height: 52px; display: flex; align-items: center; gap: 10px; background: none; border: none; border-top: 1px solid var(--line); color: var(--text); font: 15px inherit; font-family: inherit; text-align: left; padding: 0; cursor: pointer; }
+  .menu:first-child { border-top: none; }
+  .menu::after { content: "›"; color: var(--dim); font-size: 20px; }
+  .back { background: none; border: none; color: var(--green-text); font: 14px inherit; font-family: inherit; padding: 0; min-height: 32px; cursor: pointer; }
+  .pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 700; font-family: var(--mono); flex: none; }
+  .pill.PASS { background: #1F3324; color: var(--green-text); }
+  .pill.DEVIATION, .pill.VIOLATION, .pill.SUSPECTED { background: var(--warn-bg); color: var(--warn); }
+  .pill.HUMAN, .pill.UNKNOWN, .pill.NOT_APPLICABLE { background: #222B27; color: #C8D2CC; }
+  .rule { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .rule:first-of-type { border-top: none; }
+  .kv { display: flex; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .kv:first-of-type { border-top: none; }
+  .kv .k { color: var(--muted); width: 40%; flex: none; }
+  .kv .v { min-width: 0; overflow-wrap: anywhere; }
+  nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 1px solid var(--line); background: #0B0F0D; padding-bottom: env(safe-area-inset-bottom); }
+  nav button { height: 64px; background: none; border: none; color: var(--dim); font: 11px inherit; font-family: inherit; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
+  nav button[aria-current="page"] { color: var(--green-text); font-weight: 600; }
+  .msg { max-width: 82%; padding: 10px 14px; font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .me { align-self: flex-end; background: var(--me); border-radius: 18px 18px 4px 18px; }
+  .sim { align-self: flex-start; background: var(--panel2); border-radius: 18px 18px 18px 4px; }
+  .link { align-self: flex-start; font-size: 12px; color: var(--muted); padding: 0 6px; }
+  form.chat { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  input, textarea { flex: 1; min-height: 44px; border-radius: 22px; border: 1px solid #2A3530; background: var(--field); color: var(--text); padding: 0 16px; font: 15px inherit; font-family: inherit; }
+  .btn { min-width: 44px; height: 44px; border-radius: 22px; border: none; background: var(--green); color: var(--bg); font: 600 14px inherit; font-family: inherit; padding: 0 14px; cursor: pointer; }
+  .btn:disabled { opacity: .5; }
+  .chip { height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid #2A3530; background: transparent; color: #C8D2CC; font: 500 13px inherit; font-family: inherit; cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: var(--bg); }
+  .tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; margin-left: auto; }
+  .tag.s { background: #1F3324; color: var(--green-text); } .tag.p { background: var(--warn-bg); color: var(--warn); }
+  .err { color: var(--warn); font-size: 13px; }
+  .sr { position: absolute; left: -9999px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <section id="v-chat" data-title="Сим" style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><div class="over">Симбионт</div><h1>Чат</h1></header>
+    <main id="chat-log" aria-live="polite"></main>
+    <form class="chat" id="chat-form">
+      <label for="chat-input" class="sr">Сообщение</label>
+      <input id="chat-input" placeholder="Напиши Симу…" autocomplete="off" maxlength="4000">
+      <button class="btn" id="chat-send" type="submit" aria-label="Отправить">→</button>
+    </form>
+  </section>
+
+  <section id="v-health" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><div class="over">Консоль разработчика</div><h1>Здоровье системы</h1></header>
+    <main id="health"></main>
+  </section>
+
+  <section id="v-memory" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><div class="over">Консоль разработчика</div><h1>Память</h1></header>
+    <main>
+      <form id="mem-form" style="display:flex;gap:8px">
+        <label for="mem-q" class="sr">Поиск по памяти</label>
+        <input id="mem-q" placeholder="Поиск по памяти…" autocomplete="off">
+        <button class="btn" type="submit">Найти</button>
+      </form>
+      <div style="display:flex;gap:8px;flex-wrap:wrap" id="mem-filters">
+        <button class="chip" type="button" data-f="all" aria-pressed="true">Все</button>
+        <button class="chip" type="button" data-f="sealed" aria-pressed="false">Подтверждённые</button>
+        <button class="chip" type="button" data-f="pending" aria-pressed="false">Ждут подтверждения</button>
+      </div>
+      <div id="memory" style="display:flex;flex-direction:column;gap:10px"></div>
+    </main>
+  </section>
+
+  <section id="v-journal" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><div class="over">Консоль разработчика</div><h1>Журнал и тела</h1></header>
+    <main id="journal"></main>
+  </section>
+
+  <section id="v-more" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><div class="over">Консоль разработчика</div><h1>Ещё</h1></header>
+    <main>
+      <div class="card">
+        <button type="button" class="menu" data-open="law"><span class="grow">Закон</span><span class="muted">статьи и их проверка</span></button>
+        <button type="button" class="menu" data-open="immunity"><span class="grow">Иммунитет</span><span class="muted">находки и тревоги</span></button>
+        <button type="button" class="menu" data-open="identity"><span class="grow">Идентичность</span><span class="muted">ID, устройства, SCA-1</span></button>
+      </div>
+    </main>
+  </section>
+
+  <section id="v-law" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><button type="button" class="back" data-back>‹ Ещё</button><h1>Закон</h1></header>
+    <main id="law"></main>
+  </section>
+
+  <section id="v-immunity" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><button type="button" class="back" data-back>‹ Ещё</button><h1>Иммунитет</h1></header>
+    <main id="immunity"></main>
+  </section>
+
+  <section id="v-identity" hidden style="display:flex;flex-direction:column;flex:1;min-height:0">
+    <header><button type="button" class="back" data-back>‹ Ещё</button><h1>Идентичность</h1></header>
+    <main id="identity"></main>
+  </section>
+
+  <nav aria-label="Разделы">
+    <button type="button" data-view="chat" aria-current="page"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Чат</span></button>
+    <button type="button" data-view="health"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 12h4l2-5 4 10 2-5h6"/></svg><span>Здоровье</span></button>
+    <button type="button" data-view="memory"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3 3 7 3s7-1.3 7-3"/></svg><span>Память</span></button>
+    <button type="button" data-view="journal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h4"/></svg><span>Журнал</span></button>
+    <button type="button" data-view="more"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span>Ещё</span></button>
+  </nav>
+</div>
+
+<script>
+"use strict";
+// Ключ доступа приходит в ссылке (?t=...). Убираем его из адресной строки,
+// а на время вкладки держим в sessionStorage (если браузер его не даёт — только в памяти).
+let TOKEN = new URLSearchParams(location.search).get("t") || "";
+try {
+  if (TOKEN) sessionStorage.setItem("sym_t", TOKEN); else TOKEN = sessionStorage.getItem("sym_t") || "";
+} catch (e) { /* без sessionStorage ключ живёт только до перезагрузки */ }
+if (location.search) history.replaceState(null, "", location.pathname);
+
+// Все данные выводятся только через textContent: текст из памяти никогда не станет HTML.
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
+}
+
+async function api(path, options) {
+  const opts = Object.assign({ headers: {} }, options || {});
+  opts.headers["X-Symbiont-Token"] = TOKEN;
+  // Ответ не пришёл за 60 секунд — показываем ошибку, а не пустой экран.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  opts.signal = ctrl.signal;
+  let res;
+  try { res = await fetch(path, opts); }
+  catch (e) { throw new Error(e.name === "AbortError" ? "сервер не ответил за 60 секунд" : "нет связи с сервером (" + e.message + ")"); }
+  finally { clearTimeout(timer); }
+  let data = {};
+  try { data = await res.json(); } catch (e) { data = { error: "ответ не JSON" }; }
+  if (!res.ok) throw new Error(data.error || ("ошибка " + res.status));
+  return data;
+}
+
+function showError(box, err) {
+  box.replaceChildren(el("div", "alert", "Не удалось загрузить: " + err.message));
+}
+
+// ---------------------------------------------------------------- вкладки
+const views = ["chat", "health", "memory", "journal", "more", "law", "immunity", "identity"];
+const underMore = ["law", "immunity", "identity"];          // эти экраны открываются из «Ещё»
+const loaders = {};
+function openView(name) {
+  const box = { health: "health", memory: "memory", journal: "journal", law: "law", immunity: "immunity", identity: "identity" }[name];
+  if (box) document.getElementById(box).replaceChildren(el("div", "muted", "Загрузка…"));
+  for (const v of views) document.getElementById("v-" + v).hidden = v !== name;
+  const tab = underMore.includes(name) ? "more" : name;
+  for (const b of document.querySelectorAll("nav button")) {
+    if (b.dataset.view === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  if (loaders[name]) loaders[name]();
+}
+for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => openView(b.dataset.view));
+for (const b of document.querySelectorAll("[data-open]")) b.addEventListener("click", () => openView(b.dataset.open));
+for (const b of document.querySelectorAll("[data-back]")) b.addEventListener("click", () => openView("more"));
+
+function kv(key, value) {
+  const r = el("div", "kv"); r.append(el("span", "k", key), el("span", "v", value)); return r;
+}
+function card(title, ...children) {
+  const c = el("div", "card"); if (title) c.append(el("h2", "", title)); c.append(...children); return c;
+}
+const STATUS_RU = { PASS: "соблюдается", DEVIATION: "отклонение", VIOLATION: "нарушение", SUSPECTED: "подозрение",
+                    HUMAN: "решает человек", UNKNOWN: "нет проверки", NOT_APPLICABLE: "не применяется" };
+
+// ---------------------------------------------------------------- Закон
+loaders.law = async () => {
+  const box = document.getElementById("law");
+  try {
+    const l = await api("/api/law");
+    if (!l.available) { box.replaceChildren(el("div", "alert", "Модуль Закона не загружен.")); return; }
+    const out = [];
+    const stateRu = { MATCH: "утверждён владельцем", NOT_APPROVED: "ещё не утверждён", CHANGED: "ИЗМЕНЁН без утверждения", BROKEN: "файлы ПОВРЕЖДЕНЫ" };
+    if (l.alarm) out.push(el("div", "alert", "Тревога по Закону: посмотрите отмеченные статьи."));
+    if (l.error) out.push(el("div", "alert", l.error));
+    const counts = Object.entries(l.counts).map(([k, v]) => (STATUS_RU[k] || k) + ": " + v).join(" · ");
+    out.push(card("Состояние", kv("Версия", l.version || "?"), kv("Статус", stateRu[l.state] || l.state),
+                  kv("Отпечаток LAW.md", (l.md_sha256 || "").slice(0, 16) + "…"), kv("Итог", counts)));
+    const rules = card("Статьи");
+    for (const r of l.rules) {
+      const row = el("div", "rule");
+      const head = el("div"); head.style.cssText = "display:flex;gap:8px;align-items:center";
+      head.append(el("span", "grow", (r.article ? r.article + ". " : "") + r.title), el("span", "pill " + r.status, STATUS_RU[r.status] || r.status));
+      row.append(head, el("div", "muted", r.evidence));
+      rules.append(row);
+    }
+    out.push(rules);
+    box.replaceChildren(...out);
+  } catch (e) { showError(box, e); }
+};
+
+// ---------------------------------------------------------------- Иммунитет
+loaders.immunity = async () => {
+  const box = document.getElementById("immunity");
+  try {
+    const m = await api("/api/immunity");
+    const out = [];
+    if (m.cross_check_error) out.push(el("div", "alert", "Иммунная память не сходится с якорями SIS: " + m.cross_check_error));
+    const w = m.worker;
+    out.push(card("Работник иммунитета",
+      kv("Работает", w.running ? "да, каждые " + w.interval_hours + " ч" : "нет"),
+      kv("Циклов", String(w.runs || 0)),
+      kv("Последний", w.last_run || "ещё не было"),
+      kv("Ошибка", w.last_error || "нет")));
+    const im = m.immune_memory || {};
+    const cc = m.cross_check || {};
+    out.push(card("Иммунная память",
+      kv("Свидетельств", String(im.evidence_count ?? "?")),
+      kv("Проверена", im.verified ? "да" : "нет"),
+      kv("Сверка с SIS", cc.valid === undefined ? "не проводилась" : (cc.valid ? "сходится" : "НЕ СХОДИТСЯ"))));
+    const alerts = card("Тревоги");
+    if (!m.alerts.length) alerts.append(el("div", "muted", "тревог не было"));
+    for (const a of m.alerts) alerts.append(kv((a.time || "").slice(0, 16).replace("T", " "), a.reason || "?"));
+    out.push(alerts);
+    const ev = card("Находки и свидетельства");
+    if (!m.evidence.length) ev.append(el("div", "muted", "пока пусто: иммунитет ещё не запускался"));
+    for (const e of m.evidence) {
+      const row = el("div", "rule");
+      row.append(el("div", "", e.summary || "?"), el("div", "muted mono", (e.at || "").slice(0, 16).replace("T", " ") + " · " + (e.kind || "") + " · " + (e.source || "")));
+      ev.append(row);
+    }
+    out.push(ev);
+    box.replaceChildren(...out);
+  } catch (e) { showError(box, e); }
+};
+
+// ---------------------------------------------------------------- Идентичность
+loaders.identity = async () => {
+  const box = document.getElementById("identity");
+  try {
+    const i = await api("/api/identity");
+    const out = [];
+    if (i.transferred_out) out.push(el("div", "alert", "Этот Симбионт передан на другое устройство. Здесь он только для чтения."));
+    if (i.witness_error) out.push(el("div", "alert", "Свидетель SCA-1: " + i.witness_error));
+    out.push(card("Личность",
+      kv("ID", i.symbiont_id || "?"),
+      kv("Открытый ключ", String(i.public_key || "?").replace(/\.+$/, "").slice(0, 24) + "…"),
+      kv("Ключ узла", i.node_key_loaded ? "загружен" : "НЕ загружен"),
+      kv("Папка данных", i.root)));
+    const d = i.device;
+    out.push(card("Устройства",
+      kv("Это устройство", (d.this_device || "?") + (d.is_primary ? " · главное" : " · второстепенное")),
+      kv("Главное", d.primary_device || "?"),
+      kv("Все", (d.devices || []).join(", ") || "—"),
+      kv("Тела", (i.bodies.all || []).join(", ") + (i.bodies.active ? " (активное: " + i.bodies.active + ")" : ""))));
+    out.push(card("Непрерывность",
+      kv("SCA-1 Shadow", i.continuity.enabled ? "включён" : "выключен"),
+      kv("Ошибка SCA-1", i.continuity.error || "нет"),
+      kv("SIS", i.sis.enabled ? (i.sis.valid ? "работает" : "НЕ СХОДИТСЯ") : "ВЫКЛЮЧЕН"),
+      kv("Свидетель SIS", i.sis.witness_enabled ? "включён" : "выключен")));
+    box.replaceChildren(...out);
+  } catch (e) { showError(box, e); }
+};
+
+// ---------------------------------------------------------------- чат
+const log = document.getElementById("chat-log");
+const form = document.getElementById("chat-form");
+const input = document.getElementById("chat-input");
+const send = document.getElementById("chat-send");
+log.append(el("div", "msg sim", "Привет. Я здесь. Консоль разработчика — во вкладках внизу."));
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = ""; send.disabled = true;
+  log.append(el("div", "msg me", text));
+  const wait = el("div", "msg sim", "…"); log.append(wait); log.scrollTop = log.scrollHeight;
+  try {
+    const r = await api("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    wait.textContent = r.ok ? r.response : r.error;
+    for (const l of (r.links || [])) if (l.strength >= 0.5) log.append(el("div", "link", "связь: «" + l.text + "»"));
+  } catch (e) { wait.textContent = "Ошибка: " + e.message; wait.classList.add("err"); }
+  send.disabled = false; input.focus(); log.scrollTop = log.scrollHeight;
+});
+
+// ---------------------------------------------------------------- здоровье
+loaders.health = async () => {
+  const box = document.getElementById("health");
+  try {
+    const h = await api("/api/health");
+    const out = [];
+    for (const f of h.faults) { const a = el("div", "alert"); a.append(el("b", "", "Тревога"), el("span", "", f)); out.push(a); }
+    if (h.modules.missing.length) {
+      const a = el("div", "alert"); a.append(el("b", "", "Не загрузились модули"), el("span", "mono", h.modules.missing.join(", "))); out.push(a);
+    }
+    const stats = el("div", "stats");
+    const stat = (n, l) => { const c = el("div", "card stat"); c.append(el("div", "n", n), el("div", "l", l)); return c; };
+    stats.append(stat(h.modules.loaded + "/" + h.modules.total, "модулей загружено"),
+                 stat(h.memory_count, "записей в памяти"),
+                 stat(h.law_ok === false ? "!" : (h.law_ok ? "OK" : "ждёт"), h.law_ok === null ? "Закон не утверждён" : "Закон"));
+    out.push(stats);
+    const layers = el("div", "card"); layers.append(el("h2", "", "Защитные слои"));
+    for (const l of h.layers) {
+      const r = el("div", "row");
+      r.append(el("span", "dot " + (l.ok === true ? "ok" : l.ok === false ? "bad" : "")), el("span", "grow", l.name), el("span", "mono muted", l.state));
+      layers.append(r);
+    }
+    out.push(layers);
+    const imm = el("div", "card"); imm.append(el("h2", "", "Иммунитет"));
+    imm.append(el("div", "muted", "работает: " + (h.immunity.running ? "да" : "нет") + " · последний цикл: " + (h.immunity.last_run || "ещё не было") + " · непрочитанных тревог: " + (h.immunity.unread_alerts || 0)));
+    if (h.immunity.last_error) imm.append(el("div", "err mono", h.immunity.last_error));
+    out.push(imm);
+    if (h.security_findings.length) {
+      const s = el("div", "card"); s.append(el("h2", "", "Замечания безопасности"));
+      for (const f of h.security_findings) s.append(el("div", "row", f.severity + ": " + f.message));
+      out.push(s);
+    }
+    const p = el("div", "card"); p.append(el("h2", "", "Разрешения"));
+    p.append(el("div", "muted", h.permissions_allowed.length ? h.permissions_allowed.join(", ") : "ничего не разрешено (по умолчанию)"));
+    out.push(p);
+    box.replaceChildren(...out);
+  } catch (e) { showError(box, e); }
+};
+
+// ---------------------------------------------------------------- память
+let memFilter = "all", memQuery = "";
+for (const c of document.querySelectorAll("#mem-filters .chip")) {
+  c.addEventListener("click", () => {
+    memFilter = c.dataset.f;
+    for (const o of document.querySelectorAll("#mem-filters .chip")) o.setAttribute("aria-pressed", String(o === c));
+    loaders.memory();
+  });
+}
+document.getElementById("mem-form").addEventListener("submit", (ev) => {
+  ev.preventDefault(); memQuery = document.getElementById("mem-q").value.trim(); loaders.memory();
+});
+loaders.memory = async () => {
+  const box = document.getElementById("memory");
+  try {
+    const m = await api("/api/memory" + (memQuery ? "?q=" + encodeURIComponent(memQuery) : ""));
+    let items = m.items;
+    if (memFilter === "sealed") items = items.filter((i) => !i.pending);
+    if (memFilter === "pending") items = items.filter((i) => i.pending);
+    if (!items.length) { box.replaceChildren(el("div", "muted", "Ничего нет.")); return; }
+    box.replaceChildren(...items.map((i) => {
+      const c = el("article", "card");
+      c.append(el("div", "", i.text));
+      const meta = el("div", "muted"); meta.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px";
+      meta.append(el("span", "mono", i.id.slice(0, 12)), el("span", "", "важность " + i.importance), el("span", "", (i.created_at || "").slice(0, 16).replace("T", " ")),
+                  el("span", "tag " + (i.pending ? "p" : "s"), i.pending ? "ждёт подтверждения" : "подтверждено"));
+      c.append(meta);
+      return c;
+    }));
+  } catch (e) { showError(box, e); }
+};
+
+// ---------------------------------------------------------------- журнал и тела
+loaders.journal = async () => {
+  const box = document.getElementById("journal");
+  try {
+    const j = await api("/api/journal");
+    const out = [];
+    const bodies = el("div", "card"); bodies.append(el("h2", "", "Тела"));
+    for (const b of (j.bodies.all || [])) {
+      const r = el("div", "row");
+      r.append(el("span", "dot ok"), el("span", "grow", b), el("span", "muted", b === j.bodies.active ? "активное" : "тело"));
+      bodies.append(r);
+    }
+    const d = j.device || {};
+    bodies.append(el("div", "muted", "устройство: " + (d.this_device || "?") + (d.is_primary ? " · главное" : " · второстепенное")));
+    out.push(bodies);
+    const backups = el("div", "card"); backups.append(el("h2", "", "Копии"));
+    backups.append(el("div", "muted", j.backups.length ? j.backups.map((b) => b.name).join(", ") : "резервных копий рядом нет"));
+    out.push(backups);
+    const ev = el("div", "card"); ev.append(el("h2", "", "События · цепочка " + (j.valid ? "цела" : "НАРУШЕНА")));
+    for (const e of j.events) {
+      const r = el("div", "row");
+      r.append(el("span", "mono muted", (e.time || "").slice(11, 16)));
+      const t = el("div", "grow"); t.append(el("div", "mono", e.type), el("div", "muted mono", "#" + e.hash + " ← #" + e.previous));
+      r.append(t); ev.append(r);
+    }
+    out.push(ev);
+    box.replaceChildren(...out);
+  } catch (e) { showError(box, e); }
+};
+
+if (!TOKEN) log.append(el("div", "msg sim err", "Нет ключа доступа. Откройте ссылку, которую напечатала команда запуска."));
+</script>
+</body>
+</html>

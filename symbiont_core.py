@@ -1505,6 +1505,10 @@ def main():
     parser.add_argument("--restore", default=None)
     parser.add_argument("--tui", action="store_true",
                         help="терминальный интерфейс с вкладками (нужно: pip install textual)")
+    parser.add_argument("--web", action="store_true",
+                        help="чат и консоль разработчика в браузере (только с этого устройства)")
+    parser.add_argument("--port", type=int, default=8765,
+                        help="порт для --web (по умолчанию 8765)")
     parser.add_argument("--import-transfer", default=None,
                         help="загрузить Сима из файла переноса (.symtr) в пустую папку данных")
     args = parser.parse_args()
@@ -1553,6 +1557,10 @@ def main():
             print("Для интерфейса нужна библиотека Textual: pip install textual")
             raise SystemExit(2)
         tui.run(sym)
+        return
+    if args.web:
+        from ui import web
+        web.run(sym, sys.modules[__name__], port=args.port)
         return
     Shell(sym).run()
 
