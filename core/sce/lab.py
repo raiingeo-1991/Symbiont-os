@@ -141,9 +141,14 @@ class Lab:
                 p["state"] = "applied"
                 p["log"].append(f"{ev['at'][:16]}: применено ({d['by']})")
             elif t == "proposal.verified":
-                p["state"] = "verified" if d["ok"] else "verification_failed"
+                status = d.get("status")
+                if status == "UNVERIFIABLE":
+                    p["state"] = "verification_unverifiable"
+                else:
+                    p["state"] = "verified" if d.get("ok", False) else "verification_failed"
                 p["verification"] = d
-                p["log"].append(f"{ev['at'][:16]}: проверка {'пройдена' if d['ok'] else 'НЕ пройдена'}")
+                label = status or ("VERIFIED" if d.get("ok") else "FAILED")
+                p["log"].append(f"{ev['at'][:16]}: проверка {label}")
             elif t == "proposal.rolled_back":
                 p["state"] = "rolled_back"
                 p["log"].append(f"{ev['at'][:16]}: откат ({d['by']})")
@@ -195,29 +200,102 @@ class Lab:
         self.store.emit("proposal.applied", {"proposal_id": proposal_id, "by": by})
 
     def verify(self, proposal_id: str, *, seeds: Tuple[int, ...] = (7, 8, 9)) -> Dict:
-        """Независимая проверка: эксперименты заново, на других разбиениях данных."""
+        """Проверить изменение на holdout-экспериментах; нехватка данных не успех."""
         p = self.proposals()[proposal_id]
-        if p["state"] not in ("applied", "verified", "verification_failed"):
+        if p["state"] not in (
+            "applied", "verified", "verification_failed", "verification_unverifiable"
+        ):
             raise ValueError("проверяется только применённое изменение")
-        strategy = p["key"].split(".")[1] if p["key"].startswith("strategy.") else None
+
+        def finish(status: str, before=None, after=None, reason: str = "") -> Dict:
+            result = {
+                "proposal_id": proposal_id,
+                "ok": status == "VERIFIED",
+                "status": status,
+                "before_f1": before,
+                "after_f1": after,
+                "reason": reason,
+            }
+            self.store.emit("proposal.verified", result)
+            return {
+                "ok": result["ok"], "status": status,
+                "before_f1": before, "after_f1": after, "reason": reason,
+            }
+
+        # A strategy's activation can be evaluated with the existing holdout
+        # verifier. Deactivation and arbitrary config changes need dedicated
+        # verifiers and must never pass through a trivial baseline comparison.
+        if p.get("kind") != "activate_strategy" or not p["key"].startswith("strategy."):
+            return finish(
+                "UNVERIFIABLE",
+                reason="для этого типа изменения пока нет специализированного проверяющего",
+            )
+
+        parts = p["key"].split(".")
+        if len(parts) != 3 or parts[2] != "active":
+            return finish("UNVERIFIABLE", reason="неподдерживаемый ключ стратегии")
+        strategy = parts[1]
+        if strategy not in self.strategies.all():
+            return finish("UNVERIFIABLE", reason="стратегия не найдена")
+        if not self.strategies.is_active(strategy):
+            return finish("UNVERIFIABLE", reason="стратегия не активна после применения предложения")
+        if not isinstance(seeds, (tuple, list)) or not seeds:
+            return finish("UNVERIFIABLE", reason="не заданы проверочные seed")
+        if any(not isinstance(seed, int) or isinstance(seed, bool) for seed in seeds):
+            return finish("UNVERIFIABLE", reason="проверочные seed должны быть целыми числами")
+
         exps = self.experiments()
-        own = [exps[e]["result"]["f1"] for e in p.get("experiments", [])
-               if e in exps and exps[e]["strategy"] == strategy]
-        baseline = round(sum(own) / len(own), 3) if own else 0.0
-        if strategy and strategy in self.strategies.all():
-            runs = [self.run(strategy, seed=x, hypothesis=f"проверка {proposal_id}")["result"]["f1"]
-                    for x in seeds]
-            current = round(sum(runs) / len(runs), 3)
-        else:
-            current = baseline   # настройка без эксперимента: проверять нечем, отмечаем как есть
-        ok = current >= baseline * 0.8
-        self.store.emit("proposal.verified", {"proposal_id": proposal_id, "ok": ok,
-                                              "before_f1": baseline, "after_f1": current})
-        return {"ok": ok, "before_f1": baseline, "after_f1": current}
+        baseline_runs = []
+        for exp_id in p.get("experiments", []):
+            exp = exps.get(exp_id)
+            if not exp or exp.get("strategy") != strategy:
+                continue
+            result = exp.get("result", {})
+            if (result.get("hidden", 0) > 0 and not exp.get("errors")
+                    and not exp.get("limits") and isinstance(result.get("f1"), (int, float))):
+                baseline_runs.append(float(result["f1"]))
+
+        if not baseline_runs:
+            return finish(
+                "UNVERIFIABLE",
+                reason="нет пригодных исходных экспериментов для сравнения",
+            )
+
+        baseline = round(sum(baseline_runs) / len(baseline_runs), 3)
+        if baseline <= 0.0:
+            return finish(
+                "UNVERIFIABLE", baseline,
+                reason="нулевой baseline не позволяет подтвердить качество",
+            )
+
+        runs = [
+            self.run(strategy, seed=seed, hypothesis=f"проверка {proposal_id}")
+            for seed in seeds
+        ]
+        valid_runs = []
+        for run in runs:
+            result = run.get("result", {})
+            if (result.get("hidden", 0) <= 0 or run.get("errors") or run.get("limits")
+                    or not isinstance(result.get("f1"), (int, float))):
+                return finish(
+                    "UNVERIFIABLE", baseline,
+                    reason="проверочные эксперименты неполны или содержат ограничения",
+                )
+            valid_runs.append(float(result["f1"]))
+
+        current = round(sum(valid_runs) / len(valid_runs), 3)
+        if current >= baseline * 0.8:
+            return finish("VERIFIED", baseline, current)
+        return finish(
+            "FAILED", baseline, current,
+            "качество ниже допустимого порога",
+        )
 
     def rollback(self, proposal_id: str, *, by: str) -> None:
         p = self.proposals()[proposal_id]
-        if p["state"] not in ("applied", "verified", "verification_failed"):
+        if p["state"] not in (
+            "applied", "verified", "verification_failed", "verification_unverifiable"
+        ):
             raise ValueError("откатить можно только применённое изменение")
         self._authorize(p, by)
         self.config.set(p["key"], p["previous"], by=by, proposal_id=proposal_id, reason="откат")

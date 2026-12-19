@@ -74,3 +74,29 @@ def test_device_registry_owner_activity(tmp_path):
 
     strict = core.DeviceRegistry(tmp_path / "devices.json", "sym-test", inactive_threshold=0.0)
     assert strict.owner_inactive() is True
+
+
+def test_identity_verify_rejects_forged_and_modified_payloads(tmp_path):
+    identity = core.Identity(tmp_path / "identity.json")
+    payload = {"action": "approve", "amount": 10}
+    signature = identity.sign(payload)
+
+    assert identity.verify(payload, signature, identity.public_key()) is True
+    assert identity.verify({"action": "approve", "amount": 11}, signature,
+                           identity.public_key()) is False
+    assert identity.verify(payload, "f" * 64, identity.public_key()) is False
+    assert identity.verify(payload, signature, "0" * 64) is False
+    assert identity.verify(payload, "short", identity.public_key()) is False
+    assert identity.verify(payload, None, identity.public_key()) is False
+    assert identity.verify(None, signature, identity.public_key()) is False
+
+
+def test_identity_verify_rejects_another_identity_key(tmp_path):
+    first = core.Identity(tmp_path / "first" / "identity.json")
+    second = core.Identity(tmp_path / "second" / "identity.json")
+    payload = {"message": "hello"}
+    signature = first.sign(payload)
+
+    assert first.verify(payload, signature, first.public_key()) is True
+    assert first.verify(payload, signature, second.public_key()) is False
+    assert second.verify(payload, signature, second.public_key()) is False

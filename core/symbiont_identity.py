@@ -152,16 +152,51 @@ class Identity:
             return True
 
     def secret_key(self):
+        """Return the local HMAC secret after validating its stored encoding."""
         p = self.path.with_name("secret.key")
-        return p.read_text(encoding="utf-8").strip() if p.exists() else ""
+        if not p.exists():
+            raise IdentityError("Identity secret is missing")
+        secret = p.read_text(encoding="utf-8").strip()
+        if (len(secret) != 64 or
+                any(c not in "0123456789abcdefABCDEF" for c in secret)):
+            raise IdentityError("Identity secret has an invalid format")
+        return secret
 
     def id(self): return self.data["symbiont_id"]
     def public_key(self): return self.data.get("public_key", "")
 
     def sign(self, payload):
+        """Create a local HMAC-SHA256 authenticator for a JSON payload.
+
+        This is a shared-secret MAC, not a publicly verifiable digital signature.
+        """
+        if not isinstance(payload, dict):
+            raise TypeError("identity payload must be a dictionary")
         clean = {k: v for k, v in payload.items() if k != "signature"}
         raw = canonical_json(clean).encode("utf-8")
-        return hmac.new(self.secret_key().encode("utf-8"), raw, hashlib.sha256).hexdigest()
+        return hmac.new(
+            self.secret_key().encode("utf-8"), raw, hashlib.sha256
+        ).hexdigest()
 
     def verify(self, payload, signature, public_key):
-        return bool(signature) and len(signature) >= 32
+        """Verify a payload signed by this local identity.
+
+        ``public_key`` is an identity-binding check only. The current identity
+        format derives it separately from the HMAC secret, so this method
+        cannot verify signatures from other nodes using a public key.
+        """
+        if not isinstance(payload, dict):
+            return False
+        if not isinstance(signature, str) or len(signature) != 64:
+            return False
+        if any(c not in "0123456789abcdefABCDEF" for c in signature):
+            return False
+        if not isinstance(public_key, str):
+            return False
+        if not hmac.compare_digest(public_key, self.public_key()):
+            return False
+        try:
+            expected = self.sign(payload)
+        except (IdentityError, TypeError, ValueError):
+            return False
+        return hmac.compare_digest(expected, signature.lower())

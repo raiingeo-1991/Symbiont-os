@@ -260,6 +260,34 @@ class LabTests(Base):
         self.assertTrue(any("откат" in x for x in log))
         self.assertEqual(len(self.config.history(f"strategy.{s.name}.active")), 2)
 
+    def test_verification_without_baseline_is_unverifiable_not_success(self):
+        pid = self.lab.propose(
+            "activate_strategy", "strategy.causal.active", True,
+            why="проверка без исходных экспериментов",
+        )
+        self.lab.decide(pid, True, by="owner")
+        self.lab.apply(pid, by="owner")
+
+        result = self.lab.verify(pid)
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "UNVERIFIABLE")
+        self.assertEqual(self.lab.proposals()[pid]["state"], "verification_unverifiable")
+        self.lab.rollback(pid, by="owner")
+        self.assertFalse(self.strategies.is_active("causal"))
+
+    def test_config_change_is_not_claimed_verified_without_specialized_checker(self):
+        pid = self.lab.propose("set_config", "worker.steps_per_tick", 3, why="тест")
+        self.lab.decide(pid, True, by="owner")
+        self.lab.apply(pid, by="owner")
+
+        result = self.lab.verify(pid)
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "UNVERIFIABLE")
+        self.assertIn("специализированного", result["reason"])
+        self.lab.rollback(pid, by="owner")
+
     def test_delegation(self):
         pid = self.lab.propose("set_config", "worker.steps_per_tick", 3, why="тест")
         with self.assertRaises(PermissionError):
