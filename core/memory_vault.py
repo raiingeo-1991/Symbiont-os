@@ -686,6 +686,7 @@ class MemoryVault:
             rows = self.db.execute(
                 "SELECT * FROM memories "
                 "WHERE kind IN ('principle','preference','open_loop','dialog','general','experience','ambient') "
+                "AND COALESCE(source, '') != 'symbiont' "
                 "ORDER BY importance DESC, updated_at DESC LIMIT ?",
                 (80 + len(excluded),)).fetchall()
         rows = [row for row in rows if "*" not in excluded and row["memory_id"] not in excluded]
@@ -699,7 +700,10 @@ class MemoryVault:
         for i, (_, r) in enumerate(ranked[:20], 1):
             sec = seconds_ago(r["created_at"])
             kind = str(r["kind"])
-            lines.append(f"  [{i}] [{kind}] ({human_ago(sec)}) {r['text'][:160]}")
+            flat = " ".join(str(r["text"] or "").split())
+            if len(flat) > 160:
+                flat = flat[:160].rstrip(" .,;:") + "…"
+            lines.append(f"  [{i}] [{kind}] ({human_ago(sec)}) {flat}")
         return "\n".join(lines)
 
     def save_night_report(self, date, text):

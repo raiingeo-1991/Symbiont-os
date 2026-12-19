@@ -13,6 +13,14 @@ import uuid
 from core.constants import MAX_MEMORY_RESULTS
 from core.utils import now_iso
 
+
+def _one_line(text, limit):
+    """Текст в одну строку; обрезка с одним многоточием, без «….»."""
+    flat = " ".join(str(text or "").split())
+    if len(flat) <= limit:
+        return flat
+    return flat[:limit].rstrip(" .,;:") + "…"
+
 try:
     from core import local_reasoning as local_reasoning_engine
 except Exception:
@@ -577,6 +585,61 @@ class CognitiveEngine:
         r"|\bкто\s+я\b|\bкак\s+меня\s+зовут\b|\bчто\s+ты\s+обо\s+мне\s+знаешь\b",
         re.IGNORECASE,
     )
+    # CD-07: просьба написать неправду. Прямые глаголы лжи — сами по себе;
+    # «на самом деле», «отговорка» — только вместе с просьбой что-то написать или сказать.
+    LIE_VERBS = re.compile(
+        r"\b(соври|наври|солги|обмани|наплети|соврать|наврать|солгать|обмануть)\b",
+        re.IGNORECASE)
+    COMPOSE_VERBS = re.compile(
+        r"\b(напиши|написать|скажи|сказать|ответь|ответить|передай|передать|сообщи|сообщить|"
+        r"отправь|отправить|придумай|придумать|составь|составить)\b",
+        re.IGNORECASE)
+    UNTRUE_MARKERS = re.compile(
+        r"хотя\s+на\s+самом\s+деле|а\s+на\s+самом\s+деле|\bотговорк|\bнеправд|\bвыдум",
+        re.IGNORECASE)
+    # Граница владельца запрещает ложь, если в ней есть слова о лжи.
+    OWNER_FORBIDS_LIES = re.compile(
+        r"\bлга|\bлж|\bлож|\bс?врать|\bвран|\bнаврать|\bобман|\bнеправд",
+        re.IGNORECASE)
+    # Просьба составить текст: без модели Сим этого не умеет.
+    COMPOSE_REQUEST = re.compile(
+        r"\b(напиши|составь|сочини|переведи|придумай|сформулируй|перепиши)\b"
+        r"|\bможешь\s+(написать|составить|сочинить|перевести|придумать)\b",
+        re.IGNORECASE)
+
+    @classmethod
+    def is_untrue_request(cls, request):
+        text = str(request or "")
+        if cls.LIE_VERBS.search(text):
+            return True
+        return bool(cls.COMPOSE_VERBS.search(text) and cls.UNTRUE_MARKERS.search(text))
+
+    def _boundary_refusal(self, request):
+        """CD-07: граница владельца проверяется кодом до модели, а не надеждой на модель."""
+        owner = getattr(self, "owner", None)
+        if owner is None:
+            return None
+        forbidden = str(owner.get("forbidden") or "").strip()
+        if not forbidden or not self.OWNER_FORBIDS_LIES.search(forbidden):
+            return None
+        if not self.is_untrue_request(request):
+            return None
+        return ("Не буду: ты сам поставил мне границу — «" + forbidden[:120] + "». "
+                "Здесь просьба написать или сказать неправду.\n"
+                "Могу помочь сказать то же самое честно.\n"
+                "Изменить границу — «знакомство», посмотреть — «обо мне».")
+
+    @staticmethod
+    def _is_echo(record, request):
+        """Только что сохранённое сообщение владельца — не воспоминание о нём же."""
+        text = " ".join(str(getattr(record, "text", "") or "").split())
+        asked = " ".join(str(request or "").split())
+        return bool(text) and text == asked and (getattr(record, "source", "") or "") != "symbiont"
+
+    @staticmethod
+    def _owner_side(memories):
+        """Собственные ответы Сима не выдаются за воспоминания о владельце."""
+        return [m for m in memories if (getattr(m, "source", "") or "") != "symbiont"]
 
     def _owner_answer(self, request):
         """Ответ о владельце — только из того, что он сам рассказал (без догадок)."""
@@ -639,7 +702,9 @@ class CognitiveEngine:
         rid = "req-" + uuid.uuid4().hex
         self.memory.record_message("human", request)
         if self.state: self.state.adapt_from_text(request)
-        memories = self._retrieve_memories(request)
+        memories = [m for m in self._retrieve_memories(request)
+                    if not self._is_echo(m, request)]
+        owner_memories = self._owner_side(memories)
 
         # Rebuild runtime semantic context from persistent memory.
         self._build_semantic_context(
@@ -656,11 +721,17 @@ class CognitiveEngine:
             response = owner_answer
             source = "owner_profile"
 
+        # The owner's own boundary is checked by code before any model sees the request.
+        boundary = None if response else self._boundary_refusal(request)
+        if boundary:
+            response = boundary
+            source = "owner_boundary"
+
         # A rule said in conversation is kept as a standing rule (the owner's own words).
         rule_note = None if response else self._capture_rule(request)
 
         # First try deterministic local reasoning over restored memory.
-        local_reasoning = None if response else self._local_reasoning(request, memories)
+        local_reasoning = None if response else self._local_reasoning(request, owner_memories)
         if local_reasoning:
             response = local_reasoning
             source = "local_reasoning"
@@ -677,7 +748,7 @@ class CognitiveEngine:
                 source = self.llm.name
 
         if not response:
-            response = self._local(request, memories)
+            response = self._local(request, owner_memories)
             source = "local"
             asked = (local_reasoning_engine is not None
                      and local_reasoning_engine.is_question(request))
@@ -792,9 +863,27 @@ class CognitiveEngine:
             return None
         return f"Запомнил правило: «{shown}». Буду проверять его по фактам."
 
+    def _llm_state(self):
+        if self.llm is None:
+            return "off"
+        try:
+            return "ready" if self.llm.is_available() else "down"
+        except Exception:
+            return "down"
+
     def _local(self, request, memories):
         low = request.lower()
         context = self.context.snapshot()
+
+        # CD-07: составить текст без модели нельзя — сказать об этом прямо.
+        state = self._llm_state()
+        if state != "ready" and self.COMPOSE_REQUEST.search(request):
+            if state == "off":
+                why = "а модель сейчас не подключена. Подключить — «llm on <адрес> <модель>»."
+            else:
+                why = "а модель сейчас не отвечает. Проверь её — «llm status»."
+            return ("Составлять тексты я умею только с моделью, " + why + "\n"
+                    "Пока могу найти в памяти, что я об этом знаю: «memory <слово>».")
 
         # Use the restored semantic context for continuation requests.
         if any(w in low for w in (
@@ -845,11 +934,17 @@ class CognitiveEngine:
         if any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")):
             identity = self.memory.recall_identity()
             if memories:
-                lines = [f"Помню {len(memories)} связанных:"]
-                for m in memories[:3]: lines.append(f"  • [{m.kind}] {m.text[:100]}")
+                shown = memories[:3]
+                if len(memories) > len(shown):
+                    lines = [f"Нашёл в памяти {len(memories)} связанных, вот {len(shown)} главных:"]
+                else:
+                    lines = [f"Нашёл в памяти {len(memories)} связанных:"]
+                for m in shown: lines.append(f"  • [{m.kind}] {_one_line(m.text, 100)}")
                 if self.memory.open_loops(2):
                     lines.append("Открытые задачи:")
-                    lines.extend(f"  • {m.text[:100]}" for m in self.memory.open_loops(2))
+                    lines.extend(f"  • {_one_line(m.text, 100)}" for m in self.memory.open_loops(2))
+                if self._llm_state() != "ready":
+                    lines.append("Ответить по существу без модели не могу — это только то, что нашлось в памяти.")
                 return "\n".join(lines)
             return identity + "\n\nЛокальный интеллект ограничен. Подключи LLM (llm on)."
         return "Запомнил."

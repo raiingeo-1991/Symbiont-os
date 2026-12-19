@@ -1661,7 +1661,12 @@ class Shell:
         ms = self.sym.memory.memories_today()
         if ms:
             print(f"\nСегодня ({len(ms)}):")
-            for m in ms: print(f"  • ({human_ago(seconds_ago(m.created_at))}) {m.text[:70]}")
+            for m in ms:
+                who = "Сим: " if (getattr(m, "source", "") or "") == "symbiont" else ""
+                flat = " ".join(str(m.text or "").split())
+                if len(flat) > 70:
+                    flat = flat[:70].rstrip(" .,;:") + "…"
+                print(f"  • ({human_ago(seconds_ago(m.created_at))}) {who}{flat}")
         else: print("Сегодня пусто.")
         print(); return True
 
