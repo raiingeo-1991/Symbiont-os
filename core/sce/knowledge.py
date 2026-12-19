@@ -58,7 +58,7 @@ RELATIONS = ("support", "counter")
 # "derived" — собственные выводы симбионта (рефлексия, ночной анализ,
 # проактивные мысли): вывод не может подтверждать сам себя.
 SOURCE_KINDS = (
-    "owner", "observation", "document", "peer", "self_check", "llm", "derived",
+    "owner", "observation", "document", "peer", "self_check", "llm", "derived", "unknown",
 )
 NON_INDEPENDENT_SOURCE_KINDS = ("llm", "derived")
 
@@ -117,6 +117,8 @@ class Evidence:
             return "llm_is_not_independent_evidence"
         if self.source_kind == "derived":
             return "own_conclusion_is_not_evidence"
+        if self.source_kind == "unknown":
+            return "source_origin_unknown"
         if not self.authenticated:
             return "source_not_authenticated"
         if not self.verified:

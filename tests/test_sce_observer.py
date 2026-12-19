@@ -8,7 +8,7 @@ from core.event_journal import EventJournal
 from core.memory_vault import MemoryVault
 from core.sce.knowledge import KnowledgeError
 from core.sce.links import explain, strength
-from core.sce.observer import ASSOCIATION, RULE, memory_fingerprint, observe
+from core.sce.observer import ASSOCIATION, RULE, _kind_and_root, memory_fingerprint, observe
 from core.sce.store import KnowledgeStore, SCEStoreError
 
 BASE = [
@@ -178,6 +178,39 @@ class ObserverExperimentTests(unittest.TestCase):
         link_id = self.link_between("бета", "омега", relation="связаны в памяти")
         self.assertIn("same_incident", "\n".join(e.note for e in
                       self.store.get(self.store.links[link_id]["record_id"]).evidence))
+
+    def test_owner_messages_share_one_independence_root(self):
+        first = _kind_and_root("human")
+        second = _kind_and_root("owner_onboarding")
+        self.assertEqual(first, ("owner", "owner"))
+        self.assertEqual(second, first)
+
+    def test_sensor_source_remains_a_known_observation(self):
+        self.assertEqual(
+            _kind_and_root("sensor"),
+            ("observation", "observation:sensor"),
+        )
+
+    def test_unknown_sources_are_quarantined(self):
+        self.vault.remember(
+            "Насос Гамма греется, фильтр Альфа загрязнён",
+            source="unregistered_sensor",
+        )
+        observe(self.memory_path, self.store)
+        link_id = self.link_between("гамма", "альфа")
+        record = self.store.get(self.store.links[link_id]["record_id"])
+        unknown = [e for e in record.evidence if e.source_kind == "unknown"]
+        self.assertTrue(unknown)
+        self.assertTrue(all(
+            e.quarantine_reason() == "source_origin_unknown" for e in unknown
+        ))
+        self.assertEqual(record.status, "UNKNOWN")
+
+    def test_unknown_source_is_not_silently_observation(self):
+        self.assertEqual(
+            _kind_and_root("unregistered_sensor"),
+            ("unknown", "unknown:unregistered_sensor"),
+        )
 
     def test_concept_and_link_validation(self):
         with self.assertRaises(KnowledgeError):

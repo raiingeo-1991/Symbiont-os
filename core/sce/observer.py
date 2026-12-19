@@ -40,10 +40,15 @@ SOURCE_KIND = {
     "owner": "owner",
     "owner_onboarding": "owner",
     "mic": "observation",
+    "sensor": "observation",
     "reflection": "derived",
     "symbiont": "derived",
     "night_worker": "derived",
     "internal": "derived",
+    "p2p": "peer",
+    "peer": "peer",
+    "document": "document",
+    "self_check": "self_check",
 }
 
 ASSOCIATION = "упоминаются вместе"
@@ -85,8 +90,18 @@ def denies_link(text: str) -> bool:
 
 def _kind_and_root(source: str) -> Tuple[str, str]:
     source = (source or "internal").strip() or "internal"
-    kind = SOURCE_KIND.get(source, "observation")
-    root = "owner" if kind == "owner" else f"{kind}:{source}"
+    kind = SOURCE_KIND.get(source, "unknown")
+    # Корень отражает консервативно известное происхождение, а не отдельную
+    # запись памяти. Повторные сообщения одного класса источника не создают
+    # новых независимых свидетелей.
+    if kind == "owner":
+        # Сохраняем исторический root "owner": смена идентификатора
+        # разделила бы старые и новые записи одного владельца.
+        root = "owner"
+    elif kind == "unknown":
+        root = f"unknown:{source}"
+    else:
+        root = f"{kind}:{source}"
     return kind, root
 
 
