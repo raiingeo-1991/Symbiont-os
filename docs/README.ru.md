@@ -146,6 +146,19 @@ export SYMBIONT_SMSA=1
 
 При этом Core PermissionGate остаётся прикладным интерфейсом явных разрешений.
 
+Удалённая языковая модель требует отдельного разрешения владельца:
+
+```text
+permission allow external_ai
+llm on <https-url> <model>
+```
+
+Без `external_ai` удалённый endpoint не проверяется и не получает запросы.
+Отзыв `permission deny external_ai` сразу отключает удалённый провайдер от
+Cognition, SCE и инструментов, сохраняя его конфигурацию. Повторное подключение
+возможно после нового явного разрешения владельца. Локальный endpoint на
+`localhost` или loopback-интерфейсе не требует `external_ai`.
+
 ---
 
 ## Quest и Economy

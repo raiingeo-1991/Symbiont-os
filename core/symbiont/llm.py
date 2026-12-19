@@ -17,6 +17,48 @@ class LLMMixin:
 
     LLM_TEMPERATURE_RANGE = (0.0, 2.0)
 
+    @staticmethod
+    def _llm_is_local_url(url):
+        """Return True only for loopback LLM endpoints owned by this device."""
+        from urllib.parse import urlparse
+        import ipaddress
+        try:
+            host = (urlparse(str(url).strip()).hostname or "").lower()
+            if host == "localhost":
+                return True
+            return bool(host and ipaddress.ip_address(host).is_loopback)
+        except (ValueError, TypeError):
+            return False
+
+    def _llm_external_ai_allowed(self):
+        permissions = getattr(self, "permissions", None)
+        return bool(permissions is not None and permissions.check("external_ai"))
+
+    def _detach_remote_llm(self, reason="permission_revoked"):
+        """Stop runtime use of a remote provider without erasing owner config."""
+        provider = getattr(self, "llm_provider", None)
+        if provider is None or self._llm_is_local_url(getattr(provider, "url", "")):
+            return False
+        self.llm_provider = None
+        self._llm_key_env = ""
+        adapter = getattr(self, "_tool_llm_adapter", None)
+        if adapter is not None:
+            adapter.set_provider(None)
+        mind = getattr(self, "mind", None)
+        if mind is not None:
+            mind.connect_llm(None)
+        self._llm_error = "Удалённая LLM отключена: разрешение external_ai не предоставлено"
+        try:
+            from urllib.parse import urlparse
+            self.journal.append("llm.external_access_revoked", {
+                "host": urlparse(getattr(provider, "url", "")).hostname or "",
+                "model": getattr(provider, "model", ""),
+                "reason": str(reason),
+            })
+        except Exception:
+            pass
+        return True
+
     def _save_llm_config(self, provider, url="", model="", settings=None):
         # В файл попадает только ИМЯ переменной с ключом, никогда сам ключ.
         data = {"provider": provider, "url": url, "model": model}
@@ -54,6 +96,13 @@ class LLMMixin:
             model = d.get("model", _core.DEFAULT_LLM_MODEL)
             if provider and self.llm_url_problem(url):
                 return
+            if provider in ("openai", "ollama") and not self._llm_is_local_url(url):
+                if not self._llm_external_ai_allowed():
+                    self._llm_error = (
+                        "Удалённая LLM не подключена: сначала разреши external_ai "
+                        "командой permission allow external_ai"
+                    )
+                    return
             max_tokens, temperature = d.get("max_tokens"), d.get("temperature")
             try:
                 self._check_llm_settings(max_tokens, temperature)
@@ -79,6 +128,7 @@ class LLMMixin:
                                                    max_tokens=max_tokens, temperature=temperature)
                 self._tool_llm_adapter.set_provider(self.llm_provider)
                 self.mind.connect_llm(self.llm_provider)
+                self._llm_error = None
         except Exception:
             pass
 
@@ -107,6 +157,11 @@ class LLMMixin:
         problem = self.llm_url_problem(url)
         if problem:
             return False, f"LLM не подключён: {problem}"
+        if not self._llm_is_local_url(url) and not self._llm_external_ai_allowed():
+            return False, (
+                "Удалённая модель заблокирована разрешениями. Сначала выполни: "
+                "permission allow external_ai"
+            )
         api_key = None
         if api_key_env:
             if not self.LLM_KEY_ENV_RE.match(api_key_env):
@@ -123,6 +178,7 @@ class LLMMixin:
                 self._tool_llm_adapter.set_provider(p)
                 self.mind.connect_llm(p)
                 self._save_llm_config("openai", url, model, self._llm_settings())
+                self._llm_error = None
                 self._llm_event("llm.connected", url, model, api_key_env)
                 key_note = f" (ключ из {api_key_env})" if api_key_env else ""
                 return True, f"LLM: {url} / {model}{key_note}"
@@ -136,6 +192,7 @@ class LLMMixin:
         self.mind.connect_llm(p)
         self._llm_key_env = ""
         self._save_llm_config("ollama", url, model, self._llm_settings())
+        self._llm_error = None
         self._llm_event("llm.connected", url, model)
         return True, f"Ollama: {url} / {model}"
 

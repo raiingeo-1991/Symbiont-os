@@ -1282,6 +1282,18 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             # A journal failure is surfaced by SecurityBootstrap as critical;
             # never grant or revoke a capability based on observer success.
             pass
+        if str(capability) == "external_ai":
+            if enabled:
+                # Granting this capability is an explicit owner action. Only now
+                # may a previously saved remote provider be reattached.
+                if getattr(self, "llm_provider", None) is None:
+                    self._load_llm_config()
+            else:
+                # Revocation must take effect immediately for cognition, SCE,
+                # tools and workers, while preserving the owner's saved config.
+                detach = getattr(self, "_detach_remote_llm", None)
+                if callable(detach):
+                    detach(reason="owner_permission_denied")
 
     def _sync_all_permissions_to_smsa(self):
         for core_cap, value in self.permissions.snapshot().items():
