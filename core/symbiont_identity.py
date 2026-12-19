@@ -62,6 +62,7 @@ class Identity:
                         "Existing Identity is damaged or incomplete; "
                         f"refusing to create a replacement: {exc}"
                     ) from exc
+                self._restrict_secret_permissions(secret_path)
                 self.data = data
                 return
 
@@ -71,6 +72,15 @@ class Identity:
                     "refusing to overwrite possible identity data"
                 )
             self._create()
+
+    @staticmethod
+    def _restrict_secret_permissions(path):
+        """Keep the local HMAC secret private on POSIX filesystems."""
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            # Some filesystems do not expose POSIX permission semantics.
+            pass
 
     @staticmethod
     def _commit_recovery(path, data, secret_key):
@@ -96,6 +106,7 @@ class Identity:
 
         # If either replacement fails, the marker keeps normal startup closed.
         os.replace(secret_tmp, secret_path)
+        Identity._restrict_secret_permissions(secret_path)
         os.replace(identity_tmp, path)
         marker.unlink()
 
@@ -138,7 +149,9 @@ class Identity:
         }
         self.recovery_phrase = phrase
         self._save()
-        atomic_write(self.path.with_name("secret.key"), ids["secret_key"])
+        secret_path = self.path.with_name("secret.key")
+        atomic_write(secret_path, ids["secret_key"])
+        self._restrict_secret_permissions(secret_path)
 
     def _save(self):
         atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=2))

@@ -102,7 +102,7 @@ class MemoryMixin:
         """A record from another device waits for the owner's confirmation."""
         self._integrity_untrusted.active = True
         try:
-            return self.memory.import_record(record)
+            return self.memory.import_record(record, pending=True)
         finally:
             self._integrity_untrusted.active = False
 
@@ -117,8 +117,29 @@ class MemoryMixin:
         integrity = getattr(self, "memory_integrity", None)
         if integrity is None:
             raise RuntimeError("MemoryIntegrity unavailable")
+        record = self.memory.get_by_id(str(memory_id))
         status = integrity.confirm_pending(memory_id)
         self.memory_integrity_status = status
+        # A pending record was deliberately excluded from the disposable V2
+        # index. Add it only after the owner has confirmed the canonical record.
+        memory_v2 = getattr(self, "memory_v2", None)
+        if record is not None and memory_v2 is not None and memory_v2.enabled:
+            try:
+                memory_v2.index_record(record)
+                memory_v2.adapter.index_links()
+                memory_v2.build_experience_graph()
+                self.memory_v2_error = None
+            except Exception as exc:
+                # Owner approval is canonical; a disposable shadow-index error
+                # must not reverse or obscure the completed trust decision.
+                self.memory_v2_error = f"owner_confirm_index: {type(exc).__name__}: {exc}"
+                try:
+                    self.journal.append(
+                        "memory.v2.owner_confirm_index_failed",
+                        {"memory_id": str(memory_id), "error_type": type(exc).__name__},
+                    )
+                except Exception:
+                    pass
         self.journal.append("security.memory_integrity.owner_confirmed", {
             "memory_id": str(memory_id),
             "actor": "owner_shell",

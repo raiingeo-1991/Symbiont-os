@@ -124,6 +124,9 @@ class MemoryVaultAdapter:
         )
 
     def _records(self, limit: int | None = None):
+        if hasattr(self.memory_vault, "visible_memories"):
+            return self.memory_vault.visible_memories(limit=limit)
+
         if hasattr(self.memory_vault, "all_memories"):
             if limit is None:
                 return self.memory_vault.all_memories(limit=None)

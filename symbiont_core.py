@@ -772,6 +772,11 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
                 seal_key=seal_key,
                 seal_required=self._memory_seal_attested,
             )
+            # Unconfirmed external records remain in the canonical Vault for
+            # review/export, but are not eligible for cognitive retrieval.
+            self.memory.set_excluded_memory_ids_provider(
+                self.memory_integrity.pending_ids
+            )
         self.memory_integrity_status = self._memory_integrity_status()
 
         # Owner's hybrid rule: records written through the Symbiont's own

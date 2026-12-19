@@ -115,8 +115,12 @@ class MemoryV2Runtime:
         }
 
     def index_record(self, record):
-        """Incrementally mirror one committed Vault record into the shadow index."""
+        """Incrementally mirror one committed, visible Vault record into the shadow index."""
         if not self.enabled:
+            return None
+        if hasattr(self.vault, "is_visible") and not self.vault.is_visible(
+            getattr(record, "memory_id", "")
+        ):
             return None
         item_id = self.adapter.index_record(record)
         self.graph.add_node(
@@ -243,6 +247,8 @@ class MemoryV2Runtime:
                 else None
             )
             if record is not None:
+                if hasattr(self.vault, "is_visible") and not self.vault.is_visible(memory_id):
+                    continue
                 if mark_recall and hasattr(self.vault, "mark_recall"):
                     self.vault.mark_recall(memory_id)
                     record = self.vault.get_by_id(memory_id) or record

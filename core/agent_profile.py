@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import math
 import threading
 
 from core.utils import atomic_write, clamp, quarantine_file
@@ -29,18 +30,59 @@ class AgentProfile:
         self.path = path; self.lock = threading.RLock(); self.quarantined = None
         self.data = self._load()
 
-    def _default(self):
+    @classmethod
+    def _default(cls):
         return {"name": "Сим", "aliases": ["сим", "symb", "sym", "часы", "очки"],
                 "style": "warm", "role": "ANALYST", "traits": {}}
+
+    @classmethod
+    def _validate_data(cls, data):
+        if not isinstance(data, dict):
+            raise ValueError("agent profile must be a JSON object")
+
+        result = cls._default()
+        result.update(data)
+
+        name = result.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 30:
+            raise ValueError("agent profile name must be a non-empty string of at most 30 characters")
+
+        aliases = result.get("aliases")
+        if (not isinstance(aliases, list)
+                or any(not isinstance(alias, str) or not alias.strip() or len(alias) > 20
+                       for alias in aliases)):
+            raise ValueError("agent profile aliases must be a list of non-empty strings of at most 20 characters")
+
+        style = result.get("style")
+        if not isinstance(style, str) or style not in cls.STYLES:
+            raise ValueError("agent profile style is not supported")
+
+        role = result.get("role")
+        if not isinstance(role, str) or role not in cls.ROLES:
+            raise ValueError("agent profile role is not supported")
+
+        traits = result.get("traits")
+        if not isinstance(traits, dict):
+            raise ValueError("agent profile traits must be an object")
+        normalized_traits = {}
+        for key, value in traits.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("agent profile trait names must be non-empty strings")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"agent profile trait {key!r} must be a finite number between 0 and 1")
+            number = float(value)
+            if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+                raise ValueError(f"agent profile trait {key!r} must be a finite number between 0 and 1")
+            normalized_traits[key] = number
+        result["traits"] = normalized_traits
+        return result
 
     def _load(self):
         with self.lock:
             if self.path.exists():
                 try:
                     raw = json.loads(self.path.read_text(encoding="utf-8"))
-                    if not isinstance(raw, dict):
-                        raise ValueError("agent profile must be a JSON object")
-                    base = self._default(); base.update(raw); return base
+                    return self._validate_data(raw)
                 except Exception:
                     # Keep the owner's damaged profile; never overwrite it silently.
                     self.quarantined = str(quarantine_file(self.path))
@@ -49,7 +91,9 @@ class AgentProfile:
             return default
 
     def save(self):
-        with self.lock: atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=2))
+        with self.lock:
+            self.data = self._validate_data(self.data)
+            atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=2))
 
     def name(self): return self.data.get("name", "Сим")
     def aliases(self): return list(self.data.get("aliases", []))

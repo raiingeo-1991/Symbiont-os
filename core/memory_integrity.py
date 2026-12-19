@@ -508,13 +508,22 @@ class MemoryIntegrity:
             )
             return decision
 
+    def pending_ids(self) -> List[str]:
+        """Return IDs awaiting owner approval, with or without a baseline."""
+        pending = set(self.vault.pending_memory_ids()) if hasattr(
+            self.vault, "pending_memory_ids"
+        ) else set()
+        if self.is_enrolled():
+            with self._ledger_lock:
+                _, ledger_pending = self._ledger_state()
+                pending.update(ledger_pending)
+        return sorted(pending)
+
     def pending(self) -> List[Dict[str, Any]]:
         """Records waiting for the owner's confirmation."""
-        if not self.is_enrolled():
-            return []
-        _, pending = self._ledger_state()
+        pending_ids = self.pending_ids()
         items = []
-        for memory_id in sorted(pending):
+        for memory_id in pending_ids:
             record = self.vault.get_by_id(memory_id)
             items.append({
                 "memory_id": memory_id,
@@ -526,22 +535,30 @@ class MemoryIntegrity:
     def confirm_pending(self, memory_id) -> Dict[str, Any]:
         """Owner confirms: «да, это моя память»."""
         memory_id = str(memory_id)
+        record = self.vault.get_by_id(memory_id)
+        if record is None:
+            raise MemoryIntegrityError(f"Memory {memory_id} no longer exists")
+
         with self._ledger_lock:
-            _, pending = self._ledger_state()
-            if memory_id not in pending:
-                raise MemoryIntegrityError(
-                    f"Memory {memory_id} is not waiting for confirmation"
+            ledger_pending = {}
+            if self.is_enrolled():
+                _, ledger_pending = self._ledger_state()
+            if memory_id in ledger_pending:
+                if self.fingerprint(record) != ledger_pending[memory_id]:
+                    raise MemoryIntegrityError(
+                        f"Memory {memory_id} changed while waiting for confirmation"
+                    )
+                self._append_ledger(
+                    memory_id, ledger_pending[memory_id], "accepted", "owner", record.source,
                 )
-            record = self.vault.get_by_id(memory_id)
-            if record is None:
-                raise MemoryIntegrityError(f"Memory {memory_id} no longer exists")
-            if self.fingerprint(record) != pending[memory_id]:
-                raise MemoryIntegrityError(
-                    f"Memory {memory_id} changed while waiting for confirmation"
-                )
-            self._append_ledger(
-                memory_id, pending[memory_id], "accepted", "owner", record.source,
-            )
+
+            try:
+                self.vault.confirm_pending_memory(memory_id)
+            except ValueError:
+                if memory_id not in ledger_pending:
+                    raise MemoryIntegrityError(
+                        f"Memory {memory_id} is not waiting for confirmation"
+                    )
         return self.baseline_status()
 
     # ------------------------------------------------------------------

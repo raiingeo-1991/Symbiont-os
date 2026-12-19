@@ -100,3 +100,27 @@ def test_identity_verify_rejects_another_identity_key(tmp_path):
     assert first.verify(payload, signature, first.public_key()) is True
     assert first.verify(payload, signature, second.public_key()) is False
     assert second.verify(payload, signature, second.public_key()) is False
+
+
+def test_identity_secret_key_permissions_are_restricted_on_create_and_load(tmp_path):
+    path = tmp_path / "identity.json"
+    identity = core.Identity(path)
+    secret_path = path.with_name("secret.key")
+
+    assert secret_path.stat().st_mode & 0o777 == 0o600
+
+    secret_path.chmod(0o644)
+    reloaded = core.Identity(path)
+
+    assert reloaded.id() == identity.id()
+    assert secret_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_restored_identity_secret_key_permissions_are_restricted(tmp_path):
+    original = core.Identity(tmp_path / "source" / "identity.json")
+    restored_path = tmp_path / "restored" / "identity.json"
+
+    assert core.Identity.restore_at_path(restored_path, original.recovery_phrase)
+
+    secret_path = restored_path.with_name("secret.key")
+    assert secret_path.stat().st_mode & 0o777 == 0o600

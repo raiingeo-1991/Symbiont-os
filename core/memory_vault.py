@@ -14,6 +14,10 @@ from core.utils import human_ago, now_iso, seconds_ago
 
 
 class MemoryVault:
+    TRUSTED_SOURCES = frozenset({
+        "human", "owner", "symbiont", "internal", "reflection", "night_worker",
+    })
+
     def __init__(self, path, journal):
         self.path = path; self.journal = journal; self.lock = threading.RLock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -22,9 +26,65 @@ class MemoryVault:
         self._outbox_needs_reconcile = True
         self._record_listeners = []
         self._link_listeners = []
+        self._excluded_memory_ids_provider = None
         self.last_record_listener_errors = []
         self.last_link_listener_errors = []
         self._initialize()
+
+    def pending_memory_ids(self):
+        """Return durable owner-review IDs, independent of integrity enrollment."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT memory_id FROM memory_review WHERE status = 'pending' ORDER BY created_at, memory_id"
+            ).fetchall()
+        return [str(row["memory_id"]) for row in rows]
+
+    def confirm_pending_memory(self, memory_id):
+        """Record the owner's approval without rewriting the immutable memory."""
+        memory_id = str(memory_id)
+        with self.lock:
+            row = self.db.execute(
+                "SELECT status FROM memory_review WHERE memory_id = ?", (memory_id,)
+            ).fetchone()
+            if row is None or row["status"] != "pending":
+                raise ValueError(f"Memory {memory_id} is not waiting for owner confirmation")
+            self.db.execute(
+                "UPDATE memory_review SET status = 'accepted', updated_at = ? WHERE memory_id = ?",
+                (now_iso(), memory_id),
+            )
+            self.db.commit()
+        return True
+
+    def set_excluded_memory_ids_provider(self, callback):
+        """Set a read-time trust filter without changing canonical stored records."""
+        if callback is not None and not callable(callback):
+            raise TypeError("excluded memory IDs provider must be callable")
+        with self.lock:
+            self._excluded_memory_ids_provider = callback
+
+    def excluded_memory_ids(self):
+        with self.lock:
+            provider = self._excluded_memory_ids_provider
+        if provider is None:
+            return set()
+        try:
+            return {str(value) for value in provider()}
+        except Exception:
+            # A failed trust lookup must not expose unconfirmed records.
+            return {"*"}
+
+    def is_visible(self, memory_id):
+        excluded = self.excluded_memory_ids()
+        return "*" not in excluded and str(memory_id) not in excluded
+
+    def visible_memories(self, limit=None):
+        """Return records eligible for cognition; raw all_memories stays canonical."""
+        excluded = self.excluded_memory_ids()
+        records = self.all_memories(limit=None if limit is None else max(1, int(limit)) + len(excluded))
+        if "*" in excluded:
+            return []
+        visible = [record for record in records if record.memory_id not in excluded]
+        return visible if limit is None else visible[:max(1, int(limit))]
 
     def add_record_listener(self, callback):
         """Subscribe to committed canonical records; observers cannot veto writes."""
@@ -124,6 +184,13 @@ class MemoryVault:
                     outbox_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL,
                     delivered INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS memory_review (
+                    memory_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'accepted')),
+                    source TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
             """)
             self.db.commit(); self._migrate()
@@ -265,6 +332,12 @@ class MemoryVault:
                     "VALUES (?, ?, ?, ?, 0)",
                     (mem_id, "memory.created", json.dumps(event_payload, ensure_ascii=False), ts),
                 )
+                if source not in self.TRUSTED_SOURCES:
+                    self.db.execute(
+                        "INSERT INTO memory_review (memory_id, status, source, created_at, updated_at) "
+                        "VALUES (?, 'pending', ?, ?, ?)",
+                        (mem_id, str(source), ts, ts),
+                    )
                 self.db.commit()
             except Exception:
                 self.db.rollback()
@@ -273,7 +346,7 @@ class MemoryVault:
         self._notify_record_listeners(mem_id)
         return mem_id
 
-    def import_record(self, record):
+    def import_record(self, record, *, pending=True):
         """Import one canonical memory while preserving its identity and fields.
 
         Returns ``inserted``, ``already_exists`` or ``conflict``. Recall
@@ -367,12 +440,19 @@ class MemoryVault:
                         (memory_id, text_value, kind, project or "", tags_json, metadata_json),
                     )
                 event_payload = {"memory_id": memory_id, "kind": kind, "importance": importance}
+                imported_at = now_iso()
                 self.db.execute(
                     "INSERT INTO journal_outbox (outbox_id, event_type, payload, created_at, delivered) "
                     "VALUES (?, ?, ?, ?, 0)",
                     ("memory-import-" + uuid.uuid4().hex, "memory.created",
-                     json.dumps(event_payload, ensure_ascii=False), now_iso()),
+                     json.dumps(event_payload, ensure_ascii=False), imported_at),
                 )
+                if pending:
+                    self.db.execute(
+                        "INSERT INTO memory_review (memory_id, status, source, created_at, updated_at) "
+                        "VALUES (?, 'pending', ?, ?, ?)",
+                        (memory_id, source, imported_at, imported_at),
+                    )
                 self.db.commit()
             except Exception:
                 self.db.rollback()
@@ -447,19 +527,22 @@ class MemoryVault:
     def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True):
         """Поиск. mark=False — только чтение: без отметки «вспоминалось» (для предпросмотров)."""
         fts_query = self._fts_query(query)
+        excluded = self.excluded_memory_ids()
+        excluded_count = len(excluded)
 
         with self.lock:
             if self.fts_available and fts_query:
                 rows = self.db.execute(
                     "SELECT m.*, bm25(memory_fts, 0.0, 6.0, 2.5, 1.5, 0.5) AS fts_score "
                     "FROM memory_fts JOIN memories m ON m.memory_id = memory_fts.memory_id "
-                    "WHERE memory_fts MATCH ? ORDER BY fts_score LIMIT 500",
-                    (fts_query,),
+                    "WHERE memory_fts MATCH ? ORDER BY fts_score LIMIT ?",
+                    (fts_query, 500 + excluded_count),
                 ).fetchall()
             else:
                 rows = self.db.execute(
                     "SELECT * FROM memories "
-                    "ORDER BY importance DESC, updated_at DESC LIMIT 500"
+                    "ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                    (500 + excluded_count,)
                 ).fetchall()
 
         scored = []
@@ -474,13 +557,16 @@ class MemoryVault:
             with self.lock:
                 fallback_rows = self.db.execute(
                     "SELECT * FROM memories "
-                    "ORDER BY importance DESC, updated_at DESC LIMIT 80"
+                    "ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                    (80 + excluded_count,)
                 ).fetchall()
 
             for row in fallback_rows:
                 candidate_rows.setdefault(row["memory_id"], row)
 
             for row in candidate_rows.values():
+                if "*" in excluded or row["memory_id"] in excluded:
+                    continue
                 w = self._decay(row)
                 if w < min_weight:
                     continue
@@ -499,6 +585,8 @@ class MemoryVault:
 
         else:
             for row in rows:
+                if "*" in excluded or row["memory_id"] in excluded:
+                    continue
                 w = self._decay(row)
                 if w < min_weight:
                     continue
@@ -537,11 +625,14 @@ class MemoryVault:
 
     def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
         kind = str(kind).strip().lower()
+        excluded = self.excluded_memory_ids()
         with self.lock:
             rows = self.db.execute(
                 "SELECT * FROM memories WHERE lower(kind) = ? ORDER BY importance DESC, updated_at DESC LIMIT ?",
-                (kind, max(1, int(limit)) * 4)).fetchall()
-        weighted = [(self._decay(r) + self._ranking_boost(r), r) for r in rows if self._decay(r) >= min_weight]
+                (kind, max(1, int(limit)) * 4 + len(excluded))).fetchall()
+        weighted = [(self._decay(r) + self._ranking_boost(r), r) for r in rows
+                    if "*" not in excluded and r["memory_id"] not in excluded
+                    and self._decay(r) >= min_weight]
         weighted.sort(key=lambda x: (x[0], x[1]["updated_at"]), reverse=True)
         return [self._to_record(r) for _, r in weighted[:limit]]
 
@@ -555,9 +646,15 @@ class MemoryVault:
         return self.by_kind("open_loop", limit=limit)
 
     def important(self, limit=10, min_weight=DECAY_MIN_WEIGHT):
+        excluded = self.excluded_memory_ids()
         with self.lock:
-            rows = self.db.execute("SELECT * FROM memories ORDER BY importance DESC, updated_at DESC LIMIT 100").fetchall()
-        weighted = [(self._decay(r), r) for r in rows if self._decay(r) >= min_weight]
+            rows = self.db.execute(
+                "SELECT * FROM memories ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                (100 + len(excluded),),
+            ).fetchall()
+        weighted = [(self._decay(r), r) for r in rows
+                    if "*" not in excluded and r["memory_id"] not in excluded
+                    and self._decay(r) >= min_weight]
         weighted.sort(key=lambda x: x[0], reverse=True)
         return [self._to_record(r) for _, r in weighted[:limit]]
 
@@ -565,7 +662,9 @@ class MemoryVault:
         today = datetime.now(timezone.utc).date().isoformat()
         with self.lock:
             rows = self.db.execute("SELECT * FROM memories WHERE created_at LIKE ? ORDER BY created_at ASC", (today + "%",)).fetchall()
-        return [self._to_record(r) for r in rows]
+        excluded = self.excluded_memory_ids()
+        return [self._to_record(r) for r in rows
+                if "*" not in excluded and r["memory_id"] not in excluded]
 
     def all_memories(self, limit=500):
         with self.lock:
@@ -582,11 +681,14 @@ class MemoryVault:
 
     def recall_identity(self) -> str:
         priority = {"principle": 4, "preference": 3, "open_loop": 2}
+        excluded = self.excluded_memory_ids()
         with self.lock:
             rows = self.db.execute(
                 "SELECT * FROM memories "
                 "WHERE kind IN ('principle','preference','open_loop','dialog','general','experience','ambient') "
-                "ORDER BY importance DESC, updated_at DESC LIMIT 80").fetchall()
+                "ORDER BY importance DESC, updated_at DESC LIMIT ?",
+                (80 + len(excluded),)).fetchall()
+        rows = [row for row in rows if "*" not in excluded and row["memory_id"] not in excluded]
         if not rows: return "Пока нечего вспомнить о тебе."
         ranked = []
         for r in rows:
