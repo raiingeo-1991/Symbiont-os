@@ -258,9 +258,15 @@ class LLMMixin:
         The owner's words and the Symbiont's own reply both become long-term
         memory, so the Symbiont remembers what it said, not only what it heard.
         """
-        mem_id = self.remember(text, kind="dialog", importance=5)
-        links = self.mind.build_links(mem_id, text)
-        sce_note = self._sce_message_note(mem_id, text)
+        # CD-08: what is worth remembering. Small talk stays in the conversation
+        # log (record_message) but is not a memory; a question fades faster than a fact.
+        worth = self.mind.dialog_worth(text) if hasattr(self.mind, "dialog_worth") else "statement"
+        if worth == "skip":
+            mem_id, links, sce_note = None, [], ""
+        else:
+            mem_id = self.remember(text, kind="dialog", importance=3 if worth == "question" else 5)
+            links = self.mind.build_links(mem_id, text)
+            sce_note = self._sce_message_note(mem_id, text)
         result = self.speak(text)
         reply_id = None
         reply = str(result.get("response") or "").strip()
@@ -268,7 +274,7 @@ class LLMMixin:
             reply = f"{reply}\n\n{sce_note}" if reply else sce_note
             result["response"] = reply
             result["sce_note"] = sce_note
-        if reply:
+        if reply and mem_id is not None:
             try:
                 reply_id = self.memory.remember(
                     reply, kind="dialog", importance=5, source="symbiont",
