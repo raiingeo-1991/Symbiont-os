@@ -524,6 +524,11 @@ class LifecycleMixin:
             if self._shutdown_complete:
                 return True
 
+            listener = getattr(self, "_provenance_refusal_listener", None)
+            if listener is not None:
+                from core import provenance
+                provenance.remove_refusal_listener(listener)
+
             # Stop all registered background workers before touching resources.
             background_stopped = self._stop_background_components()
 

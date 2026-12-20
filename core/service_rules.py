@@ -23,6 +23,7 @@ import threading
 from pathlib import Path
 
 from core.utils import atomic_write, now_iso, quarantine_file
+from core.provenance import guard as _provenance_guard
 
 SCHEMA = 1
 LANG_CODES = ("ru", "ka", "az", "tr", "en", "pl")
@@ -171,6 +172,7 @@ class ServiceRules:
 
     def set(self, key, value):
         """Изменить правило. Любое изменение снимает утверждение."""
+        _provenance_guard("service.rules_set")  # prices and payment instructions
         if key not in EDITABLE:
             raise ServiceRulesError(f"Нет такого правила: {key}. Есть: {', '.join(sorted(EDITABLE))}")
         with self.lock:
@@ -185,6 +187,7 @@ class ServiceRules:
         return new
 
     def approve(self, *, confirmed_by_owner=False):
+        _provenance_guard("service.rules_approve")
         if confirmed_by_owner is not True:
             raise ServiceRulesError("Правила утверждает только владелец")
         with self.lock:
@@ -203,6 +206,7 @@ class ServiceRules:
         self._event("service.stopped", {"reason": str(reason)[:200]})
 
     def start(self):
+        _provenance_guard("service.start")
         with self.lock:
             if self.load_error:
                 raise ServiceRulesError("Файл правил был повреждён — проверь и утверди заново")

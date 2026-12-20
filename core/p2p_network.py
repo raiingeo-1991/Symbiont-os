@@ -18,6 +18,7 @@ from core.constants import (
     CURRENCY, P2P_BROADCAST_INTERVAL, P2P_PEER_TIMEOUT, P2P_TCP_PORT, P2P_UDP_PORT,
 )
 from core.utils import broadcast_targets, canonical_json, unix_time
+from core.provenance import PEER, UNKNOWN, acting_as
 
 try:
     from core.crypto_protocol import SCP1
@@ -828,6 +829,11 @@ class P2PNetwork:
                 pass
 
     def _accept_beacon(self, wire, addr):
+        # Door: an unauthenticated UDP beacon from anyone on the network.
+        with acting_as(UNKNOWN):
+            return self._accept_beacon_unknown(wire, addr)
+
+    def _accept_beacon_unknown(self, wire, addr):
         """Проверить маяк и обновить каталог устройств. True — запись обновлена.
 
         Маяк может подписать любой узел в сети, поэтому он не даёт доверия и не
@@ -1108,6 +1114,13 @@ class P2PNetwork:
             return None
 
     def _handle_tcp(self, conn, addr, slot_acquired=False):
+        # Door: a TCP session is another node. Even after SCP-1 proves who it
+        # is, a peer's packet is information or a proposal, never the owner's
+        # order (provenance). Runs in its own worker thread, so label it here.
+        with acting_as(PEER):
+            return self._handle_tcp_as_peer(conn, addr, slot_acquired)
+
+    def _handle_tcp_as_peer(self, conn, addr, slot_acquired=False):
         try:
             if not self.scp1_enabled:
                 conn.sendall(canonical_json({

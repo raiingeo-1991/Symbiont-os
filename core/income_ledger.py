@@ -32,6 +32,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from core.utils import atomic_write, now_iso
+from core.provenance import guard
 
 SCHEMA_VERSION = 1
 CONFIRMED_BY_OWNER = "owner"
@@ -218,6 +219,7 @@ class IncomeLedger:
         Повтор с тем же payment_ref и теми же данными ничего не меняет
         (идемпотентность). Тот же payment_ref с другими данными — ошибка.
         """
+        guard("income.record")
         if confirmed_by_owner is not True:
             raise IncomeLedgerError(
                 "Доход записывается только с подтверждения владельца"

@@ -1,6 +1,9 @@
 """Permission gate for body capabilities (extracted from symbiont_core.py)."""
 
+
 from __future__ import annotations
+
+from core.provenance import guard
 
 import threading
 
@@ -56,6 +59,9 @@ class PermissionGate:
                     }
 
     def allow(self, cap):
+        # Origin decides (provenance): a client, peer, model or sensor can
+        # never change a permission, however the request is worded.
+        guard("permission.allow")
         with self.lock:
             if cap not in self.values:
                 raise KeyError(cap)
@@ -63,6 +69,7 @@ class PermissionGate:
         self._notify(cap, True)
 
     def deny(self, cap):
+        guard("permission.deny")
         with self.lock:
             if cap not in self.values:
                 raise KeyError(cap)

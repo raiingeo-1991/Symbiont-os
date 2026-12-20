@@ -28,6 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from core.utils import atomic_write, now_iso, quarantine_file
+from core.provenance import guard
 
 # вид → (лимит по умолчанию в сутки, наибольший лимит, что делает)
 KINDS = {
@@ -107,6 +108,7 @@ class MandateBook:
 
     def configure(self, kind, daily_limit=None, days=DEFAULT_DAYS):
         """Задать мандат (без утверждения). Любое изменение снимает утверждение."""
+        guard("mandate.configure")
         if kind not in KINDS:
             raise MandateError(f"нет такого вида мандата: {kind}. Виды: {', '.join(KINDS)}")
         default, maximum, _ = KINDS[kind]
@@ -126,6 +128,7 @@ class MandateBook:
             return copy.deepcopy(data["mandates"][kind])
 
     def approve(self, kind, *, confirmed_by_owner=False):
+        guard("mandate.approve")
         if confirmed_by_owner is not True:
             raise MandateError("Мандат утверждает только владелец")
         with self.lock:
@@ -144,6 +147,7 @@ class MandateBook:
             return copy.deepcopy(mandate)
 
     def revoke(self, kind):
+        guard("mandate.revoke")
         with self.lock:
             data = copy.deepcopy(self.data)
             if kind not in data["mandates"]:

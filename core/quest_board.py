@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from core.constants import BATTERY_MIN, CURRENCY
 from core.utils import now_iso
+from core.provenance import guard as _provenance_guard
 
 
 @dataclass
@@ -208,6 +209,7 @@ class QuestBoard:
             return sorted(self.quests.values(), key=lambda q: q.created_at)
 
     def create(self, title, description, reward, creator, required_rank=""):
+        _provenance_guard("quest.create")  # reserves escrow: money leaves the wallet
         if reward < 0: raise ValueError("Reward >= 0")
         q = Quest("quest-" + uuid.uuid4().hex[:10], title.strip(), description.strip(),
                   float(reward), creator, required_rank=required_rank)
@@ -423,6 +425,7 @@ class QuestBoard:
 
     def verify_result(self, quest_id, *, confirmed_by_owner=False, seen_sha256=""):
         """Владелец проверил результат соседа. Только после этого — выплата."""
+        _provenance_guard("quest.verify_result")
         if confirmed_by_owner is not True:
             raise PermissionError("Проверить результат квеста может только владелец")
         q = self.get(quest_id)
@@ -445,6 +448,7 @@ class QuestBoard:
 
     def pay(self, quest_id):
         """Выплата за проверенный результат. Можно повторить, если сосед был недоступен."""
+        _provenance_guard("quest.pay")
         q = self.get(quest_id)
         if q.status != "verified" or not q.assignee:
             raise ValueError(f"Квест {QUEST_STATUS_RU.get(q.status, q.status)} — платить нечего")

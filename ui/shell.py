@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core import law as law_module
+from core.provenance import OWNER as _OWNER, acting_as as _acting_as
 from core import transfer as transfer_module
 from core.agent_profile import AgentProfile
 from core.constants import (
@@ -317,6 +318,12 @@ class Shell:
     READ_ONLY_COMMANDS = frozenset({"pgi"})
 
     def execute(self, raw):
+        # Door: the owner's own terminal. Commands typed here are orders
+        # (provenance OWNER); a nested external path can never upgrade itself.
+        with _acting_as(_OWNER):
+            return self._execute_as_owner(raw)
+
+    def _execute_as_owner(self, raw):
         raw = clean_input(raw)
         cmd, _, arg = raw.partition(" "); cmd = cmd.lower()
         if raw and cmd not in self.READ_ONLY_COMMANDS:

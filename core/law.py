@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 from core.utils import atomic_write, now_iso, quarantine_file
+from core.provenance import guard as _provenance_guard
 
 LAW_MD = Path("docs") / "LAW.md"
 LAW_JSON = Path("law") / "law-v1.json"
@@ -208,6 +209,7 @@ class LawGuard:
 
     def approve(self, immune_memory=None, sis_integrity=None):
         """Записать утверждение. Вызывается ТОЛЬКО из команды владельца."""
+        _provenance_guard("law.approve")
         with self.lock:
             fingerprint = self.book.fingerprint()
             combined = hashlib.sha256(

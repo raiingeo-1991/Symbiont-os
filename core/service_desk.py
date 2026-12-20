@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 
 from core.income_ledger import format_amount
+from core.provenance import CLIENT as _CLIENT, acting_as as _acting_as, guard as _provenance_guard
 from core.utils import atomic_write, now_iso, quarantine_file
 
 MAX_FAILED = 500
@@ -200,6 +201,12 @@ class ServiceDesk:
         return moved
 
     def handle(self, msg: dict):
+        # Door: everything in the gateway inbox comes from a client. Whatever
+        # the text says, it is information, never an order (provenance).
+        with _acting_as(_CLIENT):
+            return self._handle_client(msg)
+
+    def _handle_client(self, msg: dict):
         client = str(msg.get("client", ""))
         if not CLIENT_RE.match(client):
             raise ValueError("неверный код клиента")
@@ -356,6 +363,7 @@ class ServiceDesk:
 
     def confirm_payment(self, work_id, payment_ref="", *, confirmed_by_owner=False):
         """Владелец увидел деньги: доход в журнал → перевод клиенту → работа закрыта."""
+        _provenance_guard("service.confirm_payment")
         if confirmed_by_owner is not True:
             raise WorkError("Оплату подтверждает только владелец")
         w = self.board.get(work_id)

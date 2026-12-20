@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List
 
 from core.utils import unix_time
+from core.provenance import IMPORT, acting_as
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,12 @@ class MemorySyncEngine:
 
         ``local_is_primary`` remains in the signature for caller compatibility.
         Primary status is intentionally not used to overwrite conflicting data.
+        Door: a snapshot from another device is IMPORT (provenance).
         """
+        with acting_as(IMPORT):
+            return self._merge_remote_import(remote, local_is_primary)
+
+    def _merge_remote_import(self, remote, local_is_primary):
         with self.lock:
             if not isinstance(remote, dict):
                 return {"ok": False, "error": "invalid snapshot: expected object"}

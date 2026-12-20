@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
+from core.provenance import OWNER as _OWNER, acting_as as _acting_as
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -314,7 +315,10 @@ def chat(sym, text: str) -> Dict[str, Any]:
             where = f"Здесь то же самое — во вкладке «{tab}»." if tab else \
                 "Она работает в терминале: запусти Сима в Termux."
             return {"ok": True, "response": f"«{cmd}» — это команда терминала. {where}", "links": []}
-    result = sym.converse(text)
+    # Door: the web page opened with the owner's token. Its chat is the owner
+    # talking (provenance OWNER); the page itself runs no terminal commands.
+    with _acting_as(_OWNER):
+        result = sym.converse(text)
     links = [{"text": l["with"].text[:80], "strength": l["strength"]}
              for l in result.get("links", [])[:3]]
     return {"ok": True, "response": result["response"], "links": links}

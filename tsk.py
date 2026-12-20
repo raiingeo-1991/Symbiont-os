@@ -33,6 +33,7 @@ import uuid
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from core.provenance import guard as _provenance_guard
 
 
 # ============================================================
@@ -706,6 +707,7 @@ class TrustedSecurityKernel:
         This method is intended for a local owner-controlled workflow.
         Observations and trust scores never create this binding automatically.
         """
+        _provenance_guard("tsk.confirm_binding")
         core_id = str(core_id).strip()
         core_fp = str(core_public_key_fingerprint).strip().lower()
         if (
@@ -782,6 +784,7 @@ class TrustedSecurityKernel:
         capabilities: Optional[List[str]] = None,
         notes: str = "",
     ) -> bool:
+        _provenance_guard("tsk.register_trust")
         node_id = str(node_id).strip()
         if not node_id:
             return False
@@ -805,6 +808,7 @@ class TrustedSecurityKernel:
             return True
 
     def revoke_trust(self, node_id: str) -> bool:
+        _provenance_guard("tsk.revoke_trust")
         node_id = str(node_id).strip()
         with self._lock:
             if node_id not in self._trust:
@@ -850,6 +854,7 @@ class TrustedSecurityKernel:
 
     def set_capability(self, capability: str, value: bool) -> bool:
         """Owner-level change of capability."""
+        _provenance_guard("tsk.set_capability")
         with self._lock:
             self._capabilities[str(capability)] = bool(value)
             self._experience.add_event(
@@ -941,6 +946,7 @@ class TrustedSecurityKernel:
         Import TSK-State on a new device.
         Verifies signature before accepting.
         """
+        _provenance_guard("tsk.import_state")
         with self._lock:
             if not isinstance(state, dict):
                 raise TSKError("Invalid state type")

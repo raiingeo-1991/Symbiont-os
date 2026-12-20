@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 
 from core.constants import LISTEN_DEBOUNCE_SEC, LISTEN_MIN_LENGTH
+from core.provenance import SENSOR, acting_as
 
 
 class AmbientListener:
@@ -74,20 +75,26 @@ class AmbientListener:
                     continue
                 text = self.queue.pop(0)
 
-            self.memory.log_ambient(text)
-            markers = [
-                "хочу", "надо", "устал", "работа",
-                "вода", "проблем", "помощь", "план",
-            ]
-            if any(marker in text.lower() for marker in markers):
-                mem_id = self.memory.remember(
-                    text,
-                    kind="ambient",
-                    importance=4,
-                    source="mic",
-                )
-                self.mind.build_links(mem_id, text)
-                self.journal.append(
-                    "ambient.captured",
-                    {"text": text[:200]},
-                )
+            # Door: what the microphone hears is a sensor reading, never an
+            # order, even if it sounds like the owner (provenance).
+            with acting_as(SENSOR):
+                self._process(text)
+
+    def _process(self, text):
+        self.memory.log_ambient(text)
+        markers = [
+            "хочу", "надо", "устал", "работа",
+            "вода", "проблем", "помощь", "план",
+        ]
+        if any(marker in text.lower() for marker in markers):
+            mem_id = self.memory.remember(
+                text,
+                kind="ambient",
+                importance=4,
+                source="mic",
+            )
+            self.mind.build_links(mem_id, text)
+            self.journal.append(
+                "ambient.captured",
+                {"text": text[:200]},
+            )

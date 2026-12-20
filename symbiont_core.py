@@ -287,6 +287,7 @@ except Exception:
 # ============================================================
 
 from core.llm_provider import LLMProvider, OllamaProvider  # noqa: E402,F401
+from core import provenance as _provenance  # noqa: E402
 
 
 # ============================================================
@@ -446,6 +447,16 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self.immune_cross_check_error = None
         self.evidence_delivery_error = None
         self.journal = EventJournal(self.root / "events.log")
+        journal = self.journal
+
+        def _record_provenance_refusal(gate, origin):
+            # A refused order from outside is security evidence (domain
+            # "security."), so the immune system sees every attempt.
+            journal.append("security.provenance.refused",
+                           {"gate": str(gate), "origin": str(origin or "unlabeled")})
+
+        self._provenance_refusal_listener = _record_provenance_refusal
+        _provenance.add_refusal_listener(_record_provenance_refusal)
         try:
             self._had_history = self.journal.verify()[1] > 0
         except Exception:
@@ -1279,7 +1290,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         try:
             self.journal.append(
                 "security.capability.changed",
-                {"capability": str(capability), "enabled": bool(enabled)},
+                {"capability": str(capability), "enabled": bool(enabled),
+                 "origin": _provenance.describe()},
             )
         except Exception:
             # A journal failure is surfaced by SecurityBootstrap as critical;
