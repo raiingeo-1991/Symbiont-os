@@ -104,6 +104,11 @@ class ServiceDesk:
 
     def say(self, client, text, reply_to=""):
         """Ответ клиенту через шлюз."""
+        watch = getattr(self, "canary_watch", None)
+        if watch is not None and watch.check(text, "gateway.outbox", "out"):
+            # A canary in a reply means something is leaking: this reply stays home.
+            self._event("service.outbox.blocked", {"reason": "canary"})
+            return False
         self.ensure_dirs()
         item = {"id": uuid.uuid4().hex, "client": client, "text": str(text)[:20000],
                 "reply_to": reply_to, "at": now_iso()}

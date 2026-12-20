@@ -412,6 +412,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self._init_tsk()
         self._init_network()
         self._init_tools_and_sync()
+        self._init_canaries()
         self.llm_provider = None
         self._load_llm_config()
         self.started_at = now_iso()
@@ -1207,6 +1208,48 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             )
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("p2p_network", self.p2p.stop)
+
+    def _init_canaries(self):
+        """Канарейки (идея 4): выводятся из ключа SIS; без SIS их нет."""
+        self.canaries = None
+        self.canary_error = None
+        try:
+            from core.canaries import CanaryWatch
+            self.canaries = CanaryWatch.from_sis(
+                getattr(self, "sis_integrity", None), on_trip=self._on_canary_trip
+            )
+            if self.canaries is None:
+                return
+            if self.canaries.plant_bait(self.root):
+                self.journal.append("canary.planted", {"bait": "file"})
+            if getattr(self, "p2p", None) is not None:
+                self.p2p.canary_watch = self.canaries
+            if getattr(self, "service_desk", None) is not None:
+                self.service_desk.canary_watch = self.canaries
+        except Exception as exc:
+            self.canaries = None
+            self.canary_error = type(exc).__name__
+
+    def _on_canary_trip(self, kinds, where, direction):
+        # Only the kinds and the place: the canary value itself is never logged.
+        self.journal.append("security.canary.tripped", {
+            "kinds": list(kinds), "where": str(where), "direction": str(direction),
+        })
+
+    def canary_status(self):
+        watch = getattr(self, "canaries", None)
+        tripped = 0
+        try:
+            tripped = sum(1 for e in self.journal.all_events()
+                          if e.get("type") == "security.canary.tripped")
+        except Exception:
+            pass
+        return {
+            "enabled": watch is not None,
+            "error": getattr(self, "canary_error", None),
+            "bait_present": (self.root / "secret.key.bak").exists(),
+            "tripped_events": tripped,
+        }
 
     def _init_tools_and_sync(self):
         """Шаг 13 из 13. Инструменты и синхронизация памяти."""

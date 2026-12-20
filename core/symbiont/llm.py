@@ -19,10 +19,12 @@ class RemoteLLMGuard:
     permission is gone, even if that detach failed half-way.
     """
 
-    def __init__(self, provider, allowed, on_block=None):
+    def __init__(self, provider, allowed, on_block=None, outbound_check=None):
         object.__setattr__(self, "_provider", provider)
         object.__setattr__(self, "_allowed", allowed)
         object.__setattr__(self, "_on_block", on_block)
+        # outbound_check(payload) -> list of canary kinds found (empty: clean).
+        object.__setattr__(self, "_outbound_check", outbound_check)
 
     def _permitted(self, what):
         try:
@@ -43,6 +45,19 @@ class RemoteLLMGuard:
     def chat(self, *args, **kwargs):
         if not self._permitted("chat"):
             return None
+        check = self._outbound_check
+        if check is not None:
+            try:
+                leaked = check({"args": args, "kwargs": kwargs})
+            except Exception:
+                leaked = ["check_failed"]  # fail closed: do not send what was not checked
+            if leaked:
+                if self._on_block is not None:
+                    try:
+                        self._on_block("canary")
+                    except Exception:
+                        pass
+                return None
         return self._provider.chat(*args, **kwargs)
 
     def list_models(self):
@@ -103,7 +118,15 @@ class LLMMixin:
         if provider is None or self._llm_is_local_url(getattr(provider, "url", "")):
             return provider
         self._llm_block_logged = False
-        return RemoteLLMGuard(provider, self._llm_external_ai_allowed, self._llm_guard_blocked)
+        return RemoteLLMGuard(provider, self._llm_external_ai_allowed, self._llm_guard_blocked,
+                              outbound_check=self._llm_canary_check)
+
+    def _llm_canary_check(self, payload):
+        """Canaries in what would go to a remote model (also a privacy guard)."""
+        watch = getattr(self, "canaries", None)
+        if watch is None:
+            return []
+        return watch.check(payload, "exit.remote_llm", "out")
 
     def _attach_llm(self, provider):
         consumer = self._llm_for_consumers(provider)

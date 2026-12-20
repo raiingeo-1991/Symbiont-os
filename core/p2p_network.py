@@ -157,6 +157,8 @@ class P2PNetwork:
         # when relays exist. Anything else is treated as "home" (fail closed).
         scope = os.getenv("SYMBIONT_P2P_SCOPE", HOME).strip().lower()
         self.scope = INTERNET if scope == INTERNET else HOME
+        # Canary watch (core/canaries.py), set by the Core when SIS is up.
+        self.canary_watch = None
         self.running = False
         self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -234,6 +236,15 @@ class P2PNetwork:
         self._rejection_window = {"started": 0.0, "logged": 0, "suppressed": {}}
         self._rejection_lock = threading.RLock()
         self.security_startup_guard = None
+
+    def _canary_hit(self, data, where, direction):
+        watch = self.canary_watch
+        if watch is None:
+            return False
+        try:
+            return bool(watch.check(data, where, direction))
+        except Exception:
+            return False
 
     def _source_in_scope(self, address, channel="tcp"):
         """Home scope: refuse addresses outside the home network before any parsing."""
@@ -964,6 +975,10 @@ class P2PNetwork:
                         continue
                     if not self._allow_source(addr, channel="udp"):
                         continue
+                    if self._canary_hit(data, "p2p.udp_beacon", "in"):
+                        # Someone is using this Symbiont's stolen files.
+                        self._note_rejection("canary_trap", addr, channel="udp")
+                        continue
                     wire = json.loads(data.decode("utf-8"))
 
                     self._accept_beacon(wire, addr)
@@ -1070,6 +1085,8 @@ class P2PNetwork:
         try:
             # Phase 1: receive and authenticate HELLO exactly once.
             hello_wire = self._recv_tcp_frame(conn, deadline)
+            if self._canary_hit(hello_wire, "p2p.tcp.hello", "in"):
+                return refuse("canary_trap")
             received = self._scp1_receive_checked(
                 hello_wire, expected_type="HANDSHAKE"
             )
@@ -1166,6 +1183,9 @@ class P2PNetwork:
             peer_node_id = str(getattr(peer, "node_id", ""))
 
             wire = self._recv_tcp_frame(conn, deadline)
+            if self._canary_hit(wire, "p2p.tcp", "in"):
+                self._note_rejection("canary_trap", addr)
+                return
             received = self._scp1_unwrap(
                 wire,
                 expected_peer_id=peer_node_id,
@@ -1303,6 +1323,8 @@ class P2PNetwork:
             return None
 
         if not self.context.check_permission("network_send"):
+            return None
+        if self._canary_hit(packet, "p2p.send", "out"):
             return None
 
         peer = self.context.get_peers().get(peer_id)
