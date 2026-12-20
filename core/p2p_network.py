@@ -19,6 +19,7 @@ from core.constants import (
 )
 from core.utils import broadcast_targets, canonical_json, unix_time
 from core.provenance import PEER, UNKNOWN, acting_as
+from core.doors import HOME, INTERNET, is_home_address
 
 try:
     from core.crypto_protocol import SCP1
@@ -151,6 +152,11 @@ class P2PNetwork:
         # "" listens on every interface (the network default). The fault drill
         # sets 127.0.0.1 so its attack targets are never reachable from outside.
         self.bind_host = os.getenv("SYMBIONT_P2P_BIND", "")
+        # Door map (owner's decision): by default only home-network addresses
+        # may even start talking. "internet" is an explicit owner choice for
+        # when relays exist. Anything else is treated as "home" (fail closed).
+        scope = os.getenv("SYMBIONT_P2P_SCOPE", HOME).strip().lower()
+        self.scope = INTERNET if scope == INTERNET else HOME
         self.running = False
         self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -228,6 +234,16 @@ class P2PNetwork:
         self._rejection_window = {"started": 0.0, "logged": 0, "suppressed": {}}
         self._rejection_lock = threading.RLock()
         self.security_startup_guard = None
+
+    def _source_in_scope(self, address, channel="tcp"):
+        """Home scope: refuse addresses outside the home network before any parsing."""
+        if self.scope == INTERNET:
+            return True
+        host = address[0] if isinstance(address, tuple) else address
+        if is_home_address(host):
+            return True
+        self._note_rejection("outside_home_network", address, channel=channel)
+        return False
 
     def _allow_source(self, address, channel="tcp"):
         """Bound unauthenticated work per source before protocol parsing."""
@@ -944,6 +960,8 @@ class P2PNetwork:
             while self.running and not self._stop_event.is_set():
                 try:
                     data, addr = sock.recvfrom(4096)
+                    if not self._source_in_scope(addr, channel="udp"):
+                        continue
                     if not self._allow_source(addr, channel="udp"):
                         continue
                     wire = json.loads(data.decode("utf-8"))
@@ -986,6 +1004,9 @@ class P2PNetwork:
                 try:
                     conn, addr = sock.accept()
 
+                    if not self._source_in_scope(addr, channel="tcp"):
+                        conn.close()
+                        continue
                     if not self._allow_source(addr, channel="tcp"):
                         conn.close()
                         self._note_rejection("rate_limited", addr)

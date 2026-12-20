@@ -383,6 +383,11 @@ class LifecycleMixin:
         }
         return sss_status
 
+    def doors_status(self):
+        """Карта дверей: какая дверь открыта, закрыта или спит (read-only)."""
+        from core.doors import door_states
+        return door_states(getattr(self, "permissions", None))
+
     def _journal_evidence_link(self, limit=20):
         """Every evidence record delivered from the journal must still be there.
 
