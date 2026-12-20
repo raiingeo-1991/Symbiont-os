@@ -86,6 +86,8 @@ COMPARATORS = (
     (("<",), "<"), ((">",), ">"), (("=",), "="),
 )
 OP_TEXT = {"<": "<", ">": ">", "<=": "≤", ">=": "≥", "=": "="}
+# CD-11: слово сравнения — не имя объекта («в птичнике выше 30» — не объект «Выше»).
+COMPARATOR_WORDS = {w for words, _ in COMPARATORS for w in words if w.isalpha() and w != "не"}
 
 GENERIC_INTENT = ("проверь", "правил", "вывод", "что будет", "что произойд",
                   "что случ", "ситуац", "статус", "состояни", "анализ", "что следует")
@@ -223,12 +225,16 @@ def find_entities(toks, known=None):
         tok = toks[i]
         nxt = toks[i + 1] if i + 1 < len(toks) else None
         stem = noun_stem(tok)
+        after = toks[i + 2] if i + 2 < len(toks) else None
         if stem and nxt is not None:
-            if is_number(nxt):
+            # CD-11: «птичник 2» — номер; «птичнике 31 градус» — измерение, а не птичник №31.
+            if is_number(nxt) and not (after is not None and unit_of(after)):
                 found.append((i, i + 2, f"{stem}#{nxt}", f"{norm(tok)} {nxt}"))
                 i += 2
                 continue
-            if nxt[:1].isupper() or name_key(nxt) in known or _plain_name_ok(nxt):
+            if norm(nxt) in COMPARATOR_WORDS:
+                pass
+            elif nxt[:1].isupper() or name_key(nxt) in known or _plain_name_ok(nxt):
                 key = name_key(nxt)
                 found.append((i, i + 2, key, known.get(key, f"{norm(tok)} {nxt}")))
                 i += 2
@@ -366,6 +372,11 @@ def split_rule(text):
     return None
 
 
+# Глаголы обращения: имя после них — тот, кому звонят или пишут, а не предмет правила.
+RECIPIENT_VERBS = ("вызв", "вызыв", "позвон", "звон", "сообщ", "напис", "позов", "позва",
+                   "предупред", "переда", "спрос", "обрат", "уведом")
+
+
 def parse_rule(text, known=None, ref=None):
     split = split_rule(text)
     if not split:
@@ -385,8 +396,12 @@ def parse_rule(text, known=None, ref=None):
     if not conditions:
         return None
     cond_ents = [c["entity"] for c in conditions if c.get("entity")]
-    subject_key = cons_ents[0][2] if cons_ents else (cond_ents[0] if cond_ents else None)
-    subject_display = cons_ents[0][3] if cons_ents else None
+    # CD-11: «вызвать электрика Руслана» — Руслан адресат, а не предмет правила.
+    cons_low_all = [norm(t) for t in cons_toks]
+    subjects = [ent for ent in cons_ents
+                if not any(w.startswith(RECIPIENT_VERBS) for w in cons_low_all[max(0, ent[0] - 2):ent[0]])]
+    subject_key = subjects[0][2] if subjects else (cond_ents[0] if cond_ents else None)
+    subject_display = subjects[0][3] if subjects else None
     if subject_display is None and subject_key:
         subject_display = known.get(subject_key, subject_key)
     skip = {e - 1 for _, e, _, _ in cons_ents}
@@ -481,7 +496,9 @@ def _scope(cond, rule):
 def _in_scope(fact, keys, allow_global):
     if fact["entity"] is None:
         return allow_global
-    return fact["entity"] in keys
+    # CD-11: правило без имени объекта — общее: оно касается и фактов о конкретных
+    # объектах («вентиляция в птичнике 2 не работает» подходит к «если вентиляция не работает»).
+    return fact["entity"] in keys or (allow_global and not keys)
 
 
 def _ordered(facts):
@@ -818,6 +835,21 @@ class Reasoner:
             return 2
         return 1 if about_object else 0
 
+    def _fact_relevance(self, conclusion):
+        """CD-11: вывод касается вопроса, если его факт — о том объекте, о котором спросили.
+
+        «Что делать в птичнике 2?» — и правило про вентиляцию без слова «птичник»
+        относится сюда, если факт «вентиляция в птичнике 2 не работает».
+        """
+        req_keys = {e[2] for e in find_entities(tokens(self.request), self.known)}
+        if not req_keys:
+            return 0
+        for _, res in conclusion["checks"]:
+            fact = res.get("fact")
+            if fact and fact.get("entity") in req_keys:
+                return 1
+        return 0
+
     # ---------------- ответ ----------------
 
     def answer(self):
@@ -828,7 +860,8 @@ class Reasoner:
             for _, res in c["checks"]:
                 if res["fact"] and res["fact"].get("derived_from") is not None:
                     used_as_premise.add(res["fact"]["derived_from"])
-        relevant = [(self.relevance(c["rule"]), c) for c in self.conclusions]
+        relevant = [(max(self.relevance(c["rule"]), self._fact_relevance(c)), c)
+                    for c in self.conclusions]
         picked = [(rel, c) for rel, c in relevant if rel >= 1]
         if not picked and generic:
             # «проверь правила», «что будет?» без объекта: все конечные выводы

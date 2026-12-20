@@ -1060,20 +1060,78 @@ class CognitiveEngine:
                     f"  • {item}" for item in constraints[:5]
                 )
 
-        if any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")):
-            identity = self.memory.recall_identity()
-            if memories:
-                shown = memories[:3]
-                if len(memories) > len(shown):
-                    lines = [f"Нашёл в памяти {len(memories)} связанных, вот {len(shown)} главных:"]
-                else:
-                    lines = [f"Нашёл в памяти {len(memories)} связанных:"]
-                for m in shown: lines.append(f"  • [{m.kind}] {_one_line(m.text, 100)}")
-                if self.memory.open_loops(2):
-                    lines.append("Открытые задачи:")
-                    lines.extend(f"  • {_one_line(m.text, 100)}" for m in self.memory.open_loops(2))
-                if self._llm_state() != "ready":
-                    lines.append("Ответить по существу без модели не могу — это только то, что нашлось в памяти.")
-                return "\n".join(lines)
-            return identity + "\n\nЛокальный интеллект ограничен. Подключи LLM (llm on)."
+        # CD-11: вопрос узнаётся так же, как в логике правил («сколько…?», «какой…?» — вопросы).
+        asked = (local_reasoning_engine.is_question(request) if local_reasoning_engine is not None
+                 else any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")))
+        if asked:
+            return self._answer_from_memory(request, memories)
         return "Запомнил."
+
+    # CD-11: ответ из памяти без модели — словами владельца, с датой, честно.
+    EXTRA_QUESTION_WORDS = {"сколько", "какой", "какая", "какое", "какие", "каков", "кто", "где",
+                            "когда", "почему", "зачем", "мне", "нам", "мы", "я", "ты", "тебе",
+                            "у", "был", "была", "было", "были", "есть", "дела", "делать", "чем",
+                            "куда", "откуда", "знаешь", "помнишь", "расскажи", "скажи"}
+    GENERAL_STATUS = ("как дела", "что нового", "что происходит", "как там", "как обстановка")
+
+    def _question_words(self, request):
+        lr = local_reasoning_engine
+        return [w for _, w in lr.content_words(lr.tokens(request))
+                if w not in lr.QUESTION_WORDS and w not in self.EXTRA_QUESTION_WORDS]
+
+    def _evidence(self, request, memories):
+        """Записи владельца, которые отвечают на вопрос: [(совпало слов, запись)]."""
+        lr = local_reasoning_engine
+        asked = self._question_words(request)
+        if not asked:
+            return [], asked
+        pool, seen = [], set()
+        extra = []
+        try:
+            extra = self.memory.all_memories(300)
+        except Exception:
+            pass
+        for m in list(memories) + list(extra):
+            mid = str(getattr(m, "memory_id", ""))
+            if mid in seen:
+                continue
+            seen.add(mid)
+            if (getattr(m, "source", "") or "") == "symbiont" or m.kind in ("rule", "open_loop"):
+                continue
+            if self._is_echo(m, request) or lr.is_question(m.text):
+                continue
+            words = [w for _, w in lr.content_words(lr.tokens(m.text))]
+            score = sum(1 for a in asked if any(lr.word_match(a, b) for b in words))
+            if score:
+                pool.append((score, m))
+        pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)
+        return pool, asked
+
+    def _answer_from_memory(self, request, memories):
+        lr = local_reasoning_engine
+        if lr is None:
+            return "Без модели я пока не умею отвечать на вопросы. Подключи LLM (llm on)."
+        pool, asked = self._evidence(request, memories)
+        need = 1 if len(asked) <= 2 else (len(asked) + 1) // 2
+        best = [(score, m) for score, m in pool if score >= need]
+        if best:
+            top = best[0][0]
+            chosen = [m for score, m in best if score == top][:3]
+            lines = [f"С твоих слов ({lr.short_time(chosen[0].created_at)}): «{_one_line(chosen[0].text, 200)}»."]
+            for m in chosen[1:]:
+                lines.append(f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}».")
+            return "\n".join(lines)
+        if any(p in lr.norm(request) for p in self.GENERAL_STATUS):
+            recent = []
+            try:
+                recent = [m for m in self.memory.all_memories(60)
+                          if (getattr(m, "source", "") or "") != "symbiont"
+                          and m.kind not in ("rule", "open_loop") and not lr.is_question(m.text)
+                          and not self._is_echo(m, request)]
+            except Exception:
+                pass
+            recent.sort(key=lambda m: str(m.created_at), reverse=True)
+            if recent:
+                return "Последнее, что ты рассказывал:\n" + "\n".join(
+                    f"  • {_one_line(m.text, 120)} ({lr.short_time(m.created_at)})" for m in recent[:3])
+        return "В памяти этого нет. Расскажи — и я запомню."

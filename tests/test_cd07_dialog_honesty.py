@@ -107,13 +107,15 @@ def test_compose_with_dead_model_says_it_is_not_answering(sym):
 
 
 def test_memory_listing_count_matches_and_admits_no_model(sym):
+    # CD-11: вместо списка «нашёл N, вот 3» — не больше трёх цитат слов владельца.
     for i in range(5):
         sym.remember(f"корм для кур партия {i}", kind="general", importance=6)
     result = sym.converse("что с кормом для кур")
     text = result["response"]
-    assert "вот 3 главных" in text
-    assert text.count("  • [") == 3
-    assert "без модели не могу" in text
+    quotes = [line for line in text.splitlines() if "«" in line]
+    assert 1 <= len(quotes) <= 3
+    assert all("корм для кур партия" in line for line in quotes)
+    assert text.startswith("С твоих слов")
 
 
 def test_short_listing_does_not_promise_more_than_shown(sym):
@@ -143,9 +145,9 @@ def test_own_replies_stay_stored_but_are_not_owner_memories(sym):
 def test_own_replies_never_feed_local_answers(sym):
     sym.remember("корм для кур привезли утром", kind="general", importance=6)
     first = sym.converse("что с кормом для кур")
-    assert "Нашёл в памяти" in first["response"]
+    assert "корм для кур привезли утром" in first["response"]
     second = sym.converse("что с кормом для кур")
-    assert "[dialog] Нашёл в памяти" not in second["response"], "свой прошлый ответ — не воспоминание"
+    assert "«С твоих слов" not in second["response"], "свой прошлый ответ — не воспоминание"
     assert "корм для кур привезли утром" in second["response"]
 
 
