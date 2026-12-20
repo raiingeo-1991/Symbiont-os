@@ -508,8 +508,18 @@ class MemoryVault:
         # FTS5 MATCH is deliberately built from simple prefix tokens so normal
         # conversational text does not accidentally become FTS syntax.
         import re
-        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower(), flags=re.UNICODE)
-        return " OR ".join(f'"{t}"*' for t in tokens[:12])
+        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower().replace("ё", "е"), flags=re.UNICODE)
+        return " OR ".join(f'"{self._search_stem(t)}"*' for t in tokens[:12])
+
+    @staticmethod
+    def _search_stem(token):
+        """CD-10: основа слова для поиска — «кормом» ищет «корм*», «птичнике» — «птични*».
+
+        Как в SCE (_stem): отрезать окончание, но не короче четырёх букв.
+        """
+        if len(token) < 5 or not token.isalpha():
+            return token
+        return token[:max(4, len(token) - 2)]
 
     def _ranking_boost(self, row, exact_query=""):
         kind = str(row["kind"] or "").lower()

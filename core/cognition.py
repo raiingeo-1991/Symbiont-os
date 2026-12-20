@@ -593,7 +593,9 @@ class CognitiveEngine:
             system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
                        "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
         dialogue = self.memory.recent_dialogue(limit=6)
-        mem_lines = [f"• [{m.kind}] {m.text[:180]}" for m in memories[:4]]
+        # CD-10: прошлые ответы Сима — не воспоминания. Иначе однажды сказанная ошибка
+        # возвращается к модели как «факт». Свои недавние ответы она видит в диалоге выше.
+        mem_lines = [f"• [{m.kind}] {m.text[:180]}" for m in self._owner_side(memories)[:4]]
         parts = []
         if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
         if principles: parts.append("— Принципы Symbiont —\n" + "\n".join(f"• {m.text[:180]}" for m in principles))

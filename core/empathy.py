@@ -171,8 +171,22 @@ def read_feelings(text: str) -> List[Feeling]:
     return sorted(found.values(), key=lambda f: order[f.kind])
 
 
+# «Напиши соседу, что я заболел» — после «что» текст для другого человека, а не
+# состояние владельца (CD-10). Отрезается до конца предложения.
+REPORTED = re.compile(
+    r"\b(напиши|написать|скажи|сказать|передай|передать|сообщи|сообщить|ответь|ответить|"
+    r"отправь|отправить|объясни|объяснить)\b[^.!?\n]*?\b(что|будто)\b[^.!?\n]*",
+    re.IGNORECASE)
+
+
+def own_words(text: str) -> str:
+    """Текст без того, что владелец просит передать другим."""
+    return REPORTED.sub(lambda m: m.group(0)[:m.start(2) - m.start(0)], _norm(text))
+
+
 def owner_feelings(text: str) -> List[Feeling]:
-    return read_feelings(text) if belongs_to_owner(text) else []
+    own = own_words(text)
+    return read_feelings(own) if belongs_to_owner(own) else []
 
 
 ACK = {
