@@ -15,6 +15,7 @@ EXPECTED_COMMANDS = {
     "verify", "speak", "голос", "услышь", "notify", "sensor", "location", "vibrate",
     "body_info", "pgi", "tsk",
     "знакомство", "onboarding", "обо", "owner", "закон", "law",
+    "чувства", "feelings",  # CD-09
     "мышление", "sce",
     "доход", "income", "порог", "threshold",
     "работа", "work",
@@ -73,7 +74,8 @@ def test_aliases_share_one_handler():
                           ("listen", "слушать"), ("name", "имя"), ("alias", "алиас"),
                           ("style", "стиль"), ("role", "роль"), ("trait", "черта"),
                           ("restore", "восстановить"), ("body", "тело"), ("peers", "пиры"),
-                          ("quest", "квест"), ("speak", "голос"), ("exit", "quit")]:
+                          ("quest", "квест"), ("speak", "голос"), ("exit", "quit"),
+                          ("feelings", "чувства")]:
         assert Shell.COMMANDS[first] == Shell.COMMANDS[second], (first, second)
 
 

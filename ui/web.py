@@ -262,9 +262,58 @@ def build_identity(sym) -> Dict[str, Any]:
     }
 
 
+# CD-08: команды терминала в веб-чате — не разговор и не память.
+COMMAND_TABS = {
+    "memory": "Память", "memory2": "Память", "память2": "Память", "recall": "Память",
+    "today": "Память", "remember": "Память", "обо": "Память", "links": "Память",
+    "pattern": "Память", "emotions": "Память",
+    "status": "Здоровье", "verify": "Здоровье", "memory-integrity": "Здоровье",
+    "law": "Ещё → Закон", "закон": "Ещё → Закон",
+    "immunity": "Ещё → Иммунитет", "pgi": "Ещё → Иммунитет",
+    "tsk": "Ещё → Идентичность", "witness": "Ещё → Идентичность",
+    "свидетель": "Ещё → Идентичность",
+    "body": "Журнал и тела", "тело": "Журнал и тела",
+}
+WEB_HELP = ("Здесь чат: просто пиши, как человеку. Вкладки внизу — Здоровье, Память, "
+            "Журнал и тела, а в «Ещё» — Закон, Иммунитет и Идентичность. "
+            "Команды вроде recall или status работают в терминале (Termux).")
+
+
+def command_in_chat(text: str):
+    """Если сообщение — команда терминала, вернуть (команда, аргумент), иначе None.
+
+    Таблица команд — та же, что в оболочке. Русское слово-команда считается
+    командой, только если оно написано одно: «закон» — команда, «закон о птицах …» — разговор.
+    """
+    from ui.shell import Shell
+    raw = " ".join(str(text or "").split())
+    low = raw.lower()
+    if low == "обо мне" or low.startswith("обо мне "):
+        return "обо", raw[8:].strip()
+    cmd, _, arg = raw.partition(" ")
+    cmd = cmd.lower()
+    if cmd not in Shell.COMMANDS:
+        return None
+    if arg and not cmd.isascii():
+        return None
+    return cmd, arg.strip()
+
+
 def chat(sym, text: str) -> Dict[str, Any]:
     if getattr(sym, "transferred_out", None):
         return {"ok": False, "error": "Симбионт передан на другое устройство. Здесь он только для чтения."}
+    command = command_in_chat(text)
+    if command is not None:
+        cmd, arg = command
+        if cmd == "say" and arg:
+            text = arg
+        elif cmd == "help":
+            return {"ok": True, "response": WEB_HELP, "links": []}
+        else:
+            tab = COMMAND_TABS.get(cmd)
+            where = f"Здесь то же самое — во вкладке «{tab}»." if tab else \
+                "Она работает в терминале: запусти Сима в Termux."
+            return {"ok": True, "response": f"«{cmd}» — это команда терминала. {where}", "links": []}
     result = sym.converse(text)
     links = [{"text": l["with"].text[:80], "strength": l["strength"]}
              for l in result.get("links", [])[:3]]

@@ -8,6 +8,7 @@
 
 import re
 
+from core import empathy
 from core.owner_profile import (
     ADULT_AGE, FIELD_LABELS, LENGTH_LABELS, TONE_LABELS,
 )
@@ -39,6 +40,10 @@ def extract_name(text):
 
 class Stop(Exception):
     """Владелец решил закончить знакомство сейчас."""
+
+
+class Emergency(Exception):
+    """CD-09, Закон ст. 11: в ответе беда — знакомство подождёт."""
 
 
 def _clean(text):
@@ -82,6 +87,10 @@ class Onboarding:
         hint = f" (сейчас: {_first_words(current, 40)}; Enter — оставить)" if current else ""
         raw = _clean(self.ask_raw(question + hint))
         low = raw.lower()
+        kind = empathy.detect_emergency(raw)
+        if kind:
+            self.say(empathy.emergency_reply(kind))
+            raise Emergency(kind)
         if low in STOP_WORDS:
             raise Stop()
         if low in SKIP_WORDS:
@@ -264,6 +273,9 @@ class Onboarding:
         except Stop:
             self.say("Хорошо, продолжим в другой раз. Я ничего не сохранил.")
             return {"saved": False, "reason": "stopped", "skipped": self.skipped}
+        except Emergency:
+            self.say("Знакомство подождёт. Я ничего не сохранил — вернёмся к нему, когда захочешь.")
+            return {"saved": False, "reason": "emergency", "skipped": self.skipped}
 
         changed = self.owner.update(self.answers, source="owner_onboarding", complete=True)
         if self.apply_style is not None:

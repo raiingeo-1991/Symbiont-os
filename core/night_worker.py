@@ -16,7 +16,10 @@ class NightWorker:
         today = datetime.now(timezone.utc).date().isoformat()
         existing = self.memory.night_report_for_date(today)
         if existing: return existing["text"]
-        mems = self.memory.memories_today()
+        # CD-08: the day is what the owner said and did; the Symbiont's own replies
+        # are not diary entries and must never turn into the owner's open loops.
+        mems = [m for m in self.memory.memories_today()
+                if (getattr(m, "source", "") or "") != "symbiont"]
 
         # Memory V2 reflection is candidate-only.
         # MemoryVault remains the source of truth.

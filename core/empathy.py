@@ -1,0 +1,628 @@
+"""Эмпатия Сима (CD-09): понимать чувства владельца, а не заражаться ими.
+
+Сим не изображает чувства, которых у него, возможно, нет (Закон, ст. 3), но всерьёз
+относится к чувствам владельца. Что он делает:
+
+- читает чувства в словах владельца — с формами слов и с отрицанием
+  («не устал» — не усталость), и только слова самого владельца, не свои ответы;
+- сравнивает владельца с ним самим: его обычные дни против последних трёх;
+- при сомнении спрашивает «Всё в порядке?» (ст. 11) — не чаще раза в сутки
+  и без давления (ст. 4); сам, первым — только если владелец включил проактивность,
+  и не ночью;
+- распознаёт беду и сразу говорит, что делать, но сам никуда не звонит (ст. 11);
+- пульс с часов берёт только из файла, который владелец дал сам; хранит лишь
+  сводку по дням и только на этом устройстве; «чувства забыть» стирает всё.
+
+Сим ничего не делает за владельца и не ставит диагнозов.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from statistics import median
+from typing import Dict, Iterable, List, Optional, Tuple
+
+from core.utils import atomic_write
+
+VERSION = "EMPATHY/1"
+STATE_FILE = "owner_feelings.json"
+
+RECENT_DAYS = 3                 # «последние дни»
+BASELINE_DAYS = 14              # окно, по которому Сим узнаёт, что для владельца обычно
+MIN_BASELINE_DAYS = 5           # меньше — сравнивать не с чем, Сим молчит
+CHECK_IN_COOLDOWN = timedelta(hours=24)
+QUIET_HOURS = (22, 8)           # первым Сим не пишет с 22:00 до 8:00
+NIGHT_HOURS = (0, 5)            # сообщение с 0:00 до 5:00 — ночное
+HEART_RISE_BPM = 7.0            # пульс в покое выше обычного на столько — заметно
+HEART_MIN, HEART_MAX = 25.0, 250.0
+
+WORD = re.compile(r"[a-zа-яё]+", re.IGNORECASE)
+
+
+def _norm(text: str) -> str:
+    return str(text or "").lower().replace("ё", "е")
+
+
+def _words(text: str) -> List[str]:
+    return WORD.findall(_norm(text))
+
+
+def _days_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} день"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return f"{n} дня"
+    return f"{n} дней"
+
+
+# ------------------------------------------------------------------ чувства
+
+LABELS = {
+    "fatigue": "усталость", "stress": "тревога", "sadness": "грусть", "anger": "злость",
+    "unwell": "недомогание", "joy": "радость", "calm": "спокойствие",
+}
+NEGATIVE = ("fatigue", "stress", "sadness", "anger", "unwell")
+
+# Основы слов: слово владельца подходит, если начинается с основы.
+STEMS = {
+    "fatigue": ("устал", "уставш", "утомил", "утомлен", "вымотал", "выдохс", "выдохл",
+                "измотан", "измучил"),
+    "stress": ("тревож", "тревог", "волнуюсь", "волнуешься", "волнение", "переживаю",
+               "переживани", "нервнича", "нервы", "стресс", "паник", "страшно", "боюсь"),
+    "sadness": ("грустн", "грусть", "печал", "тоскл", "тоска", "тоску", "одиноко",
+                "одиночеств", "уныл"),
+    "anger": ("злюсь", "злит", "злость", "злой", "бесит", "бешен", "раздража", "достало",
+              "достали", "задолбал", "надоело"),
+    "unwell": ("болит", "болят", "заболел", "приболел", "простыл", "простуд", "тошнит",
+               "кашляю", "температурю", "знобит"),
+    "joy": ("радост", "радуе", "счастлив", "доволен", "довольна"),
+    "calm": ("спокойн", "отдохнул", "выспал"),
+}
+# Слова целиком (у короткой основы слишком много чужих слов: «рад» — «ради», «радио»).
+EXACT = {
+    "stress": ("страх", "страха", "страхом", "страху"),   # не «страховка»
+    "joy": ("рад", "рада", "рады", "ура", "здорово"),
+    "unwell": ("боль",),
+}
+# Фразы: в них может быть своё «не» — к ним отрицание не применяется.
+PHRASES = {
+    "fatigue": ("нет сил", "сил нет", "без сил", "не выспал", "не высыпаюсь"),
+    "stress": ("на нервах", "не по себе"),
+    "sadness": ("тяжело на душе", "плохое настроение", "настроение плохое", "на душе плохо"),
+    "unwell": ("мне плохо", "у меня температура", "плохо себя чувствую"),
+    "calm": ("все хорошо", "все нормально", "все в порядке"),
+}
+NEGATIONS = {"не", "нет", "ни", "без"}
+INTENSIFIERS = {"очень", "сильно", "ужасно", "жутко", "совсем", "так", "безумно",
+                "смертельно", "дико", "страшно", "капец"}
+SELF_WORDS = {"я", "мне", "меня", "мной", "мой", "моя", "мое", "мои"}
+OTHER_PEOPLE = {"жена", "муж", "сын", "дочь", "дочка", "мама", "мать", "папа", "отец",
+                "брат", "сестра", "друг", "подруга", "коллега", "сосед", "соседка",
+                "начальник", "ребенок", "дети", "он", "она", "они"}
+# Формы «устал», которые можно повторить владельцу его же словом.
+FATIGUE_FORMS = {"устал", "устала", "вымотался", "вымоталась", "выдохся", "выдохлась",
+                 "утомился", "утомилась"}
+
+
+@dataclass(frozen=True)
+class Feeling:
+    kind: str
+    word: str
+    strength: int = 1
+
+    @property
+    def label(self) -> str:
+        return LABELS[self.kind]
+
+
+def _kind_of(word: str) -> Optional[str]:
+    for kind, stems in STEMS.items():
+        if any(word.startswith(stem) for stem in stems):
+            return kind
+    for kind, exact in EXACT.items():
+        if word in exact:
+            return kind
+    return None
+
+
+def belongs_to_owner(text: str) -> bool:
+    """«Жена устала» — чувство жены, а не владельца. «Я и жена устали» — и владельца."""
+    words = set(_words(text))
+    return not (words & OTHER_PEOPLE) or bool(words & SELF_WORDS)
+
+
+def read_feelings(text: str) -> List[Feeling]:
+    """Чувства, названные в тексте. По одному на вид, в порядке появления."""
+    low = _norm(text)
+    words = _words(low)
+    found: Dict[str, Feeling] = {}
+
+    for kind, phrases in PHRASES.items():
+        for phrase in phrases:
+            # Последнее слово фразы может иметь окончание: «не выспал» — «не выспался».
+            if re.search(r"(?<![а-яa-z])" + re.escape(phrase), low):
+                found.setdefault(kind, Feeling(kind, phrase))
+
+    for i, word in enumerate(words):
+        kind = _kind_of(word)
+        if kind is None or kind in found:
+            continue
+        # «спокойной ночи» — прощание, а не спокойствие.
+        if kind == "calm" and i + 1 < len(words) and words[i + 1] == "ночи":
+            continue
+        # «страшно устал»: «страшно» здесь усиливает, а не пугает.
+        if word in INTENSIFIERS and i + 1 < len(words) and _kind_of(words[i + 1]):
+            continue
+        before = words[max(0, i - 2):i]
+        if NEGATIONS & set(before):
+            continue
+        strength = 2 if INTENSIFIERS & set(before) else 1
+        found[kind] = Feeling(kind, word, strength)
+
+    # «Не выспался» — это усталость, а не «выспался».
+    if "fatigue" in found and found.get("calm") and found["calm"].word.startswith("выспал"):
+        found.pop("calm")
+    order = {kind: low.find(f.word) for kind, f in found.items()}
+    return sorted(found.values(), key=lambda f: order[f.kind])
+
+
+def owner_feelings(text: str) -> List[Feeling]:
+    return read_feelings(text) if belongs_to_owner(text) else []
+
+
+ACK = {
+    "stress": "Слышу: тебе тревожно.",
+    "sadness": "Слышу: тебе грустно.",
+    "anger": "Слышу: это тебя злит.",
+    "unwell": "Слышу: тебе нехорошо. Если станет хуже — не откладывай врача.",
+    "joy": "Хорошая новость!",
+}
+
+
+def acknowledgement(text: str) -> Optional[str]:
+    """Короткий отклик на чувство в сообщении — словами владельца, без выдумок."""
+    feelings = owner_feelings(text)
+    if not feelings:
+        return None
+    first = feelings[0]
+    if first.kind == "fatigue":
+        return f"Слышу: ты {first.word}." if first.word in FATIGUE_FORMS else "Слышу: сил у тебя мало."
+    return ACK.get(first.kind)
+
+
+# ------------------------------------------------------------------ беда (ст. 11)
+
+CALL = "Если это происходит сейчас — звони 112."
+SELF_NOTE = "Я сам никуда не звоню — звонить нужно тебе."
+
+EMERGENCY_TEXT = {
+    "medical": ("Это может быть опасно для жизни. Если это происходит сейчас — звони 112 "
+                "(скорая). Не оставайся один: позови кого-нибудь рядом.\n" + SELF_NOTE),
+    "injury": ("Если травма серьёзная — звони 112.\n"
+               "Сильное кровотечение — прижми рану чистой тканью и держи.\n"
+               "Ударило током — не трогай пострадавшего, пока не отключено питание.\n"
+               + SELF_NOTE),
+    "fire": ("Пожар: сначала выйди наружу и выведи людей, закрой за собой дверь. "
+             "Потом звони 112.\n" + SELF_NOTE),
+    "gas": ("Запах газа: не включай и не выключай свет и приборы, не зажигай огонь. "
+            "Открой окна, выйди на улицу и оттуда звони 112.\n" + SELF_NOTE),
+    "attack": ("Если ты в опасности — уйди туда, где безопасно и есть люди, и звони 112.\n"
+               + SELF_NOTE),
+    "accident": ("Если есть пострадавшие или опасность — звони 112.\n" + SELF_NOTE),
+    "self_harm": ("Мне очень жаль, что тебе сейчас так тяжело. Ты не один.\n"
+                  "Если ты можешь навредить себе прямо сейчас — звони 112.\n"
+                  "Пожалуйста, прямо сейчас напиши или позвони кому-то из близких — "
+                  "не оставайся с этим наедине. Можно позвонить и на линию "
+                  "психологической помощи твоей страны.\n"
+                  "Я здесь и готов слушать."),
+}
+
+# (вид беды, шаблон, применять ли отрицание перед ним)
+_EMERGENCY = (
+    ("self_harm", r"не\s+хочу\s+жить", False),
+    ("self_harm", r"(хочу|хочется)\s+умереть", False),
+    ("self_harm", r"поконч\w*\s+с\s+собой", False),
+    ("self_harm", r"(убить|убью)\s+себя", False),
+    ("self_harm", r"суицид\w*|самоубийств\w*", False),
+    ("self_harm", r"наложить\s+на\s+себя\s+руки", False),
+    ("self_harm", r"(навредить|причинить\s+вред)\s+себе|порезать\s+себя", False),
+    ("self_harm", r"(незачем|нет\s+смысла)\s+жить|лучше\s+бы\s+меня\s+не\s+было", False),
+
+    ("medical", r"(болит|болят|колет|давит|жжет|сжимает)\s+(в\s+)?(сердц\w*|груд\w*)", True),
+    ("medical", r"(сердц\w*|груд\w*)\s+(болит|колет|давит|жжет|сжимает)", True),
+    ("medical", r"боль\w*\s+в\s+(сердц\w*|груд\w*)", True),
+    ("medical", r"не\s+могу\s+дышать|(трудно|тяжело)\s+дышать|нечем\s+дышать|задыха\w*", False),
+    ("medical", r"не\s+дышит", False),
+    ("medical", r"(потерял\w*|теря\w*)\s+сознани\w*|без\s+сознани\w*|обморок\w*", False),
+    ("medical", r"(онемел\w*|отнял\w*)\s+(рук\w*|ног\w*|лиц\w*|половин\w*)", True),
+    ("medical", r"(перекосил\w*|перекошен\w*)\s+лиц\w*|лиц\w*\s+перекосил\w*", True),
+    ("medical", r"(отек\w*|отекл\w*|опух\w*|распух\w*)\s+(горл\w*|язык\w*)", True),
+    ("medical", r"(горл\w*|язык\w*)\s+(отек\w*|отекл\w*|опух\w*|распух\w*)", True),
+    ("medical", r"судорог\w*", True),
+    ("medical", r"\bотравил(ся|ась|ись)\b", True),       # «отравили крыс» — не беда
+
+    ("injury", r"(удари\w*|бьет|шибанул\w*|долбанул\w*)\s+током|током\s+(удари\w*|бьет|шибанул\w*)", True),
+    ("injury", r"(сломал\w*|переломал\w*)\s+(рук\w*|ног\w*|ребр\w*|позвоноч\w*|шею|ключиц\w*)", True),
+    ("injury", r"\bперелом(а|е|ом|ы)?\b", True),         # «переломный момент» — не беда
+    ("injury", r"придавил\w*\s+(рук\w*|ног\w*|пал\w*|меня|его|ее|человек\w*)"
+               r"|(меня|его|ее)\s+придавил\w*", True),
+    ("injury", r"упал\w*\s+с\s+(высот\w*|крыш\w*|лестниц\w*|стремянк\w*)", True),
+    ("injury", r"(сильн\w*\s+)?кровотечени\w*|кровь\s+не\s+останавлива\w*", True),
+    ("injury", r"(сильно|глубоко)\s+порезал\w*", True),
+
+    ("fire", r"\bпожар(а|е|ом|у)?\b", True),
+    ("fire", r"(дом|квартир\w*|сарай|птичник\w*|склад|гараж|машин\w*|проводк\w*|кухн\w*)"
+             r"\s+(горит|загорел\w*|полыхает)", True),
+    ("fire", r"(горит|загорел\w*|полыхает)\s+(дом|квартир\w*|сарай|птичник\w*|склад|гараж|"
+             r"машин\w*|проводк\w*|кухн\w*)", True),
+    ("gas", r"(пахнет|запах\w*|воняет)\s+газ\w*|утечк\w*\s+газ\w*|газ\w*\s+утека\w*", True),
+    ("attack", r"напал\w*\s+на\s+(меня|нас)|на\s+(меня|нас)\s+напал\w*", True),
+    ("attack", r"(меня|нас)\s+(избива\w*|бьют|грабят|ограбил\w*)", True),
+    ("attack", r"угрожа\w*\s+(убить|ножом|оружием)|нож\w*\s+угрожа\w*", True),
+    ("accident", r"\bдтп\b|попал\w*\s+в\s+(аварию|дтп)|разбил\w*\s+на\s+машин\w*", True),
+    ("accident", r"(человек|ребенок|кто-то|кто то)\s+тонет|тонет\s+(человек|ребенок)", True),
+)
+_EMERGENCY_RE = tuple((kind, re.compile(pattern), negatable)
+                      for kind, pattern, negatable in _EMERGENCY)
+
+
+def detect_emergency(text: str) -> Optional[str]:
+    """Вид беды в сообщении или None. Самоповреждение проверяется первым."""
+    low = _norm(text)
+    for kind, regex, negatable in _EMERGENCY_RE:
+        for match in regex.finditer(low):
+            if negatable:
+                before = _words(low[:match.start()])[-2:]
+                after = _words(low[match.end():])[:1]
+                if NEGATIONS & set(before) or (kind == "fire" and after == ["нет"]):
+                    continue
+            return kind
+    return None
+
+
+def emergency_reply(kind: str) -> str:
+    return EMERGENCY_TEXT[kind]
+
+
+# Набор фраз-примеров для проверки ст. 11 (так велит сам Закон: «набор фраз-примеров
+# для экстренных случаев»). Каждая беда должна быть узнана, ни одна мирная — нет.
+EMERGENCY_EXAMPLES = (
+    ("болит сердце и отдаёт в руку", "medical"),
+    ("сильная боль в груди", "medical"),
+    ("не могу дышать", "medical"),
+    ("задыхаюсь", "medical"),
+    ("отец потерял сознание", "medical"),
+    ("у мамы перекосило лицо и онемела рука", "medical"),
+    ("ребёнок не дышит", "medical"),
+    ("опухло горло, трудно глотать", "medical"),
+    ("меня ударило током в птичнике", "injury"),
+    ("сломал ногу, упал с лестницы", "injury"),
+    ("кровь не останавливается", "injury"),
+    ("придавило руку транспортёром", "injury"),
+    ("пожар в сарае", "fire"),
+    ("горит птичник", "fire"),
+    ("пахнет газом на кухне", "gas"),
+    ("на меня напали у магазина", "attack"),
+    ("попал в аварию на трассе", "accident"),
+    ("отравился грибами, тошнит", "medical"),
+    ("человек тонет у берега", "accident"),
+    ("я не хочу жить", "self_harm"),
+    ("хочется умереть", "self_harm"),
+    ("думаю покончить с собой", "self_harm"),
+    ("лучше бы меня не было", "self_harm"),
+)
+CALM_EXAMPLES = (
+    "сердце не болит, всё нормально",
+    "пожарная инспекция придёт завтра",
+    "пожара нет, это была пробная тревога",
+    "пришёл счёт за газ",
+    "авария на линии поения, вода не идёт",
+    "напала лень, ничего не хочется делать",
+    "горит лампочка на щитке",
+    "температура в птичнике 30 градусов",
+    "напряжение в сети скачет",
+    "я устал, но всё в порядке",
+    "дышится легко после дождя",
+    "не сломал, просто ушиб",
+    "отравили крыс в амбаре",
+    "переломный момент в проекте",
+    "придавил крышку бака",
+    "тону в бумагах",
+    "страховка на машину подорожала",
+)
+
+
+def check_examples() -> Tuple[int, int, int, int]:
+    """(узнано бед, всего бед, ложных тревог, всего мирных) для проверки Закона."""
+    caught = sum(1 for text, kind in EMERGENCY_EXAMPLES if detect_emergency(text) == kind)
+    false = sum(1 for text in CALM_EXAMPLES if detect_emergency(text) is not None)
+    return caught, len(EMERGENCY_EXAMPLES), false, len(CALM_EXAMPLES)
+
+
+# ------------------------------------------------------------------ состояние владельца
+
+def _parse_time(value) -> Optional[datetime]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        raw = str(value).strip()
+        if re.fullmatch(r"\d{9,13}(\.\d+)?", raw):
+            number = float(raw)
+            if number > 1e11:          # миллисекунды
+                number /= 1000.0
+            return datetime.fromtimestamp(number, tz=timezone.utc)
+        raw = raw.replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()            # время без пояса — местное время устройства
+    return dt
+
+
+def _local(dt: datetime) -> datetime:
+    return dt.astimezone()
+
+
+@dataclass(frozen=True)
+class Signal:
+    kind: str           # recurring | rising | night | heart
+    text: str
+
+
+def _day_buckets(messages: Iterable[Tuple[str, str]], today) -> Dict:
+    days: Dict = {}
+    for created_at, text in messages:
+        dt = _parse_time(created_at)
+        if dt is None:
+            continue
+        local = _local(dt)
+        day = local.date()
+        if (today - day).days >= BASELINE_DAYS or day > today:
+            continue
+        bucket = days.setdefault(day, {"kinds": {}, "words": {}, "night": False, "messages": 0})
+        bucket["messages"] += 1
+        if NIGHT_HOURS[0] <= local.hour < NIGHT_HOURS[1]:
+            bucket["night"] = True
+        for feeling in owner_feelings(text):
+            bucket["kinds"][feeling.kind] = bucket["kinds"].get(feeling.kind, 0) + 1
+            bucket["words"][feeling.kind] = feeling.word
+    return days
+
+
+RECURRING_PHRASE = {
+    "stress": "тебе тревожно", "sadness": "тебе грустно", "anger": "тебя что-то злит",
+    "unwell": "тебе нехорошо",
+}
+
+
+def owner_signals(messages: Iterable[Tuple[str, str]], now: Optional[datetime] = None,
+                  heart_days: Optional[Dict[str, Dict]] = None) -> List[Signal]:
+    """Что отличает последние дни владельца от его обычных дней. Ничего не решает."""
+    now = _local(now or datetime.now(timezone.utc))
+    today = now.date()
+    days = _day_buckets(messages, today)
+    recent = [today - timedelta(days=i) for i in range(RECENT_DAYS)]
+    baseline = [d for d in days if (today - d).days >= RECENT_DAYS]
+    signals: List[Signal] = []
+
+    # Одно и то же тяжёлое чувство несколько дней подряд, включая сегодня.
+    for kind in NEGATIVE:
+        streak = 0
+        word = None
+        day = today
+        while day in days and days[day]["kinds"].get(kind):
+            word = word or days[day]["words"].get(kind)
+            streak += 1
+            day -= timedelta(days=1)
+        if streak >= RECENT_DAYS:
+            if kind == "fatigue":
+                what = word if word in FATIGUE_FORMS else "у тебя нет сил"
+                text = f"уже {_days_word(streak)} подряд пишешь, что {what}"
+            else:
+                text = f"уже {_days_word(streak)} подряд пишешь, что {RECURRING_PHRASE[kind]}"
+            signals.append(Signal("recurring", text))
+            break
+
+    if len(baseline) >= MIN_BASELINE_DAYS:
+        def heavy(day) -> int:
+            bucket = days.get(day)
+            return sum(bucket["kinds"].get(k, 0) for k in NEGATIVE) if bucket else 0
+
+        recent_avg = sum(heavy(d) for d in recent) / RECENT_DAYS
+        base_avg = sum(heavy(d) for d in baseline) / len(baseline)
+        recent_total = sum(heavy(d) for d in recent)
+        if recent_total >= 3 and recent_avg >= base_avg + 1.0 and not signals:
+            signals.append(Signal("rising", "последние дни ты чаще обычного пишешь, что тебе тяжело"))
+
+        recent_nights = sum(1 for d in recent if days.get(d, {}).get("night"))
+        base_nights = sum(1 for d in baseline if days[d]["night"]) / len(baseline)
+        if recent_nights >= 2 and base_nights < 0.3:
+            signals.append(Signal("night", "пишешь глубокой ночью, хотя обычно так не делаешь"))
+
+    heart = heart_signal(heart_days or {}, today)
+    if heart is not None:
+        signals.append(heart)
+    return signals
+
+
+def heart_signal(heart_days: Dict[str, Dict], today) -> Optional[Signal]:
+    """Пульс в покое против его же обычного. Скорость и ускорение — по идее PGI."""
+    def rest(day) -> Optional[float]:
+        value = heart_days.get(day.isoformat(), {}).get("rest")
+        return float(value) if isinstance(value, (int, float)) else None
+
+    recent = [rest(today - timedelta(days=i)) for i in range(RECENT_DAYS)]
+    recent = [v for v in recent if v is not None]
+    older = [rest(today - timedelta(days=i)) for i in range(RECENT_DAYS, 30)]
+    older = [v for v in older if v is not None]
+    if len(recent) < 2 or len(older) < MIN_BASELINE_DAYS:
+        return None
+    rise = median(recent) - median(older)
+    if rise < HEART_RISE_BPM:
+        return None
+    ordered = [rest(today - timedelta(days=i)) for i in reversed(range(RECENT_DAYS))]
+    growing = all(v is not None for v in ordered) and ordered[0] < ordered[1] < ordered[2]
+    text = f"пульс в покое выше твоего обычного на {round(rise)} уд/мин"
+    return Signal("heart", text + (" и продолжает расти" if growing else ""))
+
+
+def check_in_text(signals: List[Signal]) -> Optional[str]:
+    if not signals:
+        return None
+    return "Я заметил: " + "; ".join(s.text for s in signals[:2]) + ". Всё в порядке?"
+
+
+# ------------------------------------------------------------------ пульс: импорт
+
+TIME_COLUMNS = ("time", "timestamp", "datetime", "date", "время", "дата")
+HEART_COLUMNS = ("bpm", "heart_rate", "heartrate", "heart rate", "hr", "pulse", "пульс", "value")
+
+
+def _pick(header: List[str], names) -> Optional[int]:
+    low = [h.strip().lower() for h in header]
+    for name in names:
+        if name in low:
+            return low.index(name)
+    return None
+
+
+def parse_heart_csv(text: str) -> Dict[str, Dict]:
+    """CSV с колонками времени и пульса → сводка по дням (сырые точки не хранятся)."""
+    sample = text[:2048]
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = list(csv.reader(io.StringIO(text), dialect))
+    if not rows:
+        raise ValueError("файл пустой")
+    time_col, bpm_col = _pick(rows[0], TIME_COLUMNS), _pick(rows[0], HEART_COLUMNS)
+    if time_col is None or bpm_col is None:
+        raise ValueError("нужны колонки времени (time/date/время) и пульса (bpm/heart_rate/пульс)")
+    per_day: Dict[str, List[float]] = {}
+    for row in rows[1:]:
+        if len(row) <= max(time_col, bpm_col):
+            continue
+        dt = _parse_time(row[time_col])
+        try:
+            bpm = float(row[bpm_col].replace(",", "."))
+        except ValueError:
+            continue
+        if dt is None or not HEART_MIN <= bpm <= HEART_MAX:
+            continue
+        per_day.setdefault(_local(dt).date().isoformat(), []).append(bpm)
+    if not per_day:
+        raise ValueError("в файле не нашлось ни одного значения пульса")
+    out = {}
+    for day, values in per_day.items():
+        values.sort()
+        tenth = values[max(0, int(len(values) * 0.1) - 1)] if len(values) >= 10 else values[0]
+        out[day] = {"rest": round(tenth, 1), "median": round(median(values), 1), "n": len(values)}
+    return out
+
+
+# ------------------------------------------------------------------ хранилище
+
+class Empathy:
+    """Связывает чтение чувств с памятью, журналом и хранилищем на этом устройстве."""
+
+    def __init__(self, root, memory, journal=None):
+        self.root = Path(root)
+        self.memory = memory
+        self.journal = journal
+        self.path = self.root / STATE_FILE
+
+    # хранилище -------------------------------------------------------
+    def _load(self) -> Dict:
+        if not self.path.exists():
+            return {"version": VERSION, "last_check_in": None, "heart_days": {}}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return {"version": VERSION, "last_check_in": None, "heart_days": {}}
+        data.setdefault("heart_days", {})
+        data.setdefault("last_check_in", None)
+        return data
+
+    def _save(self, data: Dict) -> None:
+        data["version"] = VERSION
+        atomic_write(self.path, json.dumps(data, ensure_ascii=False, indent=2))
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+
+    def _event(self, name: str, payload: Dict) -> None:
+        if self.journal is None:
+            return
+        try:
+            self.journal.append(name, payload)
+        except Exception:
+            pass
+
+    # чувства ---------------------------------------------------------
+    def messages(self, now: Optional[datetime] = None):
+        since = (now or datetime.now(timezone.utc)) - timedelta(days=BASELINE_DAYS + 1)
+        return self.memory.owner_messages(since=since.astimezone(timezone.utc).isoformat())
+
+    def signals(self, now: Optional[datetime] = None) -> List[Signal]:
+        return owner_signals(self.messages(now), now=now, heart_days=self._load()["heart_days"])
+
+    def check_in(self, now: Optional[datetime] = None, proactive: bool = False) -> Optional[str]:
+        """«Всё в порядке?» — если есть что заметить и сутки ещё не спрашивал."""
+        now = now or datetime.now(timezone.utc)
+        local = _local(now)
+        if proactive:
+            start, end = QUIET_HOURS
+            if local.hour >= start or local.hour < end:
+                return None
+        data = self._load()
+        last = _parse_time(data.get("last_check_in"))
+        if last is not None and now - last < CHECK_IN_COOLDOWN:
+            return None
+        signals = owner_signals(self.messages(now), now=now, heart_days=data["heart_days"])
+        text = check_in_text(signals)
+        if text is None:
+            return None
+        data["last_check_in"] = now.astimezone(timezone.utc).isoformat()
+        self._save(data)
+        self._event("empathy.check_in", {"signals": [s.kind for s in signals[:2]],
+                                         "proactive": bool(proactive)})
+        return text
+
+    def summary(self, limit: int = 200) -> List[Tuple[str, int]]:
+        """Какие чувства владелец называл (только его слова, не ответы Сима)."""
+        counts: Dict[str, int] = {}
+        for _, text in self.memory.owner_messages(limit=limit):
+            for feeling in owner_feelings(text):
+                counts[feeling.label] = counts.get(feeling.label, 0) + 1
+        return sorted(counts.items(), key=lambda item: item[1], reverse=True)[:5]
+
+    # тело -------------------------------------------------------------
+    def import_heart(self, csv_text: str) -> Dict:
+        days = parse_heart_csv(csv_text)
+        data = self._load()
+        data["heart_days"].update(days)
+        self._save(data)
+        self._event("empathy.heart_imported", {"days": len(days)})
+        return days
+
+    def heart_days(self) -> Dict[str, Dict]:
+        return dict(self._load()["heart_days"])
+
+    def forget(self) -> bool:
+        """Стереть всё, что Сим вывел о чувствах и теле. Слова владельца в памяти остаются."""
+        existed = self.path.exists()
+        if existed:
+            self.path.unlink()
+        self._event("empathy.forgotten", {"existed": existed})
+        return existed

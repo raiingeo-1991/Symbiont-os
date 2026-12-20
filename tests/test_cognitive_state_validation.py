@@ -73,11 +73,13 @@ def test_unknown_fields_survive_adapt_save_and_reload(tmp_path):
     )
 
     state = CognitiveState(path)
-    state.adapt_from_text("устал")
+    # CD-09: чувства владельца («устал») больше не меняют состояние Сима; дело — меняет.
+    state.adapt_from_text("проблема с насосом")
     reloaded = CognitiveState(path)
 
     assert reloaded.data["future_field"] == future_value
-    assert reloaded.data["stress"] == pytest.approx(0.35)
+    assert reloaded.data["urgency"] == pytest.approx(0.1, abs=1e-3)
+    assert reloaded.data["stress"] == pytest.approx(0.2, abs=1e-3)
 
 
 def test_update_cannot_mutate_unknown_fields(tmp_path):

@@ -146,6 +146,8 @@ class Shell:
         'знакомство': "_cmd_onboarding",
         'onboarding': "_cmd_onboarding",
         'обо': "_cmd_owner",
+        'чувства': "_cmd_feelings",
+        'feelings': "_cmd_feelings",
         'owner': "_cmd_owner",
         'закон': "_cmd_law",
         'law': "_cmd_law",
@@ -323,6 +325,10 @@ class Shell:
         notice = worker.take_notice() if worker is not None and hasattr(worker, "take_notice") else None
         if notice:
             print(notice)
+        proactive = getattr(self.sym, "proactive_worker", None)
+        said = proactive.take_notice() if proactive is not None and hasattr(proactive, "take_notice") else None
+        if said:
+            print(said)
         method_name = self.COMMANDS.get(cmd)
         if not self._transferred_guard(cmd if method_name is not None else ""):
             return True
@@ -1657,6 +1663,59 @@ class Shell:
         else: print("Пока не вижу эмоций.")
         print(); return True
 
+    def _cmd_feelings(self, arg):
+        """CD-09: что Сим понимает о чувствах владельца; пульс из файла; «забыть»."""
+        engine = self.sym.mind.empathy
+        if engine is None:
+            print("Понимание чувств недоступно."); return True
+        raw = arg.strip()
+        sub, _, rest = raw.partition(" ")
+        sub = sub.lower()
+        if sub in ("", "status", "статус"):
+            named = engine.summary()
+            print()
+            if named:
+                print("Что ты сам называл в последних сообщениях: "
+                      + ", ".join(f"{label} ({count})" for label, count in named))
+            else:
+                print("В последних сообщениях ты не называл своих чувств.")
+            signals = engine.signals()
+            if signals:
+                print("Что я замечаю: " + "; ".join(sig.text for sig in signals) + ".")
+            else:
+                print("Ничего необычного по сравнению с твоими обычными днями.")
+            heart = engine.heart_days()
+            if heart:
+                print(f"Пульс: сводка за {len(heart)} дн. (только пульс в покое и медиана за день).")
+            else:
+                print("Пульс: данных нет. Добавить — «чувства пульс <файл.csv>».")
+            print("Всё это хранится только на этом устройстве. Стереть — «чувства забыть».")
+            print(); return True
+        if sub in ("пульс", "pulse"):
+            if not rest:
+                print("чувства пульс <файл.csv> — CSV с колонками времени и пульса "
+                      "(time/date/время и bpm/heart_rate/пульс)."); return True
+            path = Path(rest).expanduser()
+            if not path.is_file():
+                print(f"Файл не найден: {path}"); return True
+            answer = self._ask_owner(
+                "Это данные о здоровье. Я сохраню только сводку по дням и только на этом "
+                "устройстве. Сохранить? (да / нет)")
+            if str(answer).strip().lower() not in ("да", "yes", "y"):
+                print("Ничего не сохранил."); return True
+            try:
+                days = engine.import_heart(path.read_text(encoding="utf-8", errors="replace"))
+            except ValueError as exc:
+                print(f"Не получилось: {exc}"); return True
+            print(f"Сохранил сводку пульса за {len(days)} дн. Сырые точки не храню."); return True
+        if sub in ("забыть", "forget"):
+            answer = self._ask_owner("Стереть всё, что я понял о твоих чувствах и пульсе? (да / нет)")
+            if str(answer).strip().lower() not in ("да", "yes", "y"):
+                print("Ничего не стёр."); return True
+            engine.forget()
+            print("Стёр. Твои слова в памяти остались — их убирает «обо мне забыть» и память."); return True
+        print("чувства | чувства пульс <файл.csv> | чувства забыть"); return True
+
     def _cmd_today(self, arg):
         ms = self.sym.memory.memories_today()
         if ms:
@@ -2832,6 +2891,7 @@ class Shell:
   recall              — что я знаю о тебе
   знакомство          — познакомиться (или обновить ответы)
   обо мне             — что я знаю о тебе с твоих слов; «обо мне забыть N»
+  чувства             — что я понимаю о твоих чувствах; «чувства пульс <файл>»; «чувства забыть»
   закон               — соблюдаю ли я Закон; «закон 8» — статья; «закон утвердить»; «закон проверить»
   мышление            — SCE: наблюдать, думать, связи, сценарии, стратегии, эксперименты (мышление помощь)
   pattern             — повторяющиеся слова

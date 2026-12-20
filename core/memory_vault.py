@@ -753,6 +753,22 @@ class MemoryVault:
             elif r["role"] == "symbiont": lines.append(f"Симбионт: {r['text'][:300]}")
         return "\n".join(lines)
 
+    def owner_messages(self, since=None, limit=2000):
+        """CD-09: слова владельца из журнала разговора — [(created_at, text)] по времени.
+
+        Только роль владельца: ответы Сима сюда не попадают.
+        """
+        with self.lock:
+            if since:
+                rows = self.db.execute(
+                    "SELECT text, created_at FROM conversations WHERE role = 'human' "
+                    "AND created_at >= ? ORDER BY rowid DESC LIMIT ?", (str(since), int(limit))).fetchall()
+            else:
+                rows = self.db.execute(
+                    "SELECT text, created_at FROM conversations WHERE role = 'human' "
+                    "ORDER BY rowid DESC LIMIT ?", (int(limit),)).fetchall()
+        return [(r["created_at"], r["text"]) for r in reversed(rows)]
+
     def _to_record(self, row):
         keys = row.keys()
         return MemoryRecord(

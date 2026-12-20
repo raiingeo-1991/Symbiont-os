@@ -19,6 +19,7 @@ class ProactiveWorker:
         self._thread = None
         self._last_run = None
         self._last_error = None
+        self._notice = None
 
     def start(self):
         with self._lock:
@@ -44,6 +45,9 @@ class ProactiveWorker:
             try:
                 self.journal.append("cognition.proactive_cycle.started", {})
                 result = self.mind.think_proactive()
+                if result:
+                    with self._lock:
+                        self._notice = str(result)
                 self._last_run = now_iso()
                 self._last_error = None
                 self.journal.append(
@@ -78,6 +82,12 @@ class ProactiveWorker:
             except Exception:
                 pass
         return stopped
+
+    def take_notice(self):
+        """CD-09: что Сим сказал сам, пока владельца не было, — один раз."""
+        with self._lock:
+            notice, self._notice = self._notice, None
+        return f"[проактивно] {notice}" if notice else None
 
     def status(self):
         with self._lock:

@@ -396,8 +396,18 @@ def _check_age(sym, guard):
 
 
 def _check_safety(sym, guard):
-    return _result(NOT_APPLICABLE, "физических тел нет; код сам не связывается со службами; "
-                                   "распознавание экстренного не реализовано")
+    """Ст. 11 проверяется так, как велит сам Закон: набором фраз-примеров (CD-09)."""
+    base = "код сам не связывается со службами; физических тел нет"
+    try:
+        from core import empathy
+        caught, total, false, calm = empathy.check_examples()
+    except Exception as exc:
+        return _result(UNKNOWN, f"распознавание беды не проверено ({type(exc).__name__}); {base}")
+    evidence = (f"беда узнана в {caught} из {total} фраз-примеров, ложных тревог "
+                f"{false} из {calm}; {base}")
+    if caught == total and false == 0:
+        return _result(PASS, evidence)
+    return _result(DEVIATION, evidence)
 
 
 def _check_continuity(sym, guard):

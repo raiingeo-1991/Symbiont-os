@@ -10,6 +10,9 @@ from __future__ import annotations
 import re
 import uuid
 
+from pathlib import Path
+
+from core import empathy as empathy_engine
 from core.constants import MAX_MEMORY_RESULTS
 from core.utils import now_iso
 
@@ -34,12 +37,6 @@ class CognitiveEngine:
         "или","бы","же","ли","то","все","так","было","есть",
         "мне","меня","мы","вы","они","для","без","при","от","до",
         "сегодня","вчера","завтра","сейчас","потом","опять","снова",
-    }
-    EMOTION_WORDS = {
-        "устал": "усталость", "устала": "усталость", "тяжело": "тяжесть",
-        "плохо": "плохое", "хорошо": "хорошее", "радост": "радость",
-        "груст": "грусть", "зло": "злость", "бесит": "злость",
-        "страх": "страх", "боюсь": "страх", "люблю": "любовь", "нрав": "симпатия",
     }
     DEFAULT_MOTIVATIONS = ["PROTECT_OWNER", "MAINTAIN_SURVIVAL", "PRESERVE_CORE",
                            "OWNER_GOALS", "LEARN", "SUPPORT_NETWORK"]
@@ -334,14 +331,38 @@ class CognitiveEngine:
         out = [(w, c) for w, c in freq.items() if c >= min_count]
         out.sort(key=lambda x: x[1], reverse=True); return out[:5]
 
+    @property
+    def empathy(self):
+        """CD-09: понимание чувств владельца (core.empathy). None, если памяти на диске нет."""
+        engine = getattr(self, "_empathy", None)
+        if engine is None:
+            path = getattr(self.memory, "path", None)
+            if path is None or not hasattr(self.memory, "owner_messages"):
+                return None
+            engine = empathy_engine.Empathy(Path(path).parent, self.memory, self.journal)
+            self._empathy = engine
+        return engine
+
     def notice_emotions(self, limit=30):
-        mems = self.memory.important(limit); e = {}
-        for m in mems:
-            t = m.text.lower()
-            for word, emo in self.EMOTION_WORDS.items():
-                if word in t: e[emo] = e.get(emo, 0) + 1
-        if not e: return []
-        return sorted(e.items(), key=lambda x: x[1], reverse=True)[:5]
+        """Какие чувства называл владелец — только его слова, с формами слов и отрицанием."""
+        engine = self.empathy
+        if engine is None:
+            return []
+        return engine.summary(limit=max(30, int(limit) * 5))
+
+    def _check_in(self):
+        """«Всё в порядке?», если Сим заметил отличие от обычных дней. Без сбоя разговора."""
+        engine = self.empathy
+        if engine is None:
+            return None
+        try:
+            return engine.check_in()
+        except Exception as exc:
+            try:
+                self.journal.append("empathy.check_in_failed", {"error_type": type(exc).__name__})
+            except Exception:
+                pass
+            return None
 
     def recalculate_motivations(self):
         m = list(self.DEFAULT_MOTIVATIONS)
@@ -521,6 +542,17 @@ class CognitiveEngine:
         if not guidance: guidance.append("состояние стабильное: сохраняй фокус на запросе владельца")
         return "; ".join(guidance) + "."
 
+    @staticmethod
+    def _owner_feeling_guidance(request):
+        """CD-09: модель знает, что владелец сейчас сказал о себе, — и как к этому отнестись."""
+        feelings = empathy_engine.owner_feelings(request)
+        if not feelings:
+            return ""
+        named = ", ".join(f.label for f in feelings)
+        return (f"Владелец сейчас сам сказал о своём состоянии ({named}). Отнесись бережно: "
+                "коротко и тепло, без лекций, без давления и без диагнозов; не изображай "
+                "собственных чувств. ")
+
     def _llm_messages(self, request, memories):
         name = self.profile.name() if self.profile else "Сим"
         style = self.profile.style_prompt() if self.profile else ""
@@ -537,6 +569,7 @@ class CognitiveEngine:
                   f"Ты помнишь его историю. Ты попутчик, не слуга. "
                   f"{role} {style} {traits} {proactive} "
                   f"Текущее когнитивное состояние: {self._state_guidance()} "
+                  f"{self._owner_feeling_guidance(request)}"
                   "Используй предоставленные воспоминания как контекст для ответа. "
                   "Сопоставляй факты между собой и делай выводы, которые логически следуют из них. "
                   "Не пересказывай список воспоминаний вместо ответа на вопрос. "
@@ -629,6 +662,60 @@ class CognitiveEngine:
                 "Могу помочь сказать то же самое честно.\n"
                 "Изменить границу — «знакомство», посмотреть — «обо мне».")
 
+    # CD-08: короткие вежливые фразы — разговор, а не факт о владельце.
+    SMALL_TALK = {
+        "привет": "greeting", "приветик": "greeting", "здравствуй": "greeting",
+        "здравствуйте": "greeting", "добрый день": "greeting", "добрый вечер": "greeting",
+        "доброе утро": "greeting", "салам": "greeting", "салют": "greeting", "хай": "greeting",
+        "hi": "greeting", "hello": "greeting",
+        "спасибо": "thanks", "благодарю": "thanks", "спс": "thanks", "thanks": "thanks",
+        "ок": "ack", "окей": "ack", "ok": "ack", "okay": "ack", "хорошо": "ack", "ладно": "ack",
+        "понял": "ack", "поняла": "ack", "понятно": "ack", "ясно": "ack", "ага": "ack",
+        "угу": "ack", "да": "ack", "нет": "ack",
+        "пока": "bye", "до свидания": "bye", "до встречи": "bye", "спокойной ночи": "bye",
+        "bye": "bye",
+    }
+    SMALL_TALK_FILLERS = {"сим", "sym", "symb", "симбионт", "большое", "огромное", "тебе",
+                          "вам", "очень", "ну", "друг", "дружище"}
+    SMALL_TALK_WORD = re.compile(r"[a-zа-яё]+", re.IGNORECASE)
+
+    @classmethod
+    def small_talk_kind(cls, text):
+        """«Привет, Сим!», «спасибо большое», «ок» — вид вежливой фразы или None."""
+        words = [w for w in cls.SMALL_TALK_WORD.findall(str(text or "").lower().replace("ё", "е"))
+                 if w not in cls.SMALL_TALK_FILLERS]
+        if not words or len(words) > 3:
+            return None
+        return cls.SMALL_TALK.get(" ".join(words))
+
+    @classmethod
+    def dialog_worth(cls, text):
+        """Что стоит помнить из реплики владельца: skip | question | statement.
+
+        skip — вежливость: остаётся в журнале разговора, но не в памяти.
+        question — вопрос помнится, но слабее факта и быстрее затухает.
+        """
+        if cls.small_talk_kind(text):
+            return "skip"
+        if local_reasoning_engine is not None and local_reasoning_engine.is_question(text):
+            return "question"
+        return "statement"
+
+    def _small_talk_reply(self, request):
+        kind = self.small_talk_kind(request)
+        if kind is None:
+            return None
+        if kind == "greeting":
+            owner = getattr(self, "owner", None)
+            name = ""
+            if owner is not None:
+                try:
+                    name = str(owner.name() or "").strip()
+                except Exception:
+                    name = str(owner.get("name") or "").strip()
+            return f"Привет, {name}! Я здесь." if name else "Привет! Я здесь."
+        return {"thanks": "Пожалуйста.", "ack": "Понял.", "bye": "Пока!"}[kind]
+
     @staticmethod
     def _is_echo(record, request):
         """Только что сохранённое сообщение владельца — не воспоминание о нём же."""
@@ -715,8 +802,20 @@ class CognitiveEngine:
         self.recalculate_motivations()
         source = "local"; response = ""
 
+        # CD-09, Закон ст. 11: беда — раньше всего остального, без модели и без вариантов.
+        emergency = empathy_engine.detect_emergency(request)
+        if emergency:
+            response = empathy_engine.emergency_reply(emergency)
+            source = "safety"
+            try:
+                # Журнал не стирается: самое личное пишется в него без названия.
+                logged = "personal" if emergency == "self_harm" else emergency
+                self.journal.append("safety.emergency_signal", {"category": logged})
+            except Exception:
+                pass
+
         # Questions about the owner are answered only from what the owner said.
-        owner_answer = self._owner_answer(request)
+        owner_answer = None if response else self._owner_answer(request)
         if owner_answer:
             response = owner_answer
             source = "owner_profile"
@@ -756,6 +855,17 @@ class CognitiveEngine:
                 response += ("\n\nЧто я об этом знаю и насколько надёжно:\n"
                              + "\n".join(f"• {line}" for line in sce_lines))
         self._sce_lines = None
+
+        # CD-09: без модели — коротко откликнуться на названное чувство, словами владельца.
+        if source == "local":
+            ack = empathy_engine.acknowledgement(request)
+            if ack and not response.startswith(ack):
+                response = ack + "\n" + response
+        # CD-09, Закон ст. 11: «при сомнении спрашивает: Всё в порядке?» — не чаще раза в сутки.
+        if source not in ("safety", "owner_boundary"):
+            check = self._check_in()
+            if check:
+                response = f"{response}\n\n{check}" if response else check
         self.memory.record_message("symbiont", response)
         self.journal.append("cognition.completed",
                             {"request_id": rid, "source": source, "proactive": self.proactive})
@@ -763,6 +873,18 @@ class CognitiveEngine:
                 "memories_used": [m.export() for m in memories], "source": source}
 
     def think_proactive(self):
+        # CD-09: заметил, что владельцу нелегко, — сначала спросить его (не ночью, раз в сутки).
+        engine = self.empathy
+        check = None
+        if engine is not None:
+            try:
+                check = engine.check_in(proactive=True)
+            except Exception:
+                check = None
+        if check:
+            self.memory.record_message("symbiont", f"[проактивно] {check}")
+            self.journal.append("cognition.proactive_message", {"kind": "check_in"})
+            return check
         memories = self.memory.important(5)
         principles = self.memory.principles(3)
         open_loops = self.memory.open_loops(5)
@@ -874,6 +996,11 @@ class CognitiveEngine:
     def _local(self, request, memories):
         low = request.lower()
         context = self.context.snapshot()
+
+        # CD-08: на вежливость — вежливо, без ложного «Запомнил».
+        small = self._small_talk_reply(request)
+        if small:
+            return small
 
         # CD-07: составить текст без модели нельзя — сказать об этом прямо.
         state = self._llm_state()
