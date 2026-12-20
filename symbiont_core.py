@@ -413,6 +413,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self._init_network()
         self._init_tools_and_sync()
         self._init_canaries()
+        self._init_adaptive_immunity()
         self.llm_provider = None
         self._load_llm_config()
         self.started_at = now_iso()
@@ -1229,6 +1230,34 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         except Exception as exc:
             self.canaries = None
             self.canary_error = type(exc).__name__
+
+    def _init_adaptive_immunity(self):
+        """Приобретённый иммунитет (идея 3): учится на отказах дверей, меток и канареек."""
+        self.adaptive_immunity = None
+        try:
+            from core.adaptive_immunity import AdaptiveImmunity
+
+            def trusted_addresses():
+                tsk = getattr(self, "tsk", None)
+                out = set()
+                for peer in self.peers.list_all():
+                    node_id = getattr(peer, "node_id", "")
+                    if tsk is not None and node_id and tsk.is_trusted(node_id):
+                        out.add(str(peer.address))
+                return out
+
+            learner = AdaptiveImmunity(
+                self.root, self.journal, mandates=getattr(self, "mandates", None),
+                p2p=getattr(self, "p2p", None), trusted_addresses=trusted_addresses,
+            )
+            self.journal.add_listener(learner.observe)
+            self.adaptive_immunity = learner
+            lifecycle = getattr(self, "background_lifecycle", None)
+            if lifecycle is not None:
+                lifecycle.register("adaptive_immunity", learner.stop)
+        except Exception as exc:
+            self.adaptive_immunity = None
+            self.adaptive_immunity_error = type(exc).__name__
 
     def _on_canary_trip(self, kinds, where, direction):
         # Only the kinds and the place: the canary value itself is never logged.

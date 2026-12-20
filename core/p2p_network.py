@@ -159,6 +159,9 @@ class P2PNetwork:
         self.scope = INTERNET if scope == INTERNET else HOME
         # Canary watch (core/canaries.py), set by the Core when SIS is up.
         self.canary_watch = None
+        # Temporary immune blocks: host -> monotonic deadline (level-1 reflex).
+        self._immune_blocks = {}
+        self._immune_blocks_lock = threading.RLock()
         self.running = False
         self._lifecycle_lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -246,11 +249,42 @@ class P2PNetwork:
         except Exception:
             return False
 
+    def block_source(self, host, seconds):
+        """Temporarily refuse one address (immune reflex). Never this device."""
+        host = str(host or "").strip()
+        if not host or host.startswith("127.") or host in ("::1", "localhost"):
+            return False
+        seconds = max(1, min(int(seconds), 3600))
+        with self._immune_blocks_lock:
+            self._immune_blocks[host] = time.monotonic() + seconds
+            if len(self._immune_blocks) > 4096:
+                now = time.monotonic()
+                for key in [k for k, until in self._immune_blocks.items() if until <= now]:
+                    self._immune_blocks.pop(key, None)
+        return True
+
+    def unblock_source(self, host):
+        with self._immune_blocks_lock:
+            return self._immune_blocks.pop(str(host), None) is not None
+
+    def blocked_sources(self):
+        now = time.monotonic()
+        with self._immune_blocks_lock:
+            return {h: round(until - now) for h, until in self._immune_blocks.items() if until > now}
+
     def _source_in_scope(self, address, channel="tcp"):
-        """Home scope: refuse addresses outside the home network before any parsing."""
+        """Home scope and immune blocks: refuse before any parsing."""
+        host = address[0] if isinstance(address, tuple) else address
+        with self._immune_blocks_lock:
+            until = self._immune_blocks.get(str(host))
+        if until is not None:
+            if until > time.monotonic():
+                self._note_rejection("immune_block", address, channel=channel)
+                return False
+            with self._immune_blocks_lock:
+                self._immune_blocks.pop(str(host), None)
         if self.scope == INTERNET:
             return True
-        host = address[0] if isinstance(address, tuple) else address
         if is_home_address(host):
             return True
         self._note_rejection("outside_home_network", address, channel=channel)

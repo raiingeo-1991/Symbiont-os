@@ -356,6 +356,9 @@ class ImmunityMixin:
         flag = _core.os.getenv("SYMBIONT_IMMUNITY_AUTONOMOUS", "1").strip().lower()
         if flag in {"0", "false", "no", "off"}:
             return False
+        learner = getattr(self, "adaptive_immunity", None)
+        if learner is not None:
+            learner.start()
         return self.immunity_worker.start()
 
     def run_immunity_scan(
