@@ -306,6 +306,9 @@ class TrustedSecurityKernel:
 
         # Runtime (not persisted)
         self._loaded = False
+        # Called with the state path after every save; the Core uses it to
+        # refresh an external seal. It must not raise.
+        self.state_observer = None
 
         if auto_create:
             self._load_or_create()
@@ -376,6 +379,14 @@ class TrustedSecurityKernel:
         signature = self._sign_raw(_canonical(to_sign_safe))
         state["signature"] = signature
         _atomic_write(self.state_path, json.dumps(state, ensure_ascii=False, indent=2))
+        observer = getattr(self, "state_observer", None)
+        if observer is not None:
+            try:
+                observer(self.state_path)
+            except Exception:
+                # The state is already written; a stale seal is caught at the
+                # next start (fail closed, non-destructive).
+                pass
 
     def _load_state(self) -> None:
         try:

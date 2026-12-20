@@ -323,6 +323,17 @@ class LifecycleMixin:
                     "error": f"{type(exc).__name__}: {exc}",
                 }
 
+        # Immune Memory and SIS remember which journal events they hold
+        # evidence for. If those events are gone from the journal (or changed),
+        # the journal was rolled back or rewritten, even when its own hash
+        # chain and a recreated high-water mark look clean.
+        journal_link = None
+        if self.immune_memory is not None and valid:
+            try:
+                journal_link = self._journal_evidence_link()
+            except Exception as exc:
+                journal_link = {"valid": False, "error": f"{type(exc).__name__}: {exc}"}
+
         component_errors = bool(
             immune_memory_status["error"] or sis_integrity_status["error"]
         )
@@ -332,6 +343,7 @@ class LifecycleMixin:
             or sis_integrity_status.get("valid") is False
             or count_mismatch is True
             or (cross_check is not None and cross_check.get("valid") is False)
+            or (journal_link is not None and journal_link.get("valid") is False)
         )
 
         if integrity_failure:
@@ -363,9 +375,51 @@ class LifecycleMixin:
             "sis_integrity": sis_integrity_status,
             "evidence_count_mismatch": count_mismatch,
             "anchor_cross_check": cross_check,
+            "journal_evidence_link": journal_link,
             "evidence_delivery": evidence_delivery_status,
+            "permission_listener_errors": getattr(
+                getattr(self, "permissions", None), "listener_error_count", None
+            ),
         }
         return sss_status
+
+    def _journal_evidence_link(self, limit=20):
+        """Every evidence record delivered from the journal must still be there.
+
+        Evidence written by other sources (law approval, law checks, PGI) has no
+        journal event behind it and is skipped. Read-only.
+        """
+        from core.sss.evidence_domains import is_evidence_event_type
+
+        events = {
+            str(event.get("event_id")): str(event.get("hash"))
+            for event in self.journal.all_events()
+        }
+        missing, changed, checked = [], [], 0
+        for item in self.immune_memory.list_evidence():
+            details = item.get("details") or {}
+            from_journal = (
+                is_evidence_event_type(item.get("source_event_type"))
+                and isinstance(details, dict)
+                and details.get("event_type") == item.get("source_event_type")
+                and str(item.get("summary", "")).startswith("Observed Core ")
+            )
+            if not from_journal:
+                continue
+            checked += 1
+            known = events.get(str(item.get("source_event_id")))
+            if known is None:
+                missing.append(str(item.get("source_event_id")))
+            elif known != str(item.get("source_event_hash")):
+                changed.append(str(item.get("source_event_id")))
+        return {
+            "valid": not (missing or changed),
+            "evidence_checked": checked,
+            "missing_from_journal": len(missing),
+            "hash_changed": len(changed),
+            "missing_examples": missing[:limit],
+            "changed_examples": changed[:limit],
+        }
 
     def status(self):
         self.memory_integrity_status = self._memory_integrity_status()

@@ -11,6 +11,88 @@ from core.symbiont import _core
 
 class TSKMixin:
     TSK_PIN_EVENT = "tsk.enabled"
+    TSK_SEAL_FILE = "tsk_state.seal.json"
+    TSK_SEAL_EVENT = "tsk.seal_created"
+    TSK_SEAL_PURPOSE = "tsk-state-seal/1"
+
+    # ---------- SIS seal over tsk_state.json ----------
+    #
+    # tsk_state.json is signed with the private key stored in the same file, so
+    # its signature proves consistency, not origin: whoever can write the file
+    # can add a trusted node and sign again. The seal is an HMAC over the whole
+    # file with a key derived from the SIS anchor key (as for the memory seal),
+    # refreshed by the Core after every TSK save. Once created, its existence is
+    # recorded in the journal, so deleting the seal is a failure, not a reset.
+    # Same security domain caveat as SIS: this is not protection against an
+    # attacker who reads the SIS key too.
+
+    def _tsk_seal_key(self):
+        sis = getattr(self, "sis_integrity", None)
+        if sis is None:
+            return None
+        try:
+            return sis.derive_key(self.TSK_SEAL_PURPOSE)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _tsk_seal_mac(key, state_bytes):
+        digest = _core.hashlib.sha256(state_bytes).digest()
+        return _core.hmac.new(key, b"TSK-STATE-SEAL/1:" + digest, _core.hashlib.sha256).hexdigest()
+
+    def _write_tsk_seal(self, state_path=None):
+        key = self._tsk_seal_key()
+        if key is None:
+            self.tsk_seal_state = "unavailable"
+            return False
+        state_path = state_path or (self.root / "tsk_state.json")
+        try:
+            from core.utils import atomic_write
+            mac = self._tsk_seal_mac(key, state_path.read_bytes())
+            atomic_write(self.root / self.TSK_SEAL_FILE,
+                         _core.json.dumps({"version": "TSK-SEAL/1", "mac": mac}))
+            self.tsk_seal_state = "valid"
+            return True
+        except Exception as exc:
+            self.tsk_seal_state = "write_failed"
+            try:
+                self.journal.append("tsk.seal_write_failed", {"error_type": type(exc).__name__})
+            except Exception:
+                pass
+            return False
+
+    def _tsk_seal_was_created(self):
+        return any(e.get("type") == self.TSK_SEAL_EVENT for e in self.journal.all_events())
+
+    def _check_tsk_seal(self):
+        """Raise TSKPinError if tsk_state.json does not match its seal."""
+        key = self._tsk_seal_key()
+        if key is None:
+            self.tsk_seal_state = "unavailable"
+            return "unavailable"
+        seal_path = self.root / self.TSK_SEAL_FILE
+        if not seal_path.exists():
+            if self._tsk_seal_was_created():
+                self.tsk_seal_state = "missing"
+                raise _core.TSKPinError("TSK seal is missing although it was created")
+            # First start with a seal-aware Core: seal what the pin already verified.
+            self._seal_tsk_first_time()
+            return "created"
+        try:
+            doc = _core.json.loads(seal_path.read_text(encoding="utf-8"))
+            expected = self._tsk_seal_mac(key, (self.root / "tsk_state.json").read_bytes())
+            ok = isinstance(doc, dict) and _core.hmac.compare_digest(str(doc.get("mac", "")), expected)
+        except Exception:
+            ok = False
+        if not ok:
+            self.tsk_seal_state = "mismatch"
+            raise _core.TSKPinError("TSK state does not match its SIS seal")
+        self.tsk_seal_state = "valid"
+        return "valid"
+
+    def _seal_tsk_first_time(self):
+        if self._write_tsk_seal() and not self._tsk_seal_was_created():
+            self.journal.append(self.TSK_SEAL_EVENT, {"purpose": self.TSK_SEAL_PURPOSE})
 
     def _tsk_pin_from_journal(self):
         """Latest TSK pin from the verified journal, or None. Raises if journal is corrupt."""
@@ -121,6 +203,8 @@ class TSKMixin:
             })
         tsk = _core.TrustedSecurityKernel.from_core_secret(core_secret, root=self.root)
         self._verify_tsk_pin(tsk)
+        self._seal_tsk_first_time()
+        tsk.state_observer = self._write_tsk_seal
         self._attach_tsk(tsk)
         return self.tsk_status()
 
@@ -142,6 +226,7 @@ class TSKMixin:
             "enabled": self.tsk is not None,
             "state_file": state_exists,
             "initialization_error": self.tsk_initialization_error,
+            "seal": getattr(self, "tsk_seal_state", None),
         }
         try:
             pin = self._tsk_pin_from_journal()

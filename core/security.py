@@ -76,9 +76,12 @@ class ReplayGuard:
 
         if timestamp is not None:
             try:
-                if abs(now - float(timestamp)) > self.ttl:
-                    return False
+                moment = float(timestamp)
             except (TypeError, ValueError):
+                return False
+            # NaN compares False with everything, so abs(now - nan) > ttl
+            # would let a NaN timestamp pass as fresh. Infinity is not a time.
+            if not math.isfinite(moment) or abs(now - moment) > self.ttl:
                 return False
 
         with self._lock:
@@ -219,11 +222,15 @@ class SecurityManager:
 
     VERSION = "SMSA/1"
 
-    def __init__(self):
+    def __init__(self, data_dir="symbiont_data"):
+        # data_dir keeps the signing key and the audit log together with the
+        # rest of this Symbiont's state, whatever the current directory is.
+        data_dir = Path(data_dir)
+        self.data_dir = data_dir
         self.capabilities = CapabilityGate()
         self.replay = ReplayGuard()
-        self.signer = MessageSigner()
-        self.audit = AuditLog()
+        self.signer = MessageSigner(data_dir / "security.key")
+        self.audit = AuditLog(data_dir / "security_audit.jsonl")
         self.integrity = IntegrityMonitor()
 
     def authorize(self, capability):
@@ -286,8 +293,8 @@ class SecurityManager:
             return False
 
 
-def get_security():
-    return SecurityManager()
+def get_security(data_dir="symbiont_data"):
+    return SecurityManager(data_dir)
 
 # ============================================================
 # SMSA — Persistent Owner Policy
@@ -573,7 +580,13 @@ class ModuleRegistry:
         if not module or not module.get("enabled"):
             return False
 
-        return capability in module.get("capabilities", [])
+        if capability not in module.get("capabilities", []):
+            return False
+
+        # A module enabled earlier must not outlive the owner's decision:
+        # the capability is checked again at the moment of use.
+        gate = getattr(self.security, "capabilities", None)
+        return bool(gate is not None and gate.allowed(capability))
 
 
 def get_module_registry(security=None):
@@ -587,7 +600,10 @@ class SMSA:
     VERSION = "SMSA/1.0"
 
     def __init__(self, policy_path="symbiont_data/security_policy.json"):
-        self.security = get_security()
+        # Key, audit log and module list live next to the policy file, so the
+        # Symbiont keeps one identity no matter where it was started from.
+        data_dir = Path(policy_path).parent
+        self.security = get_security(data_dir)
         self.policy = SecurePolicy(policy_path)
 
         # SMSA policy and SecurityManager must use the same
@@ -595,7 +611,7 @@ class SMSA:
         # SMSA and OwnerPolicy on one authorization state.
         self.security.capabilities = self.policy.gate
 
-        self.modules = ModuleRegistry(self.security)
+        self.modules = ModuleRegistry(self.security, data_dir / "modules.json")
         self.network = ZeroTrustNetwork(self.security)
         self.integrity = self.security.integrity
         self.audit = self.security.audit

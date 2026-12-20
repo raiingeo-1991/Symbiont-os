@@ -1082,6 +1082,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         # (enable_tsk_from_phrase).
         self.tsk = None
         self.tsk_initialization_error = None
+        self.tsk_seal_state = None
         if TrustedSecurityKernel is not None:
             try:
                 tsk_state_path = self.root / "tsk_state.json"
@@ -1089,6 +1090,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
                     candidate = TrustedSecurityKernel(root=self.root, auto_create=False)
                     candidate._load_state()
                     self._verify_tsk_pin(candidate)
+                    self._check_tsk_seal()
+                    candidate.state_observer = self._write_tsk_seal
                     self._attach_tsk(candidate)
             except Exception as exc:
                 self.tsk = None

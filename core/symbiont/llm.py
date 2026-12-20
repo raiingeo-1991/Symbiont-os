@@ -10,6 +10,60 @@ import re
 from core.symbiont import _core
 
 
+class RemoteLLMGuard:
+    """A remote LLM that asks the owner's permission on every single call.
+
+    Revoking ``external_ai`` detaches remote providers through a permission
+    listener. This guard is the second line: whoever still holds the provider
+    (cognition, SCE, tools, a worker) cannot reach the remote host once the
+    permission is gone, even if that detach failed half-way.
+    """
+
+    def __init__(self, provider, allowed, on_block=None):
+        object.__setattr__(self, "_provider", provider)
+        object.__setattr__(self, "_allowed", allowed)
+        object.__setattr__(self, "_on_block", on_block)
+
+    def _permitted(self, what):
+        try:
+            if self._allowed():
+                return True
+        except Exception:
+            pass
+        if self._on_block is not None:
+            try:
+                self._on_block(what)
+            except Exception:
+                pass
+        return False
+
+    def is_available(self):
+        return self._permitted("is_available") and self._provider.is_available()
+
+    def chat(self, *args, **kwargs):
+        if not self._permitted("chat"):
+            return None
+        return self._provider.chat(*args, **kwargs)
+
+    def list_models(self):
+        if not self._permitted("list_models"):
+            return []
+        return self._provider.list_models()
+
+    @property
+    def guarded_provider(self):
+        return self._provider
+
+    def __getattr__(self, name):
+        return getattr(self._provider, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._provider, name, value)
+
+    def __repr__(self):
+        return f"RemoteLLMGuard({self._provider!r})"
+
+
 class LLMMixin:
     LLM_KEY_ENV_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 
@@ -34,6 +88,28 @@ class LLMMixin:
         permissions = getattr(self, "permissions", None)
         return bool(permissions is not None and permissions.check("external_ai"))
 
+    def _llm_guard_blocked(self, what):
+        self._llm_error = "Удалённая LLM заблокирована: разрешение external_ai не предоставлено"
+        if getattr(self, "_llm_block_logged", False):
+            return
+        self._llm_block_logged = True
+        try:
+            self.journal.append("llm.external_call_blocked", {"call": str(what)})
+        except Exception:
+            pass
+
+    def _llm_for_consumers(self, provider):
+        """What cognition and tools receive: remote providers come guarded."""
+        if provider is None or self._llm_is_local_url(getattr(provider, "url", "")):
+            return provider
+        self._llm_block_logged = False
+        return RemoteLLMGuard(provider, self._llm_external_ai_allowed, self._llm_guard_blocked)
+
+    def _attach_llm(self, provider):
+        consumer = self._llm_for_consumers(provider)
+        self._tool_llm_adapter.set_provider(consumer)
+        self.mind.connect_llm(consumer)
+
     def _detach_remote_llm(self, reason="permission_revoked"):
         """Stop runtime use of a remote provider without erasing owner config."""
         provider = getattr(self, "llm_provider", None)
@@ -41,12 +117,25 @@ class LLMMixin:
             return False
         self.llm_provider = None
         self._llm_key_env = ""
+        # Each holder is detached on its own: one failure must not leave the
+        # others connected. The guard on remote providers covers what is left.
+        failures = []
         adapter = getattr(self, "_tool_llm_adapter", None)
         if adapter is not None:
-            adapter.set_provider(None)
+            try:
+                adapter.set_provider(None)
+            except Exception as exc:
+                failures.append(f"tools: {type(exc).__name__}")
         mind = getattr(self, "mind", None)
         if mind is not None:
-            mind.connect_llm(None)
+            try:
+                mind.connect_llm(None)
+            except Exception as exc:
+                failures.append(f"mind: {type(exc).__name__}")
+                try:
+                    mind.llm = None
+                except Exception:
+                    pass
         self._llm_error = "Удалённая LLM отключена: разрешение external_ai не предоставлено"
         try:
             from urllib.parse import urlparse
@@ -54,6 +143,7 @@ class LLMMixin:
                 "host": urlparse(getattr(provider, "url", "")).hostname or "",
                 "model": getattr(provider, "model", ""),
                 "reason": str(reason),
+                "detach_failures": failures,
             })
         except Exception:
             pass
@@ -121,13 +211,11 @@ class LLMMixin:
                 if max_tokens is not None: kwargs["max_tokens"] = max_tokens
                 if temperature is not None: kwargs["temperature"] = temperature
                 self.llm_provider = _core.OpenAIProvider(url=url, model=model, **kwargs)
-                self._tool_llm_adapter.set_provider(self.llm_provider)
-                self.mind.connect_llm(self.llm_provider)
+                self._attach_llm(self.llm_provider)
             elif provider == "ollama":
                 self.llm_provider = _core.OllamaProvider(url=url, model=model,
                                                    max_tokens=max_tokens, temperature=temperature)
-                self._tool_llm_adapter.set_provider(self.llm_provider)
-                self.mind.connect_llm(self.llm_provider)
+                self._attach_llm(self.llm_provider)
                 self._llm_error = None
         except Exception:
             pass
@@ -175,8 +263,7 @@ class LLMMixin:
             if p.is_available():
                 self.llm_provider = p
                 self._llm_key_env = api_key_env
-                self._tool_llm_adapter.set_provider(p)
-                self.mind.connect_llm(p)
+                self._attach_llm(p)
                 self._save_llm_config("openai", url, model, self._llm_settings())
                 self._llm_error = None
                 self._llm_event("llm.connected", url, model, api_key_env)
@@ -188,8 +275,7 @@ class LLMMixin:
         if not p.is_available():
             return False, f"LLM недоступен по {url}"
         self.llm_provider = p
-        self._tool_llm_adapter.set_provider(p)
-        self.mind.connect_llm(p)
+        self._attach_llm(p)
         self._llm_key_env = ""
         self._save_llm_config("ollama", url, model, self._llm_settings())
         self._llm_error = None

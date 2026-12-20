@@ -29,6 +29,10 @@ class PermissionGate:
         self.lock = threading.RLock()
         self.values = dict(self.DEFAULTS)
         self._listeners = []
+        # A listener failure never changes a permission, but it must not
+        # vanish either: it is counted and kept for status and the journal.
+        self.listener_error_count = 0
+        self.last_listener_error = None
 
     def add_listener(self, listener):
         with self.lock:
@@ -38,9 +42,18 @@ class PermissionGate:
         for listener in tuple(self._listeners):
             try:
                 listener(cap, value)
-            except Exception:
-                # External observers must never break Core permissions.
-                pass
+            except Exception as exc:
+                # External observers must never break Core permissions, and the
+                # permission itself is already set. Record the failure instead
+                # of hiding it; every other listener still runs.
+                with self.lock:
+                    self.listener_error_count += 1
+                    self.last_listener_error = {
+                        "capability": str(cap),
+                        "value": bool(value),
+                        "listener": getattr(listener, "__qualname__", repr(listener)),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
 
     def allow(self, cap):
         with self.lock:
