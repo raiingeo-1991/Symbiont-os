@@ -52,3 +52,9 @@ def forms_of(word: str) -> tuple[str, ...]:
                 forms.setdefault(form.word.replace("ё", "е"))
     forms.pop(word, None)
     return tuple(forms)[:MAX_FORMS]
+
+
+def same_word(first: str, second: str) -> bool:
+    """Формы одного слова: «ребёнок» и «дети». Без словаря — всегда False."""
+    second = str(second or "").lower().replace("ё", "е")
+    return second in forms_of(str(first or "").lower())

@@ -86,3 +86,21 @@ def test_search_works_without_the_dictionary(vault, monkeypatch):
 def test_strange_queries_do_not_break_the_search(vault, query):
     old_memory(vault, "Дети поехали к бабушке")
     vault.search(query, mark=False)
+
+
+@pytest.mark.parametrize("told,asked", [
+    ("Дети поехали к бабушке", "где был ребёнок?"),
+    ("Сосед Пётр принёс мёд", "что принёс Пётр?"),
+    ("Гулял с псом у реки", "где гулял пёс?"),
+])
+def test_owner_is_answered_in_conversation_without_a_model(tmp_path, monkeypatch, told, asked):
+    pytest.importorskip("pymorphy3")
+    monkeypatch.chdir(tmp_path)
+    from symbiont_core import Symbiont
+    sym = Symbiont(root=tmp_path / "sym", show_recovery_phrase=False)
+    try:
+        sym.converse(told)
+        assert told in sym.converse(asked)["response"]
+        assert "этого нет" in sym.converse("где лежит паспорт?")["response"]
+    finally:
+        sym.close()

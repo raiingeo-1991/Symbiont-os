@@ -265,9 +265,7 @@ Controlled Evolution
 
 ## Current Development Line
 
-Canonical source-of-truth:
-
-`~/Symbiont-Continuum`
+Основная линия: ветка `main` репозитория [Symbiont-os](https://github.com/raiingeo-1991/Symbiont-os).
 
 Статус проекта: experimental / actively developed.
 

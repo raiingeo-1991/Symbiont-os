@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core import empathy as empathy_engine
+from core import word_forms
 from core.constants import MAX_MEMORY_RESULTS, PROMPT_MEMORIES
 from core.utils import now_iso
 
@@ -1120,7 +1121,8 @@ class CognitiveEngine:
             if self._is_echo(m, request) or lr.is_question(m.text):
                 continue
             words = [w for _, w in lr.content_words(lr.tokens(m.text))]
-            score = sum(1 for a in asked if any(lr.word_match(a, b) for b in words))
+            score = sum(1 for a in asked if any(
+                lr.word_match(a, b) or word_forms.same_word(a, b) for b in words))
             if score:
                 pool.append((score, m))
         pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)
