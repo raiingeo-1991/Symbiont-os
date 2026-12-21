@@ -83,7 +83,7 @@ def test_cognitive_retrieval_adds_v2_context_without_duplicates(tmp_path):
         base_record = vault.get_by_id(base_id)
         # Isolate the integration behavior: canonical search supplies one
         # result, while the associative index supplies an additional result.
-        vault.search = lambda _query, limit=12: [base_record]
+        vault.search = lambda _query, limit=12, **kwargs: [base_record]
         vault.important = lambda _limit=5: []
 
         runtime = MemoryV2Runtime(vault, enabled=True, shadow=True)
@@ -105,7 +105,7 @@ def test_disabled_v2_preserves_vault_only_retrieval(tmp_path):
     try:
         memory_id = vault.remember("Каноническая память Symbiont")
         record = vault.get_by_id(memory_id)
-        vault.search = lambda _query, limit=12: [record]
+        vault.search = lambda _query, limit=12, **kwargs: [record]
         vault.important = lambda _limit=5: []
         runtime = MemoryV2Runtime(vault, enabled=False, shadow=True)
         mind = CognitiveEngine(vault, ContextBus(), EventJournal(tmp_path / "mind.log"), memory_v2=runtime)

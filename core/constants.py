@@ -21,6 +21,7 @@ SMSA_PERMISSION_MAP = {
 CORE_VERSION = "11.0"
 ROOT_DIR = Path("symbiont_data")
 MAX_MEMORY_RESULTS = 12
+PROMPT_MEMORIES = 8  # сколько найденных воспоминаний видит модель
 DEFAULT_FOOD_BUDGET = 10.0
 CURRENCY = "SYM"
 DECAY_PER_DAY = 0.15

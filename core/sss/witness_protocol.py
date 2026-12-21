@@ -10,12 +10,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import subprocess
-import tempfile
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Mapping
+
+from core.crypto_protocol import SCP1
 
 PROTOCOL_VERSION = "IH-WITNESS/1"
 _ALLOWED_VERDICTS = frozenset({"ACCEPT", "REJECT"})
@@ -42,26 +41,8 @@ def _is_hex_digest(value: object) -> bool:
 def _verify_ed25519(public_key_pem: bytes, payload: bytes, signature_b64: str) -> bool:
     try:
         signature = base64.b64decode(signature_b64, validate=True)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            public_path = root / "public.pem"
-            payload_path = root / "payload.bin"
-            signature_path = root / "signature.bin"
-            public_path.write_bytes(public_key_pem)
-            payload_path.write_bytes(payload)
-            signature_path.write_bytes(signature)
-            result = subprocess.run(
-                [
-                    "openssl", "pkeyutl", "-verify", "-pubin", "-inkey",
-                    str(public_path), "-rawin", "-in", str(payload_path),
-                    "-sigfile", str(signature_path),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-            return result.returncode == 0
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return SCP1._openssl_verify(public_key_pem, signature, payload)
+    except (OSError, ValueError):
         return False
 
 
