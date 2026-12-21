@@ -53,10 +53,16 @@ A remote model is blocked until the owner allows it with `permission allow exter
 ## How memory works
 
 - **The best match comes first.** Results are ranked against the strongest match of the search.
+  Asking questions never makes an unrelated memory heavier.
 - **Old memories fade but do not vanish.** Newer ones come first; a memory that matches your
   question can be found at any age. Principles, preferences and rules do not fade.
-- **The model sees dates.** Up to eight related memories go into the prompt, each with its day,
-  so "yesterday" keeps its meaning. Symbiont's own replies are never passed off as your memories.
+- **The model sees what matched and what is merely nearby.** Up to eight memories go into the
+  prompt, each with its day, so "yesterday" keeps its meaning. Symbiont's own replies are never
+  passed off as your memories.
+- **A partial match is called partial.** Without a model it says "I don't remember exactly, the
+  closest is…" instead of presenting a similar memory as the answer.
+- **Only you are answered from your memory.** A task from another Symbiont is done without it, and
+  nothing in that task becomes your memory or your rule.
 - **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».
 
 ## The idea

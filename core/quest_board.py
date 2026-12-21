@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from core.constants import BATTERY_MIN, CURRENCY
 from core.utils import now_iso
-from core.provenance import guard as _provenance_guard
+from core.provenance import PEER as _PEER, acting_as as _acting_as, guard as _provenance_guard
 
 
 @dataclass
@@ -608,7 +608,9 @@ class QuestBoard:
             # The durable SQLite claim remains started: fail closed on retry.
             raise
         self._incoming_status[str(quest_id)] = "started"
-        result = self.context.think(desc)
+        # Слова соседа — задание, а не разговор с владельцем: память ему не открывается.
+        with _acting_as(_PEER):
+            result = self.context.think(desc)
         self.context.remember(
             f"Выполнен квест от {sender[:12]}: {packet.get('title')}",
             kind="quest", importance=6, source="p2p")

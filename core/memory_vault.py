@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime, timezone
 
 from core import word_forms
-from core.constants import DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST
+from core.constants import (
+    DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST, RECALL_LIMIT,
+)
 from core.memory_record import MemoryRecord
 from core.utils import human_ago, now_iso, seconds_ago
 
@@ -296,7 +298,9 @@ class MemoryVault:
     NO_DECAY_KINDS = frozenset({"rule", "principle", "preference"})
 
     def _decay(self, row):
-        try: imp = float(row["importance"]); rc = float(row["recall_count"] or 0) * RECALL_BOOST
+        # Вспоминания прибавляют вес, но не без конца: иначе через месяц разговоров
+        # несколько частых записей перевесили бы любое точное совпадение.
+        try: imp = float(row["importance"]); rc = min(float(row["recall_count"] or 0) * RECALL_BOOST, RECALL_LIMIT)
         except Exception: imp = float(row["importance"]); rc = 0.0
         try:
             if str(row["kind"]).lower() in self.NO_DECAY_KINDS:
@@ -542,7 +546,7 @@ class MemoryVault:
             boost += 5.0
         # A recently recalled memory is more useful, but this stays below the
         # semantic-kind boosts so identity/open-loop memories remain visible.
-        boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, 3.0)
+        boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, RECALL_LIMIT)
         return boost
 
     def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True,
@@ -552,6 +556,10 @@ class MemoryVault:
         Угасание меняет только порядок: запись, совпавшая со словами запроса, находится
         всегда, сколько бы ей ни было лет. min_weight отсекает лишь важные записи,
         добавленные без совпадения. exclude_sources — источники, которые не нужны.
+
+        Записи, которые подошли к вопросу хотя бы вполовину так же хорошо, как лучшая,
+        идут раньше остальных, и только они отмечаются как вспомненные. Важная, но
+        посторонняя запись может попасть в конец списка, но тяжелее от этого не станет.
         """
         skip_sources = {str(source) for source in exclude_sources}
         fts_query = self._fts_query(query)
@@ -616,7 +624,7 @@ class MemoryVault:
                     fts_score = max(0.0, 10.0 * (-raw_bm25) / best_bm25)
 
                 score = fts_score + w + self._ranking_boost(row, query)
-                scored.append((score, row))
+                scored.append((matched and fts_score >= 5.0, score, row))
 
         else:
             for row in rows:
@@ -643,16 +651,16 @@ class MemoryVault:
                     continue
 
                 score = fts_score + w + self._ranking_boost(row, query)
-                scored.append((score, row))
+                scored.append((True, score, row))
 
         scored.sort(
-            key=lambda x: (x[0], x[1]["updated_at"]),
+            key=lambda x: (x[0], x[1], x[2]["updated_at"]),
             reverse=True,
         )
 
         out = []
-        for _, row in scored[:limit]:
-            if mark:
+        for fits, _, row in scored[:limit]:
+            if mark and fits:
                 self.mark_recall(row["memory_id"])
             out.append(self._to_record(row))
 

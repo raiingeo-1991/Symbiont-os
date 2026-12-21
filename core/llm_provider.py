@@ -17,7 +17,11 @@ class LLMProvider:
 
 class OllamaProvider(LLMProvider):
     name = "ollama"
-    def __init__(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL, max_tokens=None, temperature=None):
+    can_think = True
+    def __init__(self, url=DEFAULT_LLM_URL, model=DEFAULT_LLM_MODEL, max_tokens=None, temperature=None,
+                 thinking=False):
+        self.thinking = bool(thinking)
+        self.last_problem = None    # почему последний chat не дал ответа
         self.url = url.rstrip("/"); self.model = model
         # None = настройки самой Ollama (как было раньше).
         self.max_tokens = max_tokens; self.temperature = temperature
@@ -45,8 +49,12 @@ class OllamaProvider(LLMProvider):
         if not d: return []
         return [m.get("name", "?") for m in d.get("models", [])]
 
-    def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None):
+    def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None, think=None):
         payload = {"model": self.model, "messages": messages, "stream": False}
+        # Размышления тратят тот же лимит, что и ответ: по умолчанию отвечаем сразу.
+        think = self.thinking if think is None else bool(think)
+        if not think: payload["think"] = False
+        self.last_problem = None
         options = {}
         n = self.max_tokens if max_tokens is None else max_tokens
         t = self.temperature if temperature is None else temperature
@@ -54,5 +62,10 @@ class OllamaProvider(LLMProvider):
         if t is not None: options["temperature"] = t
         if options: payload["options"] = options
         d = self._post("/api/chat", payload, timeout)
-        if not d: return None
-        return d.get("message", {}).get("content", "")
+        if not d:
+            self.last_problem = "no_answer"
+            return None
+        answer = d.get("message", {}).get("content", "")
+        if not str(answer).strip():
+            self.last_problem = "limit" if d.get("done_reason") == "length" else "no_answer"
+        return answer

@@ -183,6 +183,7 @@ class LLMMixin:
         return {
             "max_tokens": getattr(p, "max_tokens", None),
             "temperature": getattr(p, "temperature", None),
+            "thinking": bool(getattr(p, "thinking", False)),
             "api_key_env": getattr(self, "_llm_key_env", ""),
         }
 
@@ -221,6 +222,7 @@ class LLMMixin:
                 self._check_llm_settings(max_tokens, temperature)
             except ValueError:
                 max_tokens = temperature = None
+            thinking = d.get("thinking") is True
             key_env = d.get("api_key_env") or ""
             if key_env and not self.LLM_KEY_ENV_RE.match(key_env):
                 return
@@ -230,14 +232,15 @@ class LLMMixin:
                 return
             self._llm_key_env = key_env
             if provider == "openai":
-                kwargs = {"api_key": api_key}
+                kwargs = {"api_key": api_key, "thinking": thinking}
                 if max_tokens is not None: kwargs["max_tokens"] = max_tokens
                 if temperature is not None: kwargs["temperature"] = temperature
                 self.llm_provider = _core.OpenAIProvider(url=url, model=model, **kwargs)
                 self._attach_llm(self.llm_provider)
             elif provider == "ollama":
                 self.llm_provider = _core.OllamaProvider(url=url, model=model,
-                                                   max_tokens=max_tokens, temperature=temperature)
+                                                   max_tokens=max_tokens, temperature=temperature,
+                                                   thinking=thinking)
                 self._attach_llm(self.llm_provider)
                 self._llm_error = None
         except Exception:
@@ -305,8 +308,8 @@ class LLMMixin:
         self._llm_event("llm.connected", url, model)
         return True, f"Ollama: {url} / {model}"
 
-    def llm_configure(self, max_tokens=None, temperature=None):
-        """Изменить длину ответа и температуру подключённого LLM."""
+    def llm_configure(self, max_tokens=None, temperature=None, thinking=None):
+        """Изменить длину ответа, температуру и размышления подключённого LLM."""
         if self.llm_provider is None:
             raise ValueError("LLM не подключён: сначала llm on <url> <model>")
         self._check_llm_settings(max_tokens, temperature)
@@ -315,6 +318,8 @@ class LLMMixin:
             p.max_tokens = max_tokens
         if temperature is not None:
             p.temperature = float(temperature)
+        if thinking is not None:
+            p.thinking = bool(thinking)
         self._save_llm_config(p.name, getattr(p, "url", ""), getattr(p, "model", ""),
                               self._llm_settings())
         return self._llm_settings()
@@ -355,6 +360,8 @@ class LLMMixin:
             "model": getattr(self.llm_provider, "model", "?"),
             "max_tokens": settings["max_tokens"],
             "temperature": settings["temperature"],
+            "thinking": settings["thinking"],
+            "last_problem": getattr(self.llm_provider, "last_problem", None),
             "api_key_env": settings["api_key_env"] or None,
             "api_key_loaded": bool(getattr(self.llm_provider, "has_api_key", False)),
         }

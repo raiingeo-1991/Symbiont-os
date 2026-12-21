@@ -1640,6 +1640,7 @@ class Shell:
             top = links[0]
             print(f"\n  [связь: «{top['with'].text[:50]}», "
                   f"общее: {', '.join(top['common'][:3])}]")
+        if result.get("model_note"): print(f"\n  [{result['model_note']}]")
         print(f"\n  [источник: {result['source']}]"); print(); return True
 
     def _cmd_remember(self, arg):
@@ -1803,10 +1804,13 @@ class Shell:
                 if self.sym.llm_provider is None:
                     print("LLM не подключён."); return True
                 print(json.dumps(self.sym._llm_settings(), ensure_ascii=False, indent=2)); return True
-            if len(parts) != 3 or parts[1].lower() not in ("max_tokens", "temperature"):
-                print("llm настройка [max_tokens <число> | temperature <число>]"); return True
+            if len(parts) != 3 or parts[1].lower() not in ("max_tokens", "temperature", "думать"):
+                print("llm настройка [max_tokens <число> | temperature <число> | думать да/нет]"); return True
             try:
-                if parts[1].lower() == "max_tokens":
+                if parts[1].lower() == "думать":
+                    if parts[2].lower() not in ("да", "нет"): raise ValueError("думать да или думать нет")
+                    settings = self.sym.llm_configure(thinking=parts[2].lower() == "да")
+                elif parts[1].lower() == "max_tokens":
                     settings = self.sym.llm_configure(max_tokens=int(parts[2]))
                 else:
                     settings = self.sym.llm_configure(temperature=float(parts[2].replace(",", ".")))
@@ -1818,7 +1822,8 @@ class Shell:
             if self.sym.llm_provider is None: print("LLM не подключён."); return True
             m = self.sym.llm_provider.list_models(); print("Модели:", m if m else "(нет)"); return True
         print("llm [status | on <url> <model> [ключ=ПЕРЕМЕННАЯ] | off | models | "
-              "настройка [max_tokens N | temperature T]]"); return True
+              "настройка [max_tokens N | temperature T | думать да/нет]]\n"
+              "Подумать дольше над одним вопросом: начни его со слова «Подумай»."); return True
 
     def _cmd_name(self, arg):
         if not arg: print(f"Имя: {self.sym.profile.name()}"); return True
@@ -2887,6 +2892,7 @@ class Shell:
         print(); print(result["response"])
         if links and links[0]["strength"] >= 0.5:
             print(f"\n  [связь: «{links[0]['with'].text[:50]}»]")
+        if result.get("model_note"): print(f"\n  [{result['model_note']}]")
         print(); return True
 
     def help(self):
