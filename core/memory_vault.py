@@ -8,6 +8,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+from core import word_forms
 from core.constants import DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST
 from core.memory_record import MemoryRecord
 from core.utils import human_ago, now_iso, seconds_ago
@@ -509,8 +510,17 @@ class MemoryVault:
         # FTS5 MATCH is deliberately built from simple prefix tokens so normal
         # conversational text does not accidentally become FTS syntax.
         import re
-        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower().replace("ё", "е"), flags=re.UNICODE)
-        return " OR ".join(f'"{self._search_stem(t)}"*' for t in tokens[:12])
+        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower(), flags=re.UNICODE)
+        terms = []
+        for token in tokens[:12]:
+            # Индекс различает «ё» и «е», а люди пишут и так и так: ищем оба написания.
+            spellings = dict.fromkeys((token, token.replace("ё", "е")))
+            stems = [self._search_stem(spelling) for spelling in spellings]
+            terms.extend(f'"{stem}"*' for stem in stems)
+            # Формы, которых не находит основа: «ребенок» → «дети», «пес» → «псом».
+            terms.extend(f'"{form}"' for form in word_forms.forms_of(token)
+                         if not form.startswith(tuple(stems)))
+        return " OR ".join(dict.fromkeys(terms))
 
     @staticmethod
     def _search_stem(token):
