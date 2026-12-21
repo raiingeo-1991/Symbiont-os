@@ -304,6 +304,13 @@ class TrustedSecurityKernel:
         self._experience = ExperienceDigest()
         # Keep identities from different subsystems as separate, non-destructive records.
         self._identity_bindings: List[Dict[str, Any]] = []
+        # Witness authority is separate from ordinary peer trust.
+        self._witness_authorities: Dict[str, Dict[str, Any]] = {}
+        # Monotonic generation for the signed witness-authority registry.
+        self._witness_registry_version = 0
+        # Owner-confirmed checkpoint enrollment is part of the signed TSK state.
+        # It prevents silent local re-enrollment while this TSK state remains trusted.
+        self._checkpoint_enrollment: Optional[Dict[str, Any]] = None
 
         # Runtime (not persisted)
         self._loaded = False
@@ -368,6 +375,15 @@ class TrustedSecurityKernel:
             "capabilities": dict(self._capabilities),
             "experience": asdict(self._experience),
             "identity_bindings": list(self._identity_bindings),
+            "witness_authorities": {
+                witness_id: dict(record)
+                for witness_id, record in self._witness_authorities.items()
+            },
+            "witness_registry_version": self._witness_registry_version,
+            "checkpoint_enrollment": (
+                dict(self._checkpoint_enrollment)
+                if self._checkpoint_enrollment is not None else None
+            ),
             "created_or_updated": _now_iso(),
         }
 
@@ -463,6 +479,17 @@ class TrustedSecurityKernel:
         # Older signed states predate identity_bindings; keep them readable.
         bindings = raw.get("identity_bindings", [])
         self._identity_bindings = list(bindings) if isinstance(bindings, list) else []
+        self._witness_authorities = self._validate_witness_authorities(
+            raw.get("witness_authorities", {})
+        )
+        registry_version = raw.get("witness_registry_version", 0)
+        if (not isinstance(registry_version, int) or isinstance(registry_version, bool)
+                or registry_version < 0):
+            raise TSKIntegrityError("TSK witness registry version is invalid")
+        self._witness_registry_version = registry_version
+        self._checkpoint_enrollment = self._validate_checkpoint_enrollment(
+            raw.get("checkpoint_enrollment")
+        )
         self._loaded = True
 
     @staticmethod
@@ -762,6 +789,491 @@ class TrustedSecurityKernel:
         return True
 
     # ----------------------------------------------------------
+    # Owner-confirmed checkpoint enrollment
+    # ----------------------------------------------------------
+
+    @staticmethod
+    def _validate_checkpoint_enrollment(value: Any) -> Optional[Dict[str, Any]]:
+        """Validate the signed enrollment record without silently repairing it."""
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise TSKIntegrityError("TSK checkpoint enrollment is invalid")
+        required_text = (
+            "status", "symbiont_id", "network_id", "checkpoint_id",
+            "checkpoint_hash", "policy_hash", "owner_confirmation_hash",
+            "enrolled_at",
+        )
+        if any(not isinstance(value.get(key), str) or not value[key].strip()
+               for key in required_text):
+            raise TSKIntegrityError("TSK checkpoint enrollment is incomplete")
+        if value.get("status") != "owner_confirmed":
+            raise TSKIntegrityError("TSK checkpoint enrollment status is invalid")
+        if value["symbiont_id"] == "" or value["checkpoint_id"] == "":
+            raise TSKIntegrityError("TSK checkpoint enrollment identity is invalid")
+        for key in ("checkpoint_hash", "policy_hash", "owner_confirmation_hash"):
+            digest = value[key].lower()
+            if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+                raise TSKIntegrityError(f"TSK checkpoint enrollment {key} is invalid")
+        epoch = value.get("policy_epoch")
+        if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
+            raise TSKIntegrityError("TSK checkpoint enrollment policy epoch is invalid")
+        if value["symbiont_id"] != value.get("root_node_id_at_enrollment"):
+            raise TSKIntegrityError("TSK checkpoint enrollment root identity mismatch")
+        return dict(value)
+
+    def get_checkpoint_enrollment(self) -> Optional[Dict[str, Any]]:
+        """Return the owner-confirmed enrollment record, if one exists."""
+        with self._lock:
+            return (dict(self._checkpoint_enrollment)
+                    if self._checkpoint_enrollment is not None else None)
+
+    def enroll_checkpoint_anchor(
+        self, *, network_id: str, checkpoint_id: str, checkpoint_hash: str,
+        policy_epoch: int, policy_hash: str, owner_confirmation: str,
+    ) -> bool:
+        """Permanently enroll this TSK root in a checkpoint trust context.
+
+        This records owner approval in the signed TSK state. It does not prove
+        independent freshness and cannot detect rollback of the entire TSK state
+        without an external monotonic anchor. Re-enrollment is never automatic.
+        """
+        _provenance_guard("tsk.enroll_checkpoint_anchor")
+        network_id = str(network_id).strip()
+        checkpoint_id = str(checkpoint_id).strip()
+        checkpoint_hash = str(checkpoint_hash).strip().lower()
+        policy_hash = str(policy_hash).strip().lower()
+        if not network_id or not checkpoint_id:
+            raise TSKError("Network ID and checkpoint ID are required")
+        for name, digest in (("checkpoint hash", checkpoint_hash), ("policy hash", policy_hash)):
+            if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+                raise TSKError(f"Invalid {name}")
+        if not isinstance(policy_epoch, int) or isinstance(policy_epoch, bool) or policy_epoch < 0:
+            raise TSKError("Invalid network policy epoch")
+        symbiont_id = self.node_id()
+        if not symbiont_id:
+            raise TSKError("TSK root identity is unavailable")
+        expected = (
+            f"ENROLL CHECKPOINT {checkpoint_id} HASH {checkpoint_hash} "
+            f"NETWORK {network_id} POLICY {policy_epoch}:{policy_hash} "
+            f"FOR SYMBIONT {symbiont_id}"
+        )
+        if not secrets.compare_digest(str(owner_confirmation), expected):
+            raise TSKError(f"Owner confirmation must exactly match: {expected}")
+        record = {
+            "status": "owner_confirmed",
+            "symbiont_id": symbiont_id,
+            "root_node_id_at_enrollment": symbiont_id,
+            "network_id": network_id,
+            "checkpoint_id": checkpoint_id,
+            "checkpoint_hash": checkpoint_hash,
+            "policy_epoch": policy_epoch,
+            "policy_hash": policy_hash,
+            "owner_confirmation_hash": _sha256(expected.encode("utf-8")),
+            "enrolled_at": _now_iso(),
+            "enrollment_version": 1,
+        }
+        with self._lock:
+            if self._checkpoint_enrollment is not None:
+                if self._checkpoint_enrollment == record:
+                    return True
+                # A different timestamp makes an otherwise identical repeat differ.
+                current = self._checkpoint_enrollment
+                same_binding = all(current.get(key) == record.get(key) for key in (
+                    "symbiont_id", "network_id", "checkpoint_id", "checkpoint_hash",
+                    "policy_epoch", "policy_hash", "owner_confirmation_hash",
+                ))
+                if same_binding:
+                    return True
+                raise TSKError("Checkpoint is already enrolled; owner-authorized recovery is required")
+            self._checkpoint_enrollment = record
+            self._experience.add_event(
+                "tsk.checkpoint_anchor_owner_enrolled",
+                {"network_id": network_id, "checkpoint_id": checkpoint_id},
+            )
+            self._save_state()
+        return True
+
+    # ----------------------------------------------------------
+    # Independent Witness Authority
+    # ----------------------------------------------------------
+
+    @staticmethod
+    def _witness_key_id(public_pem: bytes) -> str:
+        return "ed25519-" + hashlib.sha256(public_pem).hexdigest()[:24]
+
+    @staticmethod
+    def _witness_record_id(witness_id: str, key_id: str) -> str:
+        return f"{witness_id}:{key_id}"
+
+    @classmethod
+    def _validate_witness_authorities(cls, value: Any) -> Dict[str, Dict[str, Any]]:
+        """Validate key-version records and their TSK-root binding signatures.
+
+        Records from the first IH-02 registry had no stable TSK root binding.
+        They are retained for audit as legacy_unbound, but are never returned as
+        active verification keys. An owner must explicitly bind them again.
+        """
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise TSKIntegrityError("TSK witness authority registry is invalid")
+        validated: Dict[str, Dict[str, Any]] = {}
+        for storage_id, item in value.items():
+            if not isinstance(storage_id, str) or not storage_id.strip() or not isinstance(item, dict):
+                raise TSKIntegrityError("Invalid witness authority record")
+            required = ("witness_id", "network_id", "key_id", "public_key", "status")
+            if any(not isinstance(item.get(name), str) or not item[name].strip() for name in required):
+                raise TSKIntegrityError("Incomplete witness authority record")
+            witness_id = item["witness_id"]
+            key_id = item["key_id"]
+            record_id = cls._witness_record_id(witness_id, key_id)
+            if storage_id not in (witness_id, record_id):
+                raise TSKIntegrityError("Witness registry key does not match identity and key version")
+            try:
+                public_pem = base64.b64decode(item["public_key"], validate=True)
+            except Exception as exc:
+                raise TSKIntegrityError("Invalid witness public key encoding") from exc
+            scopes = item.get("allowed_scopes")
+            if (not isinstance(scopes, list) or not scopes or
+                any(not isinstance(scope, str) or not scope.strip() for scope in scopes) or
+                len(set(scopes)) != len(scopes)):
+                raise TSKIntegrityError("Invalid witness authority scopes")
+
+            record = dict(item)
+            # Legacy records cannot prove that a changeable NodeIdentity key belongs
+            # to the permanent TSK identity. Preserve, but do not activate them.
+            if not all(name in item for name in (
+                "root_public_key", "root_binding_payload", "root_binding_signature"
+            )):
+                record["status"] = "legacy_unbound"
+                record["legacy_status"] = item.get("status", "unknown")
+                record["valid_from"] = int(item.get("valid_from", 0) or 0)
+                record["valid_until"] = item.get("valid_until")
+                validated[record_id] = record
+                continue
+
+            try:
+                root_public = base64.b64decode(item["root_public_key"], validate=True)
+                binding_payload = item["root_binding_payload"]
+                binding_signature = item["root_binding_signature"]
+            except Exception as exc:
+                raise TSKIntegrityError("Invalid witness root binding material") from exc
+            if _Ed25519.node_id_from_public(root_public) != witness_id:
+                raise TSKIntegrityError("Witness ID does not match permanent TSK root key")
+            if not isinstance(binding_payload, dict) or not isinstance(binding_signature, str):
+                raise TSKIntegrityError("Malformed witness root binding")
+            if (binding_payload.get("witness_id") != witness_id or
+                binding_payload.get("key_id") != key_id or
+                binding_payload.get("network_id") != item["network_id"] or
+                binding_payload.get("public_key") != item["public_key"] or
+                binding_payload.get("allowed_scopes") != scopes or
+                binding_payload.get("valid_from") != item.get("valid_from")):
+                raise TSKIntegrityError("Witness root binding does not match key record")
+            if not _Ed25519.verify(root_public, _canonical(binding_payload), binding_signature):
+                raise TSKIntegrityError("Witness root binding signature invalid")
+            if key_id != cls._witness_key_id(public_pem):
+                raise TSKIntegrityError("Witness key ID does not match public key")
+            status = item.get("status")
+            if status not in ("active", "retired", "revoked"):
+                raise TSKIntegrityError("Invalid witness key status")
+            valid_from = item.get("valid_from")
+            valid_until = item.get("valid_until")
+            if not isinstance(valid_from, int) or isinstance(valid_from, bool) or valid_from < 0:
+                raise TSKIntegrityError("Invalid witness key validity start")
+            if valid_until is not None and (
+                not isinstance(valid_until, int) or isinstance(valid_until, bool) or valid_until <= valid_from
+            ):
+                raise TSKIntegrityError("Invalid witness key validity end")
+            if status in ("retired", "revoked") and valid_until is None:
+                raise TSKIntegrityError("Inactive witness key lacks validity end")
+            if binding_payload.get("kind") == "key_rotation":
+                new_proof = item.get("new_key_proof")
+                if not isinstance(new_proof, str) or not _Ed25519.verify(
+                    public_pem, _canonical(binding_payload), new_proof
+                ):
+                    raise TSKIntegrityError("Rotated witness key proof-of-possession invalid")
+            validated[record_id] = record
+        return validated
+
+    def register_witness_authority(
+        self,
+        *,
+        witness_tsk: Any,
+        node_identity: Any,
+        network_id: str,
+        allowed_scopes: List[str] | Tuple[str, ...],
+        owner_confirmation: str,
+    ) -> bool:
+        """Bind a changeable NodeIdentity key to a permanent TSK witness identity."""
+        _provenance_guard("tsk.register_witness_authority")
+        network_id = str(network_id).strip()
+        scopes = list(allowed_scopes) if isinstance(allowed_scopes, (list, tuple)) else []
+        if not network_id or not scopes or any(not isinstance(scope, str) or not scope.strip() for scope in scopes):
+            raise TSKError("Network and non-empty witness scopes are required")
+        if len(set(scopes)) != len(scopes):
+            raise TSKError("Duplicate witness scopes are not allowed")
+        if not callable(getattr(witness_tsk, "sign", None)) or not callable(getattr(witness_tsk, "public_key_pem", None)):
+            raise TSKError("A live TSK identity is required to prove the permanent witness identity")
+        if not callable(getattr(node_identity, "identity", None)):
+            raise TSKError("A live NodeIdentity object is required")
+
+        witness_id = str(witness_tsk.node_id()).strip()
+        root_public = witness_tsk.public_key_pem()
+        if not witness_id or _Ed25519.node_id_from_public(root_public) != witness_id:
+            raise TSKIntegrityError("Witness TSK root identity is invalid")
+        node_id, public_pem, source_name = self._node_identity_material(node_identity)
+        key_id = self._witness_key_id(public_pem)
+        scopes = sorted(scopes)
+        valid_from = int(time.time())
+        binding_payload = {
+            "kind": "key_binding", "version": 1,
+            "witness_id": witness_id, "network_id": network_id,
+            "key_id": key_id,
+            "public_key": base64.b64encode(public_pem).decode("ascii"),
+            "allowed_scopes": scopes, "valid_from": valid_from,
+        }
+        root_signature = witness_tsk.sign(binding_payload)
+        if not _Ed25519.verify(root_public, _canonical(binding_payload), root_signature):
+            raise TSKIntegrityError("Witness TSK root did not authorize the signing key")
+        expected = (
+            f"AUTHORIZE WITNESS {witness_id} FOR NETWORK {network_id} "
+            f"KEY {key_id} SCOPES {','.join(scopes)}"
+        )
+        if not secrets.compare_digest(str(owner_confirmation), expected):
+            raise TSKError(f"Owner confirmation must exactly match: {expected}")
+
+        record_id = self._witness_record_id(witness_id, key_id)
+        record = {
+            "witness_id": witness_id, "network_id": network_id, "key_id": key_id,
+            "public_key": base64.b64encode(public_pem).decode("ascii"),
+            "allowed_scopes": scopes, "status": "active",
+            "registered_at": _now_iso(), "valid_from": valid_from, "valid_until": None,
+            "registered_by_tsk_node_id": self._node_id or "", "source": source_name,
+            "root_public_key": base64.b64encode(root_public).decode("ascii"),
+            "root_binding_payload": binding_payload,
+            "root_binding_signature": root_signature,
+        }
+        with self._lock:
+            existing = self._witness_authorities.get(record_id)
+            if existing is not None:
+                if all(existing.get(k) == record.get(k) for k in (
+                    "network_id", "public_key", "allowed_scopes", "root_public_key"
+                )) and existing.get("status") == "active":
+                    return True
+                raise TSKError("Witness key version already exists with conflicting binding")
+            if any(r.get("witness_id") == witness_id and r.get("network_id") == network_id and r.get("status") == "active"
+                   for r in self._witness_authorities.values()):
+                raise TSKError("Witness already has an active key; use rotate_witness_key")
+            self._witness_authorities[record_id] = record
+            self._witness_registry_version += 1
+            self._experience.add_event("witness.authority_registered", {
+                "witness_id": witness_id, "network_id": network_id, "key_id": key_id, "scopes": scopes,
+            })
+            self._save_state()
+        return True
+
+    def rotate_witness_key(
+        self,
+        *,
+        witness_tsk: Any,
+        old_node_identity: Any,
+        new_node_identity: Any,
+        network_id: str,
+        owner_confirmation: str,
+        compromised: bool = False,
+        reason: str = "owner-approved key rotation",
+    ) -> str:
+        """Rotate a witness signing key while preserving TSK identity and key history.
+
+        Routine rotation requires proof from the old key. Emergency rotation after
+        compromise does not, but still requires the permanent TSK root signature and
+        explicit owner confirmation.
+        """
+        _provenance_guard("tsk.rotate_witness_key")
+        witness_id = str(witness_tsk.node_id()).strip()
+        root_public = witness_tsk.public_key_pem()
+        network_id = str(network_id).strip()
+        if _Ed25519.node_id_from_public(root_public) != witness_id:
+            raise TSKIntegrityError("Witness TSK root identity is invalid")
+        if not callable(getattr(new_node_identity, "identity", None)):
+            raise TSKError("A live new NodeIdentity object is required")
+        new_node_id, new_public, _ = self._node_identity_material(new_node_identity)
+        new_key_id = self._witness_key_id(new_public)
+        new_public_b64 = base64.b64encode(new_public).decode("ascii")
+
+        with self._lock:
+            active = [r for r in self._witness_authorities.values()
+                      if r.get("witness_id") == witness_id and r.get("network_id") == network_id
+                      and r.get("status") == "active"]
+            if len(active) != 1:
+                raise TSKError("Exactly one active witness key is required for rotation")
+            old = active[0]
+            old_key_id = old["key_id"]
+            old_public = base64.b64decode(old["public_key"], validate=True)
+            if not compromised:
+                if not callable(getattr(old_node_identity, "sign", None)):
+                    raise TSKError("Routine rotation requires the current live witness key")
+                old_id, old_public_live, _ = self._node_identity_material(old_node_identity)
+                if old_public_live != old_public:
+                    raise TSKError("Current witness key does not match the active registry key")
+            if new_key_id == old_key_id:
+                raise TSKError("New witness key must differ from the current key")
+            valid_from = max(int(time.time()), int(old.get("valid_from", 0)) + 1)
+            payload = {
+                "kind": "key_rotation", "version": 1,
+                "witness_id": witness_id, "network_id": network_id,
+                "old_key_id": old_key_id, "key_id": new_key_id,
+                "public_key": new_public_b64,
+                "allowed_scopes": list(old["allowed_scopes"]),
+                "valid_from": valid_from, "compromised": bool(compromised),
+                "reason": str(reason).strip() or "owner-approved key rotation",
+            }
+            root_signature = witness_tsk.sign(payload)
+            new_proof = new_node_identity.sign(_canonical(payload))
+            if not _Ed25519.verify(new_public, _canonical(payload), new_proof):
+                raise TSKIntegrityError("New witness key proof-of-possession failed")
+            old_proof = None
+            if not compromised:
+                old_proof = old_node_identity.sign(_canonical(payload))
+                if not _Ed25519.verify(old_public, _canonical(payload), old_proof):
+                    raise TSKIntegrityError("Old witness key proof-of-possession failed")
+            if not _Ed25519.verify(root_public, _canonical(payload), root_signature):
+                raise TSKIntegrityError("Witness TSK root rotation signature invalid")
+            expected = (
+                f"ROTATE WITNESS {witness_id} FOR NETWORK {network_id} "
+                f"FROM KEY {old_key_id} TO KEY {new_key_id}"
+            )
+            if not secrets.compare_digest(str(owner_confirmation), expected):
+                raise TSKError(f"Owner confirmation must exactly match: {expected}")
+
+            old_record = dict(old)
+            old_record["status"] = "revoked" if compromised else "retired"
+            old_record["valid_until"] = valid_from
+            old_record["ended_at"] = _now_iso()
+            old_record["end_reason"] = str(reason)
+            old_record["end_proof"] = old_proof
+            old_record_id = self._witness_record_id(witness_id, old_key_id)
+            new_record_id = self._witness_record_id(witness_id, new_key_id)
+            new_record = {
+                "witness_id": witness_id, "network_id": network_id,
+                "key_id": new_key_id, "public_key": new_public_b64,
+                "allowed_scopes": list(old["allowed_scopes"]), "status": "active",
+                "registered_at": _now_iso(), "valid_from": valid_from, "valid_until": None,
+                "registered_by_tsk_node_id": self._node_id or "",
+                "source": "TSK-root-signed-key-rotation",
+                "root_public_key": base64.b64encode(root_public).decode("ascii"),
+                "root_binding_payload": payload,
+                "root_binding_signature": root_signature,
+                "new_key_proof": new_proof,
+                "old_key_proof": old_proof,
+            }
+            self._witness_authorities[old_record_id] = old_record
+            self._witness_authorities[new_record_id] = new_record
+            self._witness_registry_version += 1
+            self._experience.add_event("witness.key_rotated", {
+                "witness_id": witness_id, "network_id": network_id,
+                "old_key_id": old_key_id, "new_key_id": new_key_id,
+                "compromised": bool(compromised),
+            })
+            self._save_state()
+            return new_key_id
+
+    def revoke_witness_authority(
+        self, *, witness_id: str, network_id: str, reason: str,
+        owner_confirmation: str, key_id: Optional[str] = None,
+    ) -> bool:
+        """Revoke one key or all keys for a witness without changing peer trust."""
+        _provenance_guard("tsk.revoke_witness_authority")
+        witness_id = str(witness_id).strip()
+        network_id = str(network_id).strip()
+        reason = str(reason).strip()
+        if not witness_id or not network_id or not reason:
+            raise TSKError("Witness ID, network ID, and revocation reason are required")
+        expected = f"REVOKE WITNESS {witness_id} FOR NETWORK {network_id}"
+        if key_id:
+            expected += f" KEY {str(key_id).strip()}"
+        if not secrets.compare_digest(str(owner_confirmation), expected):
+            raise TSKError(f"Owner confirmation must exactly match: {expected}")
+        with self._lock:
+            matches = [(rid, dict(r)) for rid, r in self._witness_authorities.items()
+                       if r.get("witness_id") == witness_id and r.get("network_id") == network_id
+                       and (key_id is None or r.get("key_id") == key_id)
+                       and r.get("status") == "active"]
+            if not matches:
+                return any(r.get("witness_id") == witness_id and r.get("network_id") == network_id
+                           and r.get("status") == "revoked" and (key_id is None or r.get("key_id") == key_id)
+                           for r in self._witness_authorities.values())
+            now = int(time.time())
+            for record_id, record in matches:
+                revoked_at = max(now, int(record.get("valid_from", 0)) + 1)
+                record.update({"status": "revoked", "valid_until": revoked_at,
+                               "revoked_at": _now_iso(), "revocation_reason": reason})
+                self._witness_authorities[record_id] = record
+            self._witness_registry_version += 1
+            self._experience.add_event("witness.authority_revoked", {
+                "witness_id": witness_id, "network_id": network_id, "key_id": key_id, "reason": reason,
+            })
+            self._save_state()
+        return True
+
+    def list_witness_authorities(self, *, include_revoked: bool = True) -> List[Dict[str, Any]]:
+        with self._lock:
+            records = []
+            for record in self._witness_authorities.values():
+                detached = dict(record)
+                detached["allowed_scopes"] = list(record.get("allowed_scopes", []))
+                records.append(detached)
+            if not include_revoked:
+                records = [r for r in records if r.get("status") == "active"]
+            return records
+
+    def get_witness_registry(self, *, network_id: Optional[str] = None) -> Dict[Any, Any]:
+        """Return all key versions; verifier selects active or historical by mode."""
+        from core.sss.witness_protocol import WitnessKeyRecord
+        with self._lock:
+            result = {}
+            for record in self._witness_authorities.values():
+                if record.get("status") == "legacy_unbound":
+                    continue
+                if network_id is not None and record.get("network_id") != network_id:
+                    continue
+                result[(record["witness_id"], record["key_id"])] = WitnessKeyRecord(
+                    witness_id=record["witness_id"], network_id=record["network_id"],
+                    key_id=record["key_id"],
+                    public_key_pem=base64.b64decode(record["public_key"], validate=True),
+                    allowed_scopes=tuple(record["allowed_scopes"]),
+                    active=record.get("status") == "active",
+                    valid_from=int(record.get("valid_from", 0)),
+                    valid_until=record.get("valid_until"),
+                )
+            return result
+
+    def get_witness_registry_head(self) -> Dict[str, Any]:
+        """Return a deterministic, versioned head for the local authority registry.
+
+        The version is signed as part of the TSK state and advances once for
+        each successful registry mutation. The digest binds the complete
+        historical registry, including retired and revoked key versions.
+        """
+        with self._lock:
+            records = [dict(record) for record in self._witness_authorities.values()]
+            records.sort(key=lambda item: (
+                str(item.get("witness_id", "")),
+                str(item.get("network_id", "")),
+                str(item.get("key_id", "")),
+            ))
+            payload = {
+                "schema": "TSK-WITNESS-REGISTRY/1",
+                "version": self._witness_registry_version,
+                "records": records,
+            }
+            return {
+                "sequence": self._witness_registry_version,
+                "head_hash": hashlib.sha256(_canonical(payload)).hexdigest(),
+            }
+
+    # ----------------------------------------------------------
     # Trust Graph
     # ----------------------------------------------------------
 
@@ -912,6 +1424,7 @@ class TrustedSecurityKernel:
                 if raw.get("node_id") != _Ed25519.node_id_from_public(pub):
                     raise TSKIntegrityError("TSK state node_id does not match public key")
                 self._validate_key_material(private, pub, raw.get("node_id"))
+                self._validate_checkpoint_enrollment(raw.get("checkpoint_enrollment"))
                 ok = bool(signature) and self._verify_raw(pub, _canonical(to_verify), signature)
                 if not ok:
                     self._experience.integrity_failures += 1
@@ -974,6 +1487,18 @@ class TrustedSecurityKernel:
                 self._experience.add_event("state.import_rejected", {"reason": "bad_signature"})
                 raise TSKIntegrityError("Imported state signature invalid")
 
+            # Validate the optional registry before changing any live TSK state.
+            imported_witness_authorities = self._validate_witness_authorities(
+                state.get("witness_authorities", {})
+            )
+            imported_registry_version = state.get("witness_registry_version", 0)
+            if (not isinstance(imported_registry_version, int) or isinstance(imported_registry_version, bool)
+                    or imported_registry_version < 0):
+                raise TSKIntegrityError("Imported witness registry version is invalid")
+            imported_checkpoint_enrollment = self._validate_checkpoint_enrollment(
+                state.get("checkpoint_enrollment")
+            )
+
             # Accept
             self._public_key = public_pem
             self._private_key = private_pem
@@ -1009,6 +1534,9 @@ class TrustedSecurityKernel:
             )
             bindings = state.get("identity_bindings", [])
             self._identity_bindings = list(bindings) if isinstance(bindings, list) else []
+            self._witness_authorities = imported_witness_authorities
+            self._witness_registry_version = imported_registry_version
+            self._checkpoint_enrollment = imported_checkpoint_enrollment
 
             self._save_state()
             self._loaded = True
@@ -1291,6 +1819,14 @@ class TrustedSecurityKernel:
                 "node_id": self._node_id,
                 "trusted_peers": len(self.list_trusted(0.5)),
                 "fully_trusted": len(self.list_trusted(1.0)),
+                "active_witness_authorities": sum(
+                    1 for record in self._witness_authorities.values()
+                    if record.get("status") == "active"
+                ),
+                "revoked_witness_authorities": sum(
+                    1 for record in self._witness_authorities.values()
+                    if record.get("status") == "revoked"
+                ),
                 "capabilities_enabled": [
                     k for k, v in self._capabilities.items() if v
                 ],

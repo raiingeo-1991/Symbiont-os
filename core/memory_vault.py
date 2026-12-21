@@ -8,6 +8,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 
+from core import word_forms
 from core.constants import DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST
 from core.memory_record import MemoryRecord
 from core.utils import human_ago, now_iso, seconds_ago
@@ -291,7 +292,8 @@ class MemoryVault:
         return {"pending": int(row["pending"]), "last_error": self.last_outbox_error}
 
     # The owner's rules are standing decisions, not experiences: they do not fade.
-    NO_DECAY_KINDS = frozenset({"rule"})
+    # Принципы и предпочтения владельца, как и его правила, не угасают.
+    NO_DECAY_KINDS = frozenset({"rule", "principle", "preference"})
 
     def _decay(self, row):
         try: imp = float(row["importance"]); rc = float(row["recall_count"] or 0) * RECALL_BOOST
@@ -508,8 +510,17 @@ class MemoryVault:
         # FTS5 MATCH is deliberately built from simple prefix tokens so normal
         # conversational text does not accidentally become FTS syntax.
         import re
-        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower().replace("ё", "е"), flags=re.UNICODE)
-        return " OR ".join(f'"{self._search_stem(t)}"*' for t in tokens[:12])
+        tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower(), flags=re.UNICODE)
+        terms = []
+        for token in tokens[:12]:
+            # Индекс различает «ё» и «е», а люди пишут и так и так: ищем оба написания.
+            spellings = dict.fromkeys((token, token.replace("ё", "е")))
+            stems = [self._search_stem(spelling) for spelling in spellings]
+            terms.extend(f'"{stem}"*' for stem in stems)
+            # Формы, которых не находит основа: «ребенок» → «дети», «пес» → «псом».
+            terms.extend(f'"{form}"' for form in word_forms.forms_of(token)
+                         if not form.startswith(tuple(stems)))
+        return " OR ".join(dict.fromkeys(terms))
 
     @staticmethod
     def _search_stem(token):
@@ -534,8 +545,15 @@ class MemoryVault:
         boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, 3.0)
         return boost
 
-    def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True):
-        """Поиск. mark=False — только чтение: без отметки «вспоминалось» (для предпросмотров)."""
+    def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True,
+               exclude_sources=()):
+        """Поиск. mark=False — только чтение: без отметки «вспоминалось» (для предпросмотров).
+
+        Угасание меняет только порядок: запись, совпавшая со словами запроса, находится
+        всегда, сколько бы ей ни было лет. min_weight отсекает лишь важные записи,
+        добавленные без совпадения. exclude_sources — источники, которые не нужны.
+        """
+        skip_sources = {str(source) for source in exclude_sources}
         fts_query = self._fts_query(query)
         excluded = self.excluded_memory_ids()
         excluded_count = len(excluded)
@@ -574,21 +592,28 @@ class MemoryVault:
             for row in fallback_rows:
                 candidate_rows.setdefault(row["memory_id"], row)
 
+            # bm25 is negative and its scale depends on the size of the memory, so
+            # it is compared with the best hit of this very search: 10 for the
+            # best match, proportionally less for weaker ones.
+            best_bm25 = max((-float(row["fts_score"] or 0.0) for row in rows), default=0.0)
+
             for row in candidate_rows.values():
                 if "*" in excluded or row["memory_id"] in excluded:
                     continue
+                if skip_sources and str(row["source"] or "") in skip_sources:
+                    continue
                 w = self._decay(row)
-                if w < min_weight:
+                matched = "fts_score" in row.keys()
+                if not matched and w < min_weight:
                     continue
 
                 raw_bm25 = float(row["fts_score"] or 0.0) if "fts_score" in row.keys() else 0.0
 
                 # Fallback memories have no FTS score. They still participate
                 # through decay, importance, memory kind and recall history.
-                fts_score = max(
-                    0.0,
-                    min(10.0, (-raw_bm25) * 1_000_000.0),
-                )
+                fts_score = 0.0
+                if best_bm25 > 0.0:
+                    fts_score = max(0.0, 10.0 * (-raw_bm25) / best_bm25)
 
                 score = fts_score + w + self._ranking_boost(row, query)
                 scored.append((score, row))
@@ -597,9 +622,9 @@ class MemoryVault:
             for row in rows:
                 if "*" in excluded or row["memory_id"] in excluded:
                     continue
-                w = self._decay(row)
-                if w < min_weight:
+                if skip_sources and str(row["source"] or "") in skip_sources:
                     continue
+                w = self._decay(row)
 
                 hay = (
                     str(row["text"]) + " "

@@ -66,7 +66,7 @@ def test_replay_guard_rejects_repeated_nonce():
     assert not guard.check("n-1", time.time())
 
 
-@pytest.mark.parametrize("timestamp", [0, time.time() - 10_000, time.time() + 10_000])
+@pytest.mark.parametrize("timestamp", [0, time.time() - 10_000, time.time() + 10_000], ids=["zero", "stale", "future"])
 def test_replay_guard_rejects_stale_or_future(timestamp):
     assert not ReplayGuard(ttl=300).check("n", timestamp)
 

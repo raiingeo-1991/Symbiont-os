@@ -10,10 +10,12 @@ from __future__ import annotations
 import re
 import uuid
 
+from datetime import datetime
 from pathlib import Path
 
 from core import empathy as empathy_engine
-from core.constants import MAX_MEMORY_RESULTS
+from core import word_forms
+from core.constants import MAX_MEMORY_RESULTS, PROMPT_MEMORIES
 from core.utils import now_iso
 
 
@@ -593,18 +595,34 @@ class CognitiveEngine:
             system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
                        "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
         dialogue = self.memory.recent_dialogue(limit=6)
+        # Новое сообщение уже записано в журнал разговора: второй раз его не показываем.
+        current = f"Оператор: {str(request)[:300]}"
+        if dialogue.endswith(current):
+            dialogue = dialogue[:-len(current)].rstrip()
         # CD-10: прошлые ответы Сима — не воспоминания. Иначе однажды сказанная ошибка
         # возвращается к модели как «факт». Свои недавние ответы она видит в диалоге выше.
-        mem_lines = [f"• [{m.kind}] {m.text[:180]}" for m in self._owner_side(memories)[:4]]
+        mem_lines = [f"• [{m.kind}, {self._memory_day(m)}] {m.text[:180]}"
+                     for m in self._owner_side(memories)[:PROMPT_MEMORIES]]
         parts = []
         if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
         if principles: parts.append("— Принципы Symbiont —\n" + "\n".join(f"• {m.text[:180]}" for m in principles))
         if preferences: parts.append("— Предпочтения владельца —\n" + "\n".join(f"• {m.text[:180]}" for m in preferences))
         if open_loops: parts.append("— Открытые задачи/вопросы —\n" + "\n".join(f"• {m.text[:180]}" for m in open_loops))
-        if mem_lines: parts.append(f"— Связанные воспоминания —\n{chr(10).join(mem_lines)}")
+        if mem_lines:
+            parts.append(f"— Связанные воспоминания —\n(сегодня {datetime.now().astimezone():%Y-%m-%d}; "
+                         f"«вчера» в записи считается от её даты)\n{chr(10).join(mem_lines)}")
         parts.append(f"— Новое сообщение —\nОператор: {request}\nОтвет:")
         user = "\n\n".join(parts)
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+    @staticmethod
+    def _memory_day(memory):
+        """День записи по часам владельца: без него «вчера» в воспоминании ничего не значит."""
+        try:
+            stamp = datetime.fromisoformat(str(memory.created_at).replace("Z", "+00:00"))
+            return f"{stamp.astimezone():%Y-%m-%d}"
+        except (AttributeError, TypeError, ValueError):
+            return "дата неизвестна"
 
     def _owner_prompt(self):
         owner = getattr(self, "owner", None)
@@ -749,7 +767,9 @@ class CognitiveEngine:
 
     def _retrieve_memories(self, request):
         """Combine canonical Vault retrieval with optional V2 associations."""
-        memories = self.memory.search(request, limit=MAX_MEMORY_RESULTS)
+        # Собственные ответы Сима модели не показываются, поэтому и мест в поиске не занимают.
+        memories = self.memory.search(
+            request, limit=MAX_MEMORY_RESULTS, exclude_sources=("symbiont",))
         if not memories:
             memories = self.memory.important(5)
 
@@ -1101,7 +1121,8 @@ class CognitiveEngine:
             if self._is_echo(m, request) or lr.is_question(m.text):
                 continue
             words = [w for _, w in lr.content_words(lr.tokens(m.text))]
-            score = sum(1 for a in asked if any(lr.word_match(a, b) for b in words))
+            score = sum(1 for a in asked if any(
+                lr.word_match(a, b) or word_forms.same_word(a, b) for b in words))
             if score:
                 pool.append((score, m))
         pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)

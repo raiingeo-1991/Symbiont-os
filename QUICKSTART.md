@@ -1,55 +1,89 @@
 # SYMBIONT — QUICKSTART
 
-Этот документ описывает текущий способ запуска и базовой проверки canonical-линии Symbiont.
+Как установить, запустить и проверить Symbiont.
 
-Canonical-директория:
+## 1. Установка
 
-```bash
-cd ~/Symbiont-Continuum
-```
+Нужны Python 3.10 или новее, `git` и `openssl`.
 
-## 1. Проверка canonical-директории
+Termux (Android):
 
 ```bash
-cd ~/Symbiont-Continuum
-pwd
+pkg install python git openssl-tool
 ```
 
-Ожидаемый путь в Termux:
-
-`/data/data/com.termux/files/home/Symbiont-Continuum`
-
-Это текущая локальная source-of-truth линия проекта.
-
-## 2. Запуск Symbiont
+Ubuntu:
 
 ```bash
-cd ~/Symbiont-Continuum
-python symbiont_core.py
+sudo apt install -y git python3 python3-pip python3-venv openssl
 ```
 
-После запуска Core показывает состояние Symbiont, включая identity, role, style, LLM, P2P и другие активные компоненты.
+Затем:
+
+```bash
+git clone https://github.com/raiingeo-1991/Symbiont-os.git
+cd Symbiont-os
+```
+
+Необязательно, но полезно — словарь форм слов, чтобы «ребёнок» находил «дети»:
+
+```bash
+python3 -m pip install pymorphy3
+```
+
+Если Ubuntu отвечает `externally-managed-environment`, сначала создай окружение:
+
+```bash
+python3 -m venv ~/venv
+source ~/venv/bin/activate
+```
+
+## 2. Запуск
+
+```bash
+python3 symbiont_core.py
+```
+
+При первом запуске один раз показывается **recovery-фраза**. Запиши её на бумагу и никому не
+показывай. Память и ключи лежат в `symbiont_data/` внутри папки, из которой ты запускаешь
+Symbiont: запускай его всегда из одной и той же папки, делай копии и никогда не публикуй их.
+
+Попробуй:
+
+```text
+Дети поехали к бабушке
+где был ребёнок?
+help
+exit
+```
 
 ---
 
-## 3. Локальный LLM
+## 3. Языковая модель
 
-Если используется локальная модель через llama.cpp, сначала запусти LLM-сервер в отдельной сессии Termux.
+Без модели Symbiont запоминает, находит и следует правилам. Для свободного разговора нужна модель.
 
-Пример:
+Ollama:
+
+```bash
+ollama run <модель>
+```
+
+или llama.cpp в отдельной сессии:
 
 ```bash
 cd ~/llama.cpp
 ./build/bin/llama-server -m ~/models/<model>.gguf --port 11434
 ```
 
-После этого в другой сессии Symbiont может подключиться к:
+Затем в самом Symbiont:
 
-`http://localhost:11434`
+```text
+llm on http://127.0.0.1:11434 <модель>
+llm status
+```
 
-Проверка LLM выполняется уже из самого Symbiont.
-
-Если LLM не нужен для конкретного теста, Core может запускаться без него.
+Удалённая модель заблокирована, пока владелец не разрешит её: `permission allow external_ai`.
 
 ---
 
@@ -91,18 +125,16 @@ SMSA добавляет security/authorization boundary для поддержи�
 
 ---
 
-## 5. Полный набор тестов
+## 5. Тесты
 
-Из canonical-директории:
+Запускай их в отдельной копии проекта, а не рядом с живым Symbiont: некоторые тесты пишут в
+`symbiont_data/`.
 
 ```bash
-cd ~/Symbiont-Continuum
-python -m pytest -q tests
+python3 -m pip install pytest pytest-xdist
+python3 -m pytest -q -n 4 -m "not slow" tests   # быстрый набор, на каждый день
+python3 -m pytest -q tests                      # полный, перед публикацией
 ```
-
-Это основной регрессионный набор проекта.
-
-Перед публикацией изменений следует убедиться, что полный набор тестов проходит.
 
 ---
 
@@ -164,12 +196,6 @@ Symbiont остаётся экспериментальным проектом, �
 ---
 
 ## 8. Важно
-
-Не используйте старые пути вроде `~/symbiont` для работы с canonical-линей.
-
-Текущая canonical-линия:
-
-`~/Symbiont-Continuum`
 
 Не публикуйте секреты, приватные ключи, recovery-фразы или другие чувствительные данные.
 

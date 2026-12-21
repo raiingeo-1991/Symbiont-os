@@ -1,206 +1,137 @@
-Symbiont
+# Symbiont
 
-A local-first personal AI system built around identity, memory, continuity and controlled evolution.
+**A personal AI that remembers you, lives on your own device, and belongs only to you.**
 
-Not just an AI that responds. A system designed to remember, persist and evolve.
+[Русская версия](docs/README.ru.md)
 
----
+```text
+> Дети поехали к бабушке            "The kids went to grandma's"
+Запомнил.                           "Got it."
 
-The Idea
+  … the program is closed and started again …
 
-What if an AI system could remember its history, preserve its identity and continue existing even when its device, model or environment changes?
+> где был ребёнок?                  "Where was the child?"
+С твоих слов (21.12 19:20): «Дети поехали к бабушке».
+                                    "In your words (21.12 19:20): The kids went to grandma's."
 
-That is the idea behind Symbiont.
+> где лежит паспорт?                "Where is my passport?"
+В памяти этого нет. Расскажи — и я запомню.
+                                    "That is not in my memory. Tell me and I'll remember."
+```
 
-Symbiont is an experimental personal AI system built around a persistent Core, with identity, memory and cognition separated from the devices, models and external services it uses.
+This is a real session, with no language model connected. Symbiont answers in the owner's own
+words, says when they were said, and admits when it does not know. The interface is in Russian.
 
-The device is not the Symbiont.
-The model is not the Symbiont.
-The network is not the Symbiont.
+## Try it
 
-They are instruments that extend its capabilities.
+You need Python 3.10 or newer, `git` and `openssl`. It runs on Linux and on Android in Termux.
 
-The philosophy comes first. The architecture follows it. The code serves the architecture.
+```bash
+git clone https://github.com/raiingeo-1991/Symbiont-os.git
+cd Symbiont-os
+python3 -m pip install pymorphy3   # optional: understands Russian word forms
+python3 symbiont_core.py
+```
 
----
+On the first start it shows a **recovery phrase once**. Write it down on paper and share it with
+no one. Your memory and keys are stored in `symbiont_data/` inside the folder you start it from:
+back it up and never publish it.
 
-Core Principles
+Type `help` for commands and `exit` to leave. More in [QUICKSTART.md](QUICKSTART.md).
 
-Principle| Meaning
-Identity| A persistent identity independent of a particular AI model
-Memory| Experience and context that can survive beyond a single session
-Continuity| Preserving state and history across changes in the environment
-Local-first| Independence from permanent cloud connectivity
-Ownership| The person's Symbiont remains under their control
-Controlled evolution| Developing capabilities without losing the architectural foundation
+### Give it a language model
 
----
+Without a model Symbiont remembers, finds and follows your rules. To hold a free conversation it
+needs a model, for example a local one in [Ollama](https://ollama.com):
 
-Architecture
+```text
+llm on http://127.0.0.1:11434 <model name>
+```
 
-Symbiont is organized as a system of components with separate responsibilities.
+A remote model is blocked until the owner allows it with `permission allow external_ai`.
 
-                    SYMBIONT
-                       CORE
-                        |
-        +---------------+---------------+
-        |               |               |
-     Identity         Memory         Cognition
-        |               |               |
-        +---------------+---------------+
-                        |
-                   EventJournal
-                        |
-                 Continuity Layer
-                2     (SCA-1)
-                        |
-        +---------------+---------------+
-        |               |               |
-      Quest             P2P           Economy
-        |               |               |
-        +---------------+---------------+
-                        |
-                    Security
-                        |
-                 +------+------+
-                 |             |
-               Bridge         Body
+## How memory works
 
-The architecture is evolutionary. New capabilities should extend existing boundaries rather than replace the foundation without a demonstrated need.
+- **The best match comes first.** Results are ranked against the strongest match of the search.
+- **Old memories fade but do not vanish.** Newer ones come first; a memory that matches your
+  question can be found at any age. Principles, preferences and rules do not fade.
+- **The model sees dates.** Up to eight related memories go into the prompt, each with its day,
+  so "yesterday" keeps its meaning. Symbiont's own replies are never passed off as your memories.
+- **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».
 
----
+## The idea
 
-What Exists Today
+What remains of an AI system when its device, model or network changes?
 
-Symbiont is an active experimental project. Its current implementation includes:
+The device is not the Symbiont. The model is not the Symbiont. The network is not the Symbiont.
+They are tools. The Symbiont is the identity and the shared history that outlive them, and they
+stay with the person.
 
-- Core and Identity — persistent system state and identity mechanisms.
-- Memory — persistent storage, retrieval and event history.
-- Cognition — integration with local and external language models.
-- Bridge and Body — separation between the Core and device capabilities.
-- Quest — creation, assignment, processing and lifecycle handling.
-- Economy — wallet, rewards, escrow and settlement foundations.
-- P2P — node communication and discovery mechanisms.
-- Security — permission boundaries, SMSA and SCP-1 integrations.
-- SCA-1 — an optional continuity observation layer.
-- Memory V2 — experimental associative memory and consolidation components.
+The project follows a written [Law](docs/LAW.md). Each article says how it is checked, and where the
+code does not meet it yet, the document says so.
 
-Some integrations require explicit configuration, permissions or trusted-node setup. The presence of a component does not mean every capability is enabled automatically.
+## Where things stand
 
-Quest verification and end-to-end reward delivery still require further validation. The project distinguishes implemented mechanisms from behavior that remains under investigation.
+Symbiont is an experiment, built by one person and under active development.
 
----
+| Part | State |
+|---|---|
+| Memory, identity, event journal | Works, the current focus |
+| Answers and rules without a model | Works |
+| Local and remote language models | Works, needs setup |
+| Permissions and integrity checks | Works, not independently audited |
+| Links between devices (P2P) | Experimental, off by default, traffic is not encrypted |
+| Quests and economy | Experimental: the owner reviews a result before paying, there is no independent proof |
+| Startup guard with witnesses | In development, not connected to startup |
 
-Quest and Cooperation
+**Known gaps**
 
-Quest is intended to become more than a conventional task system.
+- Search does not know synonyms: «собака» will not find «пёс». Search by meaning is next.
+- A single memory cannot be deleted by command yet, although the Law requires it.
+- The cryptography has not been reviewed by an independent specialist. Do not trust it with real
+  money or other people's data.
 
-Today, it provides a foundation for coordinating actions, participants, execution and settlement.
+More than 2,400 automated tests cover the project:
 
-Our long-term direction is to make meaningful cooperation possible between people and their Symbionts.
+```bash
+python3 -m pip install pytest pytest-xdist
+python3 -m pytest -q -n 4 -m "not slow" tests
+```
 
-This may include:
+Run them in a separate copy, not next to a Symbiont you actually use: some tests write to
+`symbiont_data/`.
 
-- Research and exploration.
-- Education and knowledge sharing.
-- Community assistance.
-- Environmental restoration.
-- Scientific and technological initiatives.
-- Paid and voluntary contributions.
+## Where it is going
 
-Not everything in life should become a Quest. Personal life must remain personal.
+First one person and one Symbiont that is useful every day. Later, a network of independent people
+who help each other through their Symbionts: learning, research, restoring nature. No owner at the
+top, and no one's memory in someone else's hands. This is a direction, not a claim that it exists.
 
----
+## Help wanted
 
-The Long-Term Vision
+The most useful thing right now: **run it, talk to it for ten minutes, and open an issue about
+where you got lost.** You do not need to write code. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-We want to build an ecosystem of independent people and their Symbionts.
+## Documents
 
-An ecosystem where:
+The full list with notes, in Russian: [docs/INDEX.md](docs/INDEX.md).
 
-- Every person remains in control of their own Symbiont.
-- Identity and memory are not dependent on one company or service.
-- Participants can cooperate without surrendering their independence.
-- Economic value supports the ecosystem and its participants.
-- Technology helps people create, explore, learn and improve the world.
+| Document | About |
+|---|---|
+| [PHILOSOPHY.md](PHILOSOPHY.md) | Why Symbiont exists |
+| [docs/LAW.md](docs/LAW.md) | The Law and how each article is checked |
+| [MANIFEST.md](MANIFEST.md) | Architecture and responsibilities |
+| [ROADMAP.md](ROADMAP.md), [FUTURE.md](FUTURE.md) | Plans and long-term vision |
+| [docs/SCA-1.md](docs/SCA-1.md), [docs/SCP-1.md](docs/SCP-1.md) | Continuity and secure communication |
+| [docs/QUESTS.md](docs/QUESTS.md), [docs/docs/ECONOMY.md](docs/docs/ECONOMY.md) | Quests and economy |
 
-This is a long-term direction, not a claim that the complete ecosystem already exists.
+## Credits
 
-The purpose is people and life.
-Technology is the instrument.
+Thanks to **Artemy Voikhansky** ([@artemyvo](https://github.com/artemyvo)) for the conversation and
+for permission to adapt his ideas. They shaped the Memory V2 layer, and his question about *what
+exactly* to put in front of a model led to the current memory search. The word-form approach follows
+the `assoc` library of his [Project Ava](https://github.com/artemyvo/ProjectAva).
 
----
+## License
 
-Documentation
-
-Explore the project in more detail:
-
-Document| Description
-"PHILOSOPHY.md" (PHILOSOPHY.md)| Why Symbiont exists and the principles behind it
-"MANIFEST.md" (MANIFEST.md)| Current architecture and system responsibilities
-"FUTURE.md" (FUTURE.md)| Long-term vision and the ecosystem we want to build
-"ROADMAP.md" (ROADMAP.md)| Development priorities and planned work
-"QUICKSTART.md" (QUICKSTART.md)| Startup and verification instructions
-"CONTRIBUTING.md" (CONTRIBUTING.md)| Development and contribution guidelines
-
-Technical Documentation
-
-- "SCA-1 — Continuity" (docs/SCA-1.md)
-- "SCP-1 — Secure Communication" (docs/SCP-1.md)
-- "Quest System" (docs/QUESTS.md)
-- "Economy" (docs/docs/ECONOMY.md)
-- "Russian Documentation" (docs/README.ru.md)
-
----
-
-Getting Started
-
-From the canonical project directory:
-
-cd ~/Symbiont-Continuum
-python symbiont_core.py
-
-For the complete startup procedure, configuration and verification instructions, see "QUICKSTART.md" (QUICKSTART.md).
-
----
-
-Development Status
-
-Symbiont is experimental and under active development.
-
-The current priority is to strengthen the existing foundation:
-
-- Integration and regression testing.
-- Security and permission verification.
-- Memory and continuity reliability.
-- Quest and Economy validation.
-- Stability across supported environments.
-
-A historical GitHub Actions verification for commit "e501fb9705ae7fa2d69229970f032ec7041eac7c" on 2026-10-25 passed 293 tests on Python 3.10 and 293 tests on Python 3.12. This is a recorded CI result, not a claim about the latest repository state or every runtime environment.
-
----
-
-Development Philosophy
-
-Symbiont is developed from the top down:
-
-Philosophy → Architecture → Components → Integration → Verification → Evolution
-
-The implementation may change.
-The principle should remain.
-
----
-
-Credits
-
-Some ideas and architectural approaches used in the Memory V2 layer were inspired by the work of Artemy Voikhansky (@artemyvo).
-
-Special thanks for the discussion and permission to adapt these ideas for the Symbiont project.
-
-License
-
-See "LICENSE" (LICENSE) for the current licensing terms.
-
----
-
-Symbiont — this is only the beginning.
+Apache 2.0, see [LICENSE](LICENSE).
