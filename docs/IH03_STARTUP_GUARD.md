@@ -28,3 +28,25 @@ owner-confirmed operation. This adapter returns a decision; Core bootstrap
 must enforce it. The current patch does not wire the adapter into a bootstrap
 entry point because that entry-point source was not included in the supplied
 source archive.
+
+## Agreed change, not implemented yet
+
+As written, the guard refuses to start the Core when no live quorum is available. That conflicts with
+Articles 12 and 13 of the Law: a Symbiont works without a network, and witnesses do not govern it.
+Before the guard is connected to startup, its decisions will change to the following.
+
+| Situation | Memory and conversation | Dangerous actions* | Network quorum |
+|---|---|---|---|
+| Everything confirmed | yes | yes | yes |
+| No network, or witnesses are silent | yes | after the owner's explicit yes | no |
+| A witness objects, but the quorum holds | yes, with a warning | yes | yes |
+| Suspected rollback, fork or tampering | yes, in careful mode | no, until the owner resolves it | no |
+
+*Money, permissions, keys, trust in nodes, changing or deleting memory.
+
+In careful mode new memories are kept apart and marked as waiting for confirmation.
+
+Known behavior of the current code that this replaces: a single `REJECT` blocks startup even when the
+quorum is met; cached attestations expire after 300 seconds by default, so an offline start stops
+working after that; with the network on and witnesses silent the start is refused even with a fresh
+cache.

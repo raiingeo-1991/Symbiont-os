@@ -194,6 +194,7 @@ Quest в Symbiont — это не только работа.
 
 Текущий делегированный путь с оплатой исполнителю устроен следующим образом:
 
+```text
 Creator reserves reward
         ↓
 Economy Escrow
@@ -204,6 +205,8 @@ Worker cognitive execution
         ↓
 Execution result
         ↓
+Owner reviews and confirms the result
+        ↓
 Creator sends QUEST_PAYMENT
         ↓
 Worker validates and receives payment
@@ -213,6 +216,7 @@ receive_quest_payment()
 Creator finalizes Escrow
         ↓
 finalize_quest_payment()
+```
 
 "release_quest()" не является выплатой удалённому Worker: этот метод возвращает сумму в кошелёк Economy-экземпляра, на котором он вызывается. Выплата Worker выполняется отдельно через "receive_quest_payment()".
 
@@ -262,16 +266,14 @@ python3 symbiont_core.py
 
 ---
 
-## Основная документация
+## Документы
 
-- [`PHILOSOPHY.md`](../PHILOSOPHY.md) — философия и принципы Symbiont.
-- [`MANIFEST.md`](../MANIFEST.md) — архитектура и границы ответственности компонентов.
+Полный список с пояснениями: [`INDEX.md`](INDEX.md). Начать лучше с этих:
+
 - [`QUICKSTART.md`](../QUICKSTART.md) — установка, запуск и проверка.
-- [`ROADMAP.md`](../ROADMAP.md) — направление дальнейшего развития.
-- [`SCA-1.md`](SCA-1.md) — архитектура непрерывности и интеграция Core Shadow.
-- [`SCP-1.md`](SCP-1.md) — протокол аутентификации и Zero-Trust.
-- [`ECONOMY.md`](docs/ECONOMY.md) — Economy и escrow.
-- [`QUESTS.md`](QUESTS.md) — модель Quest, жизненный цикл и будущая система проверки.
+- [`PHILOSOPHY.md`](../PHILOSOPHY.md) — зачем нужен Symbiont.
+- [`LAW.md`](LAW.md) — Закон и как проверяется каждая статья.
+- [`ROADMAP.md`](../ROADMAP.md) — что делается сейчас и что дальше.
 
 ---
 

@@ -81,7 +81,7 @@ Symbiont is an experiment, built by one person and under active development.
 | Local and remote language models | Works, needs setup |
 | Permissions and integrity checks | Works, not independently audited |
 | Links between devices (P2P) | Experimental, off by default, traffic is not encrypted |
-| Quests and economy | Experimental, real-world results are not verified yet |
+| Quests and economy | Experimental: the owner reviews a result before paying, there is no independent proof |
 | Startup guard with witnesses | In development, not connected to startup |
 
 **Known gaps**
@@ -113,6 +113,8 @@ The most useful thing right now: **run it, talk to it for ten minutes, and open 
 where you got lost.** You do not need to write code. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documents
+
+The full list with notes, in Russian: [docs/INDEX.md](docs/INDEX.md).
 
 | Document | About |
 |---|---|

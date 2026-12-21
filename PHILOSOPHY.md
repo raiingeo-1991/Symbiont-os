@@ -1,4 +1,4 @@
-SYMBIONT — PHILOSOPHY
+# SYMBIONT — PHILOSOPHY
 
 I didn't start Symbiont because I wanted to build another chatbot.
 
@@ -32,7 +32,7 @@ That is where Symbiont begins.
 
 ---
 
-AI With Memory
+## AI With Memory
 
 For me, the most interesting part of AI is not whether it can talk like a human.
 
@@ -84,7 +84,7 @@ A system with persistent identity, memory and the ability to develop.
 
 ---
 
-The Device Is Not the Symbiont
+## The Device Is Not the Symbiont
 
 A phone is only a phone.
 
@@ -122,7 +122,7 @@ It should never define the limits of what the Symbiont is.
 
 ---
 
-Ownership
+## Ownership
 
 I don't want to build an AI that belongs to a company.
 
@@ -160,7 +160,7 @@ The Symbiont belongs to its owner.
 
 ---
 
-Freedom
+## Freedom
 
 I don't think a personal AI should need permission from a distant server to exist.
 
@@ -196,7 +196,7 @@ Freedom begins with the ability to exist independently.
 
 ---
 
-Local First
+## Local First
 
 The first memory should belong to the owner.
 
@@ -222,7 +222,7 @@ It should not become the condition that allows it to exist.
 
 ---
 
-The Model Is Not the Symbiont
+## The Model Is Not the Symbiont
 
 This is important.
 
@@ -292,7 +292,7 @@ The architecture should make this possible without forcing every new device to b
 
 ---
 
-It Starts Small
+## It Starts Small
 
 Symbiont doesn't start as a giant network.
 
@@ -328,7 +328,7 @@ And then something bigger can begin.
 
 ---
 
-I Don't Want Another Pyramid
+## I Don't Want Another Pyramid
 
 I don't want Symbiont to become another system where a few people own everything and everyone else only feeds the machine.
 
@@ -362,7 +362,7 @@ Not the other way around.
 
 ---
 
-Human + Symbiont
+## Human + Symbiont
 
 I don't see Symbiont as a replacement for a human.
 
@@ -408,7 +408,7 @@ A human and a digital system, working together while remaining different.
 
 ---
 
-The First Goal
+## The First Goal
 
 Before building a huge network...
 
@@ -432,7 +432,7 @@ That's where everything begins.
 
 ---
 
-Why I Am Building It
+## Why I Am Building It
 
 I know that Symbiont is still developing.
 
@@ -464,7 +464,7 @@ The principles should not change every time a new technology appears.
 
 ---
 
-From One Device to an Ecosystem
+## From One Device to an Ecosystem
 
 The first Symbiont doesn't need a huge network.
 
@@ -512,7 +512,7 @@ Not to become goals in themselves.
 
 ---
 
-Beyond the Existing Model of Work
+## Beyond the Existing Model of Work
 
 I don't believe that a person's life should be reduced to working hours.
 
@@ -564,7 +564,7 @@ It is to create more freedom of choice.
 
 ---
 
-Quest
+## Quest
 
 Quest is one of the ways this idea can become practical.
 
@@ -618,7 +618,7 @@ That distinction matters.
 
 ---
 
-An Economy That Serves People
+## An Economy That Serves People
 
 I don't want the Symbiont ecosystem to become another machine designed to extract value from people.
 
@@ -668,7 +668,7 @@ But the absence of external owners must never mean the absence of responsibility
 
 ---
 
-The Purpose Is Bigger Than Technology
+## The Purpose Is Bigger Than Technology
 
 I don't want to build a network simply because networks are interesting.
 
@@ -716,7 +716,7 @@ The ecosystem should be one of the tools people use to protect and improve the w
 
 ---
 
-The Future
+## The Future
 
 I don't know exactly what Symbiont will become.
 
@@ -754,7 +754,7 @@ The direction matters.
 
 ---
 
-One Step at a Time
+## One Step at a Time
 
 I don't want to skip the difficult parts.
 
@@ -796,7 +796,7 @@ than a huge system that only looks impressive.
 
 ---
 
-This Is the Beginning
+## This Is the Beginning
 
 Maybe one day someone will look at this repository and see a large system.
 
@@ -908,7 +908,7 @@ And that's why I want the foundation to be open to examination, criticism and im
 
 ---
 
-The Idea Is Bigger Than the Code
+## The Idea Is Bigger Than the Code
 
 The code will change.
 
@@ -944,7 +944,7 @@ That is why Symbiont exists.
 
 ---
 
-And This Is Only the Beginning
+## And This Is Only the Beginning
 
 There is still a lot to build.
 
@@ -982,7 +982,7 @@ The Symbiont belongs to its owner.
 
 ---
 
-From Philosophy to Architecture
+## From Philosophy to Architecture
 
 Symbiont is built from the philosophy downward.
 
@@ -1023,7 +1023,7 @@ The code is the current expression of those decisions.
 
 ---
 
-Continuity
+## Continuity
 
 The idea of continuity became one of the central architectural principles of Symbiont.
 
@@ -1051,7 +1051,7 @@ The principle remains.
 
 ---
 
-Controlled Evolution
+## Controlled Evolution
 
 Symbiont should grow without losing the principles that created it.
 
@@ -1075,7 +1075,7 @@ The goal is controlled evolution.
 
 ---
 
-The Principle Remains
+## The Principle Remains
 
 Technology will change.
 

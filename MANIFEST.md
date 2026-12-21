@@ -1,4 +1,4 @@
-SYMBIONT — MANIFEST
+# SYMBIONT — MANIFEST
 
 System Architecture, Principles and Ecosystem
 
@@ -10,17 +10,17 @@ It is not a roadmap.
 
 It is the map of the system.
 
-For the philosophical foundation, see "PHILOSOPHY" (PHILOSOPHY.md).
+For the philosophical foundation, see [PHILOSOPHY](PHILOSOPHY.md).
 
-For the project overview, see "README" (README.md).
+For the project overview, see [README](README.md).
 
-For the development direction, see "ROADMAP" (ROADMAP.md).
+For the development direction, see [ROADMAP](ROADMAP.md).
 
-For installation and testing, see "QUICKSTART" (QUICKSTART.md).
+For installation and testing, see [QUICKSTART](QUICKSTART.md).
 
 ---
 
-1. The Purpose
+## 1. The Purpose
 
 Symbiont is a local-first personal AI system built around persistent identity, memory, continuity and controlled evolution.
 
@@ -44,7 +44,7 @@ The human and life are the purpose. The technology is the instrument.
 
 ---
 
-2. Architectural Principles
+## 2. Architectural Principles
 
 The architecture follows several fundamental principles.
 
@@ -65,7 +65,7 @@ The code is the current implementation.
 
 ---
 
-3. The System
+## 3. The System
 
 Symbiont is built as a layered system.
 
@@ -91,7 +91,7 @@ The Symbiont should remain.
 
 ---
 
-4. Core
+## 4. Core
 
 The Core contains the internal state and continuity of the Symbiont.
 
@@ -117,7 +117,7 @@ The Core should remain the same Symbiont.
 
 ---
 
-5. Identity
+## 5. Identity
 
 Identity answers a fundamental question:
 
@@ -142,7 +142,7 @@ The identity of a Symbiont must not depend on the continued availability of a pa
 
 ---
 
-6. Memory and Retrieval
+## 6. Memory and Retrieval
 
 Memory is one of the central components of the Core.
 
@@ -171,6 +171,14 @@ It can use:
 - Relationships
 - Identity-related information
 
+Retrieval follows these rules:
+
+- The strongest match of a search comes first.
+- Old memories lose weight but stay findable: a memory that matches the question is found at any age.
+- Principles, preferences and rules do not fade.
+- A language model receives a small number of related memories, each with its date.
+- The Symbiont's own replies are never presented as the owner's memories.
+
 The purpose is not simply to store more data.
 
 The purpose is to make previous experience available when it becomes useful.
@@ -183,7 +191,7 @@ Memory V2 introduces additional experimental and evolving approaches to associat
 
 ---
 
-7. Cognition
+## 7. Cognition
 
 The Cognitive Engine processes context and produces reasoning, interpretation and responses.
 
@@ -203,7 +211,7 @@ Cognitive capabilities must also respect permissions and the boundaries of the s
 
 ---
 
-8. Bridge and Body
+## 8. Bridge and Body
 
 The Bridge connects the Core to external capabilities.
 
@@ -237,7 +245,7 @@ The Bridge allows different Bodies to be introduced without rebuilding the Core.
 
 ---
 
-9. Permissions and Security
+## 9. Permissions and Security
 
 Capabilities are not automatically trusted.
 
@@ -272,7 +280,7 @@ The presence of a security module does not automatically grant authority to perf
 
 ---
 
-10. Network and External Nodes
+## 10. Network and External Nodes
 
 The network allows Symbiont nodes to communicate.
 
@@ -298,7 +306,7 @@ The long-term direction is an ecosystem of independent people and their Symbiont
 
 ---
 
-11. Quest System
+## 11. Quest System
 
 Quest is a system for coordinating meaningful actions.
 
@@ -338,6 +346,8 @@ Current implementation and future direction
 
 The current Quest implementation provides a foundation for creating, assigning, processing and completing Quests, with integration into settlement and event recording.
 
+The creator of a Quest reviews the returned result before the reward is paid.
+
 The existing execution flow does not provide universal physical-world task execution or universal proof of real-world completion.
 
 A completed Quest represents the result of the current runtime flow.
@@ -348,7 +358,7 @@ Future work may introduce stronger evidence, verification, reputation, qualifica
 
 ---
 
-12. Economy
+## 12. Economy
 
 The Economy layer handles value associated with supported Symbiont operations.
 
@@ -396,7 +406,7 @@ The current Economy is a foundation for local economic operations. It is not yet
 
 ---
 
-13. The Economic Direction of the Ecosystem
+## 13. The Economic Direction of the Ecosystem
 
 The long-term economic direction is based on a different relationship between people, work and the value they create.
 
@@ -434,7 +444,7 @@ It must not become private property controlled by an external authority.
 
 ---
 
-14. The Purpose of the Ecosystem
+## 14. The Purpose of the Ecosystem
 
 The network, economy and Quest system are instruments.
 
@@ -464,7 +474,7 @@ The ecosystem should be one of the tools people use to protect and improve the w
 
 ---
 
-15. Events and Continuity
+## 15. Events and Continuity
 
 Events provide a way for different parts of Symbiont to communicate changes and actions.
 
@@ -497,7 +507,7 @@ SCA-1 is an implementation of the continuity principle, not a replacement for th
 
 ---
 
-16. Responsibility Boundaries
+## 16. Responsibility Boundaries
 
 Keeping boundaries clear is one of the most important architectural principles of Symbiont.
 
@@ -565,7 +575,7 @@ No single layer should silently become responsible for everything.
 
 ---
 
-17. Current State and Future Direction
+## 17. Current State and Future Direction
 
 Symbiont is an experimental system under active development.
 
@@ -612,7 +622,7 @@ These capabilities must be developed step by step.
 
 ---
 
-18. Controlled Evolution
+## 18. Controlled Evolution
 
 Symbiont should grow without losing the principles that created it.
 
@@ -636,7 +646,7 @@ The goal is controlled evolution.
 
 ---
 
-19. The Core Principle
+## 19. The Core Principle
 
 The Core preserves the continuity of the Symbiont.
 
@@ -676,4 +686,4 @@ The Symbiont should remain.
 
 ---
 
-End of Manifest
+## End of Manifest

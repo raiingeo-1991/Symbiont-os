@@ -49,6 +49,7 @@ For delegated Quests, the creator's reward is reserved before the Quest is sent 
 
 The current delegated payment flow is:
 
+```text
 Creator
    |
    | reserve_quest()
@@ -64,6 +65,9 @@ Worker
    v
 Creator
    |
+   | owner reviews the result
+   | verify_result()
+   |
    | QUEST_PAYMENT
    v
 Worker
@@ -76,6 +80,7 @@ Creator
    | finalize_quest_payment()
    v
 Escrow finalized
+```
 
 The payment exchange and the escrow lifecycle are related but separate operations.
 
@@ -156,7 +161,7 @@ The current delegated Quest flow is:
 4. Send "QUEST_OFFER" through P2P.
 5. The Worker processes the incoming Quest through the Mind/Cognitive layer.
 6. The Worker returns the execution result.
-7. If the result is "COMPLETED", the Creator sends a separate "QUEST_PAYMENT" message.
+7. The Creator's owner reviews the result. Only after the owner confirms it does the Creator send a separate "QUEST_PAYMENT" message.
 8. The Worker validates and receives the payment through "receive_quest_payment()".
 9. After receiving the payment confirmation, the Creator finalizes the escrow through "finalize_quest_payment()".
 
@@ -174,7 +179,7 @@ A "COMPLETED" response represents the result of the current runtime flow. It is 
 
 The Economy escrow record already contains an optional `proof` field.
 
-However, the current canonical implementation does not yet provide a complete
+However, the current implementation does not yet provide a complete
 machine-verifiable proof pipeline that independently establishes whether a
 Quest was objectively completed.
 
@@ -195,7 +200,7 @@ The current Quest model contains:
 
 This allows a Quest to carry a required rank value.
 
-However, the canonical implementation does not currently contain a complete
+However, the implementation does not currently contain a complete
 node reputation system that:
 
 - calculates reputation from Quest history;
@@ -213,7 +218,7 @@ should not be interpreted as a reputation system.
 The project vision describes witnesses and arbitration as mechanisms for
 handling disputed Quest completion.
 
-Those mechanisms are not currently implemented as a complete canonical
+Those mechanisms are not currently implemented as a complete
 runtime subsystem.
 
 They therefore remain part of the planned economic model rather than
