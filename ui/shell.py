@@ -35,7 +35,7 @@ from core.mandates import MandateError
 from core.onboarding import Onboarding, extract_name, style_for
 from core.service_rules import ServiceRulesError
 from core.utils import (
-    atomic_write, clean_input, human_ago, seconds_ago, terminal_safe, unix_time,
+    atomic_write, clean_input, erase_whole_letters, human_ago, seconds_ago, terminal_safe, unix_time, whole_text,
 )
 from core.work import STATUS_RU as WORK_STATUS_RU, WorkError
 
@@ -222,6 +222,7 @@ class Shell:
         return False
 
     def run(self):
+        erase_whole_letters()
         try:
             self.banner()
             for fault in self.sym.startup_faults():
@@ -386,7 +387,7 @@ class Shell:
 
     def _ask_owner(self, question):
         try:
-            return input(f"{self.sym.profile.name()}: {question}\n> ")
+            return whole_text(input(f"{self.sym.profile.name()}: {question}\n> "))
         except (EOFError, KeyboardInterrupt):
             print()
             return "стоп"
@@ -2569,14 +2570,15 @@ class Shell:
         return True
 
     def _cmd_shelves(self, arg):
-        """Что Сим понял из разговора: что владелец любит, чего хочет и что ему надо сделать."""
+        """Что Сим понял из разговора: кто владелец, что любит, чего хочет и что ему надо сделать."""
         from core.shelves import SHELVES
         shelves = self.sym.mind.shelves
         arg = (arg or "").strip().lower()
         hide = re.fullmatch(r"убрать\s+(\d+)", arg)
         if arg and not hide:
             return self._converse(f"полки {arg}")
-        items = [item for shelf in SHELVES for item in shelves.on(shelf)]
+        # «Двое детей, сын и дочка» — одна фраза, хотя сказано в ней о троих.
+        items = list({(shelf, item.record.memory_id): item for shelf in SHELVES for item in shelves.on(shelf)}.values())
         if hide:
             number = int(hide[1])
             if 1 <= number <= len(items):
@@ -2586,7 +2588,7 @@ class Shell:
                 print("Такого номера нет. Список: полки\n")
             return True
         if not items:
-            print("Полки пусты. Рассказывай, что любишь, чего хочешь и что надо сделать: я пойму сам.\n")
+            print("Полки пусты. Рассказывай о себе, что любишь, чего хочешь и что надо сделать: я пойму сам.\n")
             return True
         shelf = None
         for number, item in enumerate(items, 1):
@@ -3167,7 +3169,7 @@ class Shell:
   печать             — запечатать память, чтобы замечать подмену записей
   смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
   слова [забыть N]   — какие твои слова я выучил, когда ты переспрашивал; отменить урок
-  полки [убрать N]   — что ты любишь, чего хочешь и что надо сделать: я понял это из разговора
+  полки [убрать N]   — кто ты, что любишь, чего хочешь и что надо сделать: я понял это из разговора
   закономерности     — что я замечаю: что у тебя бывает после чего; закономерности да|нет N
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>

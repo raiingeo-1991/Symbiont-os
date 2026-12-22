@@ -124,6 +124,11 @@ def _parses(word):
         parse for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE]
 
 
+def may_be_verb(word: str) -> bool:
+    """«Полью» — чаще «полить», хотя словарь ставит первым «полье»; «дети» — не действие."""
+    return any(str(parse.tag.POS) == "VERB" and "impr" not in parse.tag for parse in _parses(word))
+
+
 def is_done(word: str) -> bool:
     """Законченное действие: «построил», «сходил», но не «строил»."""
     found = [parse for parse in _parses(word) if parse.tag.tense == "past" or str(parse.tag.POS) == "PRTS"]
@@ -295,6 +300,13 @@ def is_name(word: str) -> bool:
     analyzer = _analyzer()
     return analyzer is not None and any(
         "Name" in parse.tag for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
+
+
+def name_lemma(word: str) -> str:
+    """Имя в начальной форме: «Свете» — это Света, хотя чаще такое слово значит «свет»."""
+    analyzer = _analyzer()
+    named = [] if analyzer is None else [parse for parse in analyzer.parse(str(word).lower()) if "Name" in parse.tag]
+    return named[0].normal_form.replace("ё", "е") if named else lemma(word)
 
 
 @lru_cache(maxsize=4096)

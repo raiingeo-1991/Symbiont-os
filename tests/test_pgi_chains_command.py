@@ -1,6 +1,7 @@
 import contextlib
 import io
 import hashlib
+import time
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,21 @@ def files_digest(root):
         if path.is_file() and path.suffix not in (".lock", ".log") and "pgi" not in path.parts:
             h.update(path.name.encode()); h.update(path.read_bytes())
     return h.hexdigest()
+
+
+def settled(root):
+    """Очередь журнала дописывается в стороне: на занятой машине снимок «до» можно сделать слишком рано."""
+    last = None
+    for _ in range(100):
+        try:
+            now = files_digest(root)
+        except FileNotFoundError:       # файл очереди как раз закрылся
+            now = None
+        if now is not None and now == last:
+            return now
+        last = now
+        time.sleep(0.05)
+    return files_digest(root)
 
 
 def test_pgi_immune_on_fresh_symbiont(sym, capsys):
@@ -53,7 +69,7 @@ def test_pgi_immune_detects_evidence_missing_for_event(sym, capsys):
 def test_pgi_immune_is_read_only(sym, tmp_path, capsys):
     sym.journal.append("security.test_event", {})
     events = (tmp_path / "events.log").read_bytes()
-    before = files_digest(tmp_path)
+    before = settled(tmp_path)
     Shell(sym).execute("pgi immune")
     assert (tmp_path / "events.log").read_bytes() == events
     assert files_digest(tmp_path) == before

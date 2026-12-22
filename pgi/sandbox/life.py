@@ -551,6 +551,14 @@ def report_ru(result):
     return "\n".join(lines)
 
 
+def unmarked(event):
+    """Тот же вопрос, как его часто пишут в телефоне: «где мои ключи»."""
+    if not isinstance(event, Ask):
+        return event
+    return replace(event, question=event.question.replace("?", "").strip().lower(),
+                   failed=event.failed and unmarked(event.failed), passed=event.passed and unmarked(event.passed))
+
+
 def main(argv=None, planner=plan, prog="python3 -m pgi.sandbox.life", truth=None, report=None):
     parser = argparse.ArgumentParser(prog=prog,
                                      description="Сим проживает месяц или год за несколько минут.")
@@ -564,6 +572,8 @@ def main(argv=None, planner=plan, prog="python3 -m pgi.sandbox.life", truth=None
                         help="на вопросы отвечает эта модель, например http://127.0.0.1:11434 qwen3")
     parser.add_argument("--зерно", "--seed", dest="seed", type=int, default=1,
                         help="другое число — другая жизнь")
+    parser.add_argument("--без-знаков", "--no-marks", dest="no_marks", action="store_true",
+                        help="все вопросы без «?» и заглавных, как часто пишут в телефоне")
     parser.add_argument("--json", metavar="ФАЙЛ", help="сохранить все ответы для разбора")
     args = parser.parse_args(argv)
 
@@ -573,6 +583,8 @@ def main(argv=None, planner=plan, prog="python3 -m pgi.sandbox.life", truth=None
 
     try:
         events = read_story(args.story) if args.story else planner(args.days, args.seed)
+        if args.no_marks:
+            events = [unmarked(event) for event in events]
         with tempfile.TemporaryDirectory(prefix="symbiont-life-root-") as tmp:
             root = Path(args.keep).expanduser() if args.keep else Path(tmp) / "sim"
             result = live(events, root, memory_v2=args.memory_v2, model=args.model,

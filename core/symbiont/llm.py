@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from core.symbiont import _core
+from core.utils import whole_text
 
 
 class RemoteLLMGuard:
@@ -374,6 +375,7 @@ class LLMMixin:
         The owner's words and the Symbiont's own reply both become long-term
         memory, so the Symbiont remembers what it said, not only what it heard.
         """
+        text = whole_text(text)
         # CD-08: what is worth remembering. Small talk stays in the conversation
         # log (record_message) but is not a memory; a question fades faster than a fact.
         worth = self.mind.dialog_worth(text) if hasattr(self.mind, "dialog_worth") else "statement"

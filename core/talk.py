@@ -273,3 +273,35 @@ def answers(question, text, same, pronouns=True):
     """Есть ли в записи что-то похожее на ответ, а не только слова самого вопроса."""
     # Без словаря не понять; ведём себя как раньше.
     return not word_forms.available() or bool(found(question, text, same, pronouns))
+
+
+# «На чём я езжу?» — «езжу на ладе»: предлог и падеж ответа те же, что в вопросе.
+_ROLE = {"что": ("accs",), "чего": ("gent", "accs"), "чему": ("datv",), "чем": ("ablt", "loct"), "кого": ("gent", "accs"),
+         "кому": ("datv",), "кем": ("ablt",), "ком": ("loct",)}
+_NO_PREPOSITION_CASES = {"чем": ("ablt",)}
+
+
+def same_role(question, text, same):
+    """Есть ли в записи предмет с тем же предлогом и падежом, что в вопросе: «во что» — «в шахматы».
+
+    «Я курю?» спрашивает не о предмете: ответ — само действие, «не курю уже год».
+    """
+    asked, words = words_of(question), words_of(text)
+    place = next((i for i, word in enumerate(asked) if word.replace("ё", "е") in _ROLE), None)
+    if place is None:
+        return wanted(question)[0] == "предмет" and not any(word.startswith("как") for word in asked)
+    plain = {"во": "в", "со": "с", "ко": "к", "обо": "о", "об": "о"}
+    before = asked[place - 1] if place else ""
+    before = plain.get(before, before) if str(getattr(word_forms.best_tag(before), "POS", "")) == "PREP" else ""
+    cases = _ROLE[asked[place].replace("ё", "е")]
+    if not before:
+        cases = _NO_PREPOSITION_CASES.get(asked[place], cases)
+    for i, word in enumerate(words):
+        if not (word_forms.is_noun(word) or str(getattr(word_forms.best_tag(word), "POS", "")) == "ADJF") or any(
+                same(a, word) for a in asked) or word_forms.lemma(word) in DAYS | MONTHS | MOMENTS:
+            continue
+        near = next((words[j] for j in range(i - 1, max(-1, i - 3), -1)
+                     if str(getattr(word_forms.best_tag(words[j]), "POS", "")) == "PREP"), "")
+        if plain.get(near, near) == before and set(cases) & word_forms.cases(word):
+            return True
+    return False

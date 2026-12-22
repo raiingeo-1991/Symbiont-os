@@ -68,6 +68,13 @@ A remote model is blocked until the owner allows it with `permission allow exter
 - **Asking again teaches it.** If it did not understand «топливо» and you ask about «дрова» right
   after, it checks with you that both mean the same thing and remembers. `слова` lists these lessons
   and cancels them.
+- **You introduce yourself by talking.** "I'm Marina", "I'm 41", "moved to Gdańsk": later "how old am I",
+  "where do I work" and "what do you know about me" are answered in your own words. A colleague's age or a
+  neighbour's wife never answers for you.
+- **A question needs no question mark.** "where are my keys" is a question, "when my head aches I take a
+  pill" is a story.
+- **It knows who it is.** "Who are you?" is answered by the core, not by the model, so changing the model
+  does not change Symbiont.
 - **It knows what you like, want and still have to do.** You never file anything: "I dream of seeing
   Lake Baikal" is a goal, "I have to pick up the parcel" is an errand, and "picked it up" takes it off
   the list (`полки`).

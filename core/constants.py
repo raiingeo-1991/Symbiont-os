@@ -28,6 +28,7 @@ DECAY_PER_DAY = 0.15
 DECAY_MIN_WEIGHT = 1.5
 RECALL_BOOST = 0.3
 GUESSES = 5  # сколько догадок поиска по смыслу видит модель
+ABOUT_LINES = 12     # «что ты обо мне знаешь?»: столько фраз владельца о себе показать
 RECALL_LIMIT = 3.0  # больше этого частые вспоминания к весу не прибавляют
 DEFAULT_LLM_URL = "http://localhost:11434"
 DEFAULT_LLM_MODEL = "llama3.2"

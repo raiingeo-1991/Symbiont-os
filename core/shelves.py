@@ -1,8 +1,9 @@
-"""Полки: что владелец любит, чего хочет и что ему надо сделать, со слов, сказанных между делом.
+"""Полки: кто владелец, что любит, чего хочет и что ему надо сделать, со слов, сказанных между делом.
 
 Никто не говорит «запиши в цели». Говорят «хочу накопить на лодку», а через месяц «накопил, завтра
 покупаю». Здесь каждая реплика читается так, как её понял бы человек:
 
+    о себе              «привет, я Марина», «мне 41», «живу в Гданьске» (core/about_owner.py);
     люблю, не люблю     «обожаю рыбалку», «терпеть не могу укроп»;
     цели                «мечтаю съездить на Байкал», «решил бросить курить»;
     дела                «надо забрать посылку», «не забыть заплатить за интернет».
@@ -22,13 +23,13 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import change, talk, word_forms
+from core import about_owner, change, talk, word_forms
 from core.change import Phrase
 from core.local_reasoning import is_question
-from core.utils import atomic_write
+from core.utils import atomic_write, parse_iso
 
-LIKES, DISLIKES, GOALS, TASKS = "люблю", "не люблю", "цели", "дела"
-SHELVES = (LIKES, DISLIKES, GOALS, TASKS)
+ABOUT, LIKES, DISLIKES, GOALS, TASKS = "о себе", "люблю", "не люблю", "цели", "дела"
+SHELVES = (ABOUT, LIKES, DISLIKES, GOALS, TASKS)
 
 
 def _words(text):
@@ -92,13 +93,23 @@ class _Reading:
     ends: tuple = field(default_factory=tuple)      # с каких полок уходит то же самое
 
 
-def read(text):
-    """[_Reading] — что из этой реплики ложится на полки. Без словаря — ничего."""
+def read(text, close=False):
+    """[_Reading] — что из этой реплики ложится на полки. Без словаря — ничего.
+
+    close — перед этим владелец уже говорил о себе (core/about_owner.py).
+    """
     text = SAID.sub(" ", str(text or ""))
-    if not word_forms.available() or not HINT.search(text.lower()) or is_question(text):
+    low = text.lower()
+    wishes, about = HINT.search(low), close or about_owner.HINT.search(low)
+    if not word_forms.available() or not (wishes or about) or is_question(text):
         return []
     phrase = Phrase(text)
     out = []
+    if about:
+        out += [_Reading("", frozenset({kind}), ends=(ABOUT,)) for kind in about_owner.ended(phrase)]
+        out += [_Reading(ABOUT, frozenset({kind}), detail) for kind, detail in about_owner.read(phrase, text, close)]
+    if not wishes:
+        return out
     for i, word in enumerate(phrase.words):
         found = _read_word(phrase, i, word)
         if found:
@@ -326,6 +337,7 @@ class Shelves:
         self.path = Path(vault.path).parent / "shelves.json"
         self._lock = threading.RLock()
         self._items = []
+        self._about_self = None         # когда владелец последний раз говорил о себе
         self._loaded = False
         try:
             self._hidden = set(json.loads(self.path.read_text(encoding="utf-8"))["hidden"])
@@ -348,8 +360,10 @@ class Shelves:
                 self._take(record)
 
     def _take(self, record):
-        text = str(record.text)
-        readings = read(text)
+        text, moment = str(record.text), parse_iso(record.created_at)
+        readings = read(text, self._about_self is not None and abs(moment - self._about_self) <= talk.PAUSE)
+        if any(reading.shelf == ABOUT for reading in readings):
+            self._about_self = moment
         open_items = [item for item in self._items if not item.done]
         for reading in readings:
             for item in open_items:
@@ -362,22 +376,24 @@ class Shelves:
                 if not any(r.shelf == item.shelf and r.about & item.about for r in readings) and closes(item, phrase):
                     item.done = record.memory_id
         for reading in readings:
-            if not reading.shelf:
+            if not reading.shelf or reading.shelf == ABOUT and any(
+                    item.shelf == ABOUT and not item.done and item.about == reading.about
+                    and about_owner.repeats(*reading.about, reading.action, item.action) for item in self._items):
                 continue
             same = [item for item in self._items if not item.done and item.shelf == reading.shelf
-                    and item.about == reading.about and item.action == reading.action]
+                    and item.about == reading.about and _instead(reading, item)]
             for item in same:
                 item.done = record.memory_id        # сказал ещё раз: важнее свежее
             self._items.append(Item(reading.shelf, record, reading.about, reading.action))
 
-    def on(self, shelf, limit=None):
-        """Что сейчас лежит на полке, свежее первым."""
+    def on(self, shelf, limit=None, past=False):
+        """Что сейчас лежит на полке, свежее первым; past — и то, что с неё уже ушло."""
         self._load()
         with self._lock:
             away = self.vault.excluded_memory_ids() | self._hidden
             if "*" in away:
                 return []
-            found = [item for item in reversed(self._items) if item.shelf == shelf and not item.done
+            found = [item for item in reversed(self._items) if item.shelf == shelf and (past or not item.done)
                      and item.record.memory_id not in away]
             return found[:limit]
 
@@ -386,6 +402,12 @@ class Shelves:
         with self._lock:
             self._hidden.add(item.record.memory_id)
             atomic_write(self.path, json.dumps({"hidden": sorted(self._hidden)}, ensure_ascii=False))
+
+
+def _instead(reading, item):
+    if reading.shelf == ABOUT:
+        return about_owner.replaces(*reading.about, reading.action, item.action)
+    return item.action == reading.action
 
 
 def _same_thing(first, second):

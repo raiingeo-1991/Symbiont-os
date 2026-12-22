@@ -36,6 +36,7 @@ SLOW_TESTS = (
     "test_toggles.py::test_cli",
     "test_toggles.py::test_every_switch_holds_the_laws",
     # Прожитые жизни: на телефоне каждая идёт по нескольку минут (замер владельца, 22.12.2026).
+    "test_about_owner.py::test_the_polygon",
     "test_change.py::test_a_life_full_of_changes",
     "test_habits.py::test_the_polygon",
     "test_human_talk.py::test_a_month_of_heavy_talk",

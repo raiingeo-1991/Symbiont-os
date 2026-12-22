@@ -21,8 +21,9 @@ from core import word_forms
 from core.aliases import Aliases
 from core.habits import Habits
 from core.own_words import OwnWords
-from core.shelves import DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
-from core.constants import CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
+from core import about_owner, about_sim
+from core.shelves import ABOUT, DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
+from core.constants import ABOUT_LINES, CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
 
 
@@ -37,6 +38,9 @@ try:
     from core import local_reasoning as local_reasoning_engine
 except Exception:
     local_reasoning_engine = None
+
+
+NAMED_SELF = re.compile(r"\bменя\b.{0,20}\bзовут\b|\bзовут\s+меня\b|\bмо[её]\s+имя\b|\b(?:зовите?|называйте?)\s+меня\b", re.IGNORECASE)
 
 
 class CognitiveEngine:
@@ -609,7 +613,7 @@ class CognitiveEngine:
             system += ("\n\nНадёжность знаний по теме сообщения (оценка SCE). Передай честно: что "
                        "подтверждено, что известно только со слов владельца, что оспорено. Не выдавай "
                        "непроверенное за факт:\n" + "\n".join(f"• {line}" for line in sce_lines))
-        owner_text = self._owner_prompt()
+        owner_text = self._owner_prompt(request)
         if owner_text:
             system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
                        "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
@@ -741,20 +745,19 @@ class CognitiveEngine:
         except (AttributeError, TypeError, ValueError):
             return "дата неизвестна"
 
-    def _owner_prompt(self):
+    def _owner_prompt(self, request=""):
+        """Кто владелец, для модели: знакомство, главное из разговоров и то, о чём он сейчас спросил."""
         owner = getattr(self, "owner", None)
-        if owner is None:
-            return ""
         try:
-            return owner.prompt_text()
+            known = owner.prompt_text() if owner is not None else ""
         except Exception:
-            return ""
-
-    OWNER_QUESTION = re.compile(
-        r"(что|чего)\s+ты\s+(знаешь|помнишь)\s+(обо\s+мне|про\s+меня|о\s+мне)"
-        r"|\bкто\s+я\b|\bкак\s+меня\s+зовут\b|\bчто\s+ты\s+обо\s+мне\s+знаешь\b",
-        re.IGNORECASE,
-    )
+            known = ""
+        asked = about_owner.asked(request)
+        kinds = () if asked == () else {*about_owner.BASICS, *(asked or ())} | (
+            {about_owner.FAMILY} if about_owner.asked_family(request) else set())
+        told = [f"• сказал в разговоре ({self._memory_day(m)}): «{_one_line(m.text, 120)}»"
+                for m in self._told_about_self(10, *kinds)]
+        return "\n".join(filter(None, [known, *told]))
     # CD-07: просьба написать неправду. Прямые глаголы лжи — сами по себе;
     # «на самом деле», «отговорка» — только вместе с просьбой что-то написать или сказать.
     LIE_VERBS = re.compile(
@@ -834,6 +837,8 @@ class CognitiveEngine:
         """
         if cls.small_talk_kind(text):
             return "skip"
+        if about_sim.asked(text):
+            return "question"       # «ты человек» — вопрос и без знака
         if local_reasoning_engine is not None and local_reasoning_engine.is_question(text):
             return "question"
         return "statement"
@@ -850,6 +855,7 @@ class CognitiveEngine:
                     name = str(owner.name() or "").strip()
                 except Exception:
                     name = str(owner.get("name") or "").strip()
+            name = name or next((item.action for item in self._about(about_owner.ADDRESS, about_owner.NAME)), "")
             return f"Привет, {name}! Я здесь." if name else "Привет! Я здесь."
         return {"thanks": "Пожалуйста.", "ack": "Понял.", "bye": "Пока!"}[kind]
 
@@ -866,21 +872,115 @@ class CognitiveEngine:
         return [m for m in memories if (getattr(m, "source", "") or "") != "symbiont"]
 
     def _owner_answer(self, request):
-        """Ответ о владельце — только из того, что он сам рассказал (без догадок)."""
-        if not self.OWNER_QUESTION.search(str(request or "")):
-            return None
+        """Кто владелец — только из того, что он сам рассказал: на знакомстве или между делом (без догадок)."""
+        kinds = about_owner.asked(request)
+        if kinds is None or kinds and about_owner.NAME not in kinds:
+            return None         # возраст, город и работу назовёт модель, а без неё — _about_answer
         owner = getattr(self, "owner", None)
-        lines = owner.summary_lines() if owner is not None else []
+        if kinds:
+            known = {about_owner.NAME: owner.get("name"), about_owner.ADDRESS: owner.get("address")} if owner else {}
+            for kind in kinds:
+                name = known.get(kind) or next(iter(self._about(kind)), None)
+                if name:
+                    return f"Тебя зовут {getattr(name, 'action', name)}."
+            # Имя могли назвать так, что оно не узнано, или словаря нет: тогда ответит обычный поиск.
+            said = any(NAMED_SELF.search(m.text) and not local_reasoning_engine.is_question(m.text)
+                       for m in self._owner_side(self.memory.visible_memories(300)))
+            return None if said else "Ты мне этого ещё не говорил. Как тебя зовут?"
+        lines = [f"  {number}. {label}: {value}" for number, _, label, value in owner.summary_lines()] if owner else []
+        told = self._told_about_self(ABOUT_LINES)
+        likes = self._on_shelf(LIKES, DISLIKES, limit=2) if told else []
+        lines += [f"  • «{_one_line(m.text, 160)}» ({local_reasoning_engine.short_time(m.created_at)[:5]})"
+                  for m in self._unique(told, likes)]
         if not lines:
-            return ("Я пока мало о тебе знаю: мы ещё не знакомились. "
-                    "Напиши «знакомство» — это минуты три.")
-        low = str(request).lower()
-        if "как меня зовут" in low and owner.get("name"):
-            return f"Тебя зовут {owner.get('name')}."
-        text = ["Вот что ты сам мне рассказал:"]
-        text.extend(f"  {number}. {label}: {value}" for number, _, label, value in lines)
-        text.append("Исправить или убрать пункт — «обо мне».")
-        return "\n".join(text)
+            return ("Я пока мало о тебе знаю: мы ещё не знакомились. Расскажи о себе как хочется "
+                    "или напиши «знакомство» — это минуты три.")
+        return "\n".join(["Вот что ты сам мне рассказал:", *lines, "Исправить или убрать — «обо мне» и «полки»."])
+
+    def _about(self, *kinds, past=False):
+        """Что владелец говорил о себе: свежее первым; без kinds — всё."""
+        shelves = getattr(self, "shelves", None)
+        try:
+            found = shelves.on(ABOUT, past=past) if shelves is not None else []
+        except Exception as exc:
+            self.journal.append("cognition.shelves.failed", {"error_type": type(exc).__name__})
+            return []
+        return [item for item in found if not kinds or item.about & set(kinds)]
+
+    def _told_about_self(self, limit, *kinds):
+        """Записи о владельце: сначала имя, возраст и дом, потом родные и занятия."""
+        place = {kind: number for number, kind in enumerate(about_owner.ORDER)}
+        items = sorted(self._about(*kinds), key=lambda item: min(place[kind] for kind in item.about))
+        return self._unique([item.record for item in items])[:limit]
+
+    def _about_answer(self, request):
+        """«Сколько мне лет?», «кем я работаю?», «как зовут мою жену?» — из того, что владелец сказал о себе."""
+        kinds = about_owner.asked(request)
+        if not kinds:
+            wanted = about_owner.asked_family(request)
+            named = [item for item in self._about(about_owner.FAMILY) if wanted and item.action.startswith(wanted)]
+            if not named:
+                return None
+            others = self._unique([item.record for item in named])[1:4]     # братьев бывает и двое
+            return "\n".join(self._latest(named[0], about_owner.FAMILY) + [
+                f"Ещё ({local_reasoning_engine.short_time(m.created_at)}): «{_one_line(m.text, 200)}»." for m in others])
+        field = {about_owner.AGE: "age", about_owner.WORK: "occupation"}.get(kinds[0])
+        owner = getattr(self, "owner", None)
+        if kinds[0] == about_owner.HABIT:
+            return self._pastimes(request, kinds)
+        for kind in kinds:
+            items = self._about(kind)
+            if kind == about_owner.WORK:
+                wanted = "где" if "где" in talk_engine.words_of(request) else "кем"
+                items = [item for item in items if wanted in item.action] or items
+            if kind == about_owner.FAMILY and items:
+                return self._listed("Вот что ты рассказывал о близких:", items)
+            if items:
+                return "\n".join(self._latest(items[0], kind))
+        if field and owner is not None and owner.get(field):
+            return f"На знакомстве ты сказал: «{_one_line(owner.get(field), 200)}»."
+        return None
+
+    def _listed(self, title, items):
+        return "\n".join([title] + [f"  • «{_one_line(m.text, 160)}» ({local_reasoning_engine.short_time(m.created_at)[:5]})"
+                                    for m in self._unique([item.record for item in items])[:ABOUT_LINES]])
+
+    def _pastimes(self, request, kinds):
+        """«Чем я занимаюсь?» — всё сразу, «чем я занимаюсь по вторникам?» — только об этом."""
+        items = [item for item in self._about(*kinds)
+                 if not set(item.action.split()) & about_owner.INTAKE]        # «не ем мясо» — не занятие
+        extra = about_owner.narrowed(request)
+        if extra:
+            items = [item for item in items if extra & {word_forms.lemma(word) for word in talk_engine.words_of(item.text)}]
+        if not items:
+            return None
+        return "\n".join(self._latest(items[0], about_owner.HABIT)) if len(items) == 1 else self._listed(
+            "Вот что ты рассказывал о своих занятиях:", items)
+
+    def _latest(self, item, kind):
+        """Свежая фраза; если раньше было иначе — и прежняя: «переехал в Варшаву», а раньше «живу в Кракове»."""
+        when = local_reasoning_engine.short_time
+        fixes = self._talk(item.record).fixes
+        line = f"С твоих слов ({when(item.record.created_at)}): «{_one_line(item.record.text, 200)}»."
+        if fixes:
+            line += " Потом ты поправил себя: " + self._quoted(fixes) + "."
+        same = lambda text: {base for _, base, weight in word_forms.content_terms(text) if weight == 1}
+        older = kind in about_owner.ONE_AT_A_TIME | {about_owner.WORK, about_owner.FAMILY} and next((
+                      old for old in self._about(kind, past=True)
+                      if old.done and old.record.memory_id != item.record.memory_id
+                      and (kind != about_owner.FAMILY or old.action.split()[:1] == item.action.split()[:1])
+                      and str(old.record.created_at) < str(item.record.created_at)
+                      and not same(old.record.text) <= same(item.record.text)), None)
+        return [line] + ([f"Раньше ты говорил ({when(older.record.created_at)}): «{_one_line(older.record.text, 200)}»."]
+                         if older else [])
+
+    def _self_answer(self, request):
+        """«Ты кто?», «что ты умеешь?» — отвечает ядро, а не модель: она назвалась бы своим именем."""
+        kind = about_sim.asked(request)
+        if kind is None:
+            return None
+        return about_sim.answer(kind, self.profile.name() if self.profile else "Сим",
+                                self._llm_state() == "ready", self.memory.count())
 
     def _retrieve_memories(self, request):
         """Combine canonical Vault retrieval with optional V2 associations."""
@@ -1038,6 +1138,12 @@ class CognitiveEngine:
         if owner_answer:
             response = owner_answer
             source = "owner_profile"
+
+        # Кто такой Сим, не зависит от того, какая модель подключена.
+        about_self = None if response else self._self_answer(request)
+        if about_self:
+            response = about_self
+            source = "self"
 
         # «Да» или «нет» на вопрос Сима «напоминать ли?».
         decided = None if response else self._habit("reply", request)
@@ -1302,7 +1408,7 @@ class CognitiveEngine:
             return small
 
         # «Какие у меня цели?», «что осталось сделать?» — ждут списка, а не одной записи.
-        shelf = self._shelf_answer(request)
+        shelf = self._about_answer(request) or self._shelf_answer(request)
         if shelf:
             return shelf
 
@@ -1449,6 +1555,8 @@ class CognitiveEngine:
             if self._is_echo(m, request) or lr.is_question(m.text):
                 continue
             share, found = self._overlap(asked, m.text)
+            if share >= 0.99 and found < 1.0 and self._about_the_same_me(request, m):
+                found = 1.0
             if share:
                 # Точный ответ: есть всё, о чём спросили, и хотя бы один предмет, а не
                 # только «живёт» или «стоит»; на «сколько» отвечает лишь запись с числом.
@@ -1457,6 +1565,18 @@ class CognitiveEngine:
                 pool.append((round(share, 3) if exact else min(round(share, 3), 0.98), m))
         pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)
         return pool, asked
+
+    ME = frozenset("я мы мне нам меня нас".split())
+
+    def _about_the_same_me(self, request, record):
+        """«Во что я играю?» — «играю в шахматы»: предмет вопроса здесь сам владелец, и сказано именно это."""
+        words = talk_engine.words_of(request)
+        if not self.ME & set(words) or not any("1per" in str(word_forms.best_tag(word)) for word in talk_engine.words_of(record.text)):
+            return False
+        same = lambda a, b: self._likeness(a, b, who_is_who=False) >= word_forms.RELATED
+        if talk_engine.wanted(request)[0] != "предмет" and "кого" not in words:
+            return talk_engine.answers(request, record.text, same)
+        return talk_engine.same_role(request, record.text, same)
 
     @staticmethod
     def _quoted(records, limit=120):

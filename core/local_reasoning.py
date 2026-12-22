@@ -22,6 +22,7 @@ import re
 from datetime import datetime, timezone
 
 from core import word_forms
+from core.asking import is_question  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
 
 # ------------------------------------------------------------
 # Слова
@@ -105,20 +106,7 @@ STATUS_INTENT = ("что с ", "что со ", "как там", "в порядк
 
 STALE_HOURS_DEFAULT = 24.0
 CONFLICT_SECONDS_DEFAULT = 120.0
-QUESTION_STARTS = ("что ", "как ", "почему", "зачем", "сколько", "какой", "какая", "какое",
-                   "какие", "где ", "кто ", "чем ", "будет ли", "можно ли", "правда ли", "ли ")
 MAX_DEPTH = 4
-
-
-def is_question(text):
-    """Вопрос — не факт и не правило: «что будет, если …?» не должно стать правилом."""
-    low = norm(text).strip()
-    if "?" in low:
-        return True
-    if any(phrase in low for phrase in ("что будет", "что произойд", "что случит", "что делать",
-                                         "что тогда", "чем это")):
-        return True
-    return low.startswith(QUESTION_STARTS) or " ли " in f" {low} "
 
 
 def is_rule_statement(text):
