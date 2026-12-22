@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -513,7 +514,6 @@ class MemoryVault:
     def _fts_query(self, query):
         # FTS5 MATCH is deliberately built from simple prefix tokens so normal
         # conversational text does not accidentally become FTS syntax.
-        import re
         tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower(), flags=re.UNICODE)
         terms = []
         for token in tokens[:12]:
@@ -823,6 +823,24 @@ class MemoryVault:
             self.db.execute("INSERT INTO conversations (message_id, role, text, created_at) VALUES (?, ?, ?, ?)",
                             (uuid.uuid4().hex, role, text, now_iso()))
             self.db.commit()
+
+    def conversation_after(self, row):
+        """Разговор с этого места: [(номер строки, кто, текст, когда)]."""
+        with self.lock:
+            return [tuple(found) for found in self.db.execute(
+                "SELECT rowid, role, text, created_at FROM conversations WHERE rowid > ? ORDER BY rowid",
+                (int(row),)).fetchall()]
+
+    def find_text(self, text):
+        """Последняя запись владельца с этими словами. Многоточие в конце — текст был обрезан."""
+        text = str(text or "").strip()
+        same, value = ("text LIKE ? ESCAPE '\\'", re.sub(r"([%_\\])", r"\\\1", text[:-1]) + "%") if text.endswith("…") \
+            else ("text = ?", text)
+        with self.lock:
+            row = self.db.execute(
+                f"SELECT * FROM memories WHERE {same} AND source = 'human' ORDER BY created_at DESC LIMIT 1",
+                (value,)).fetchone() if text else None
+        return self._to_record(row) if row is not None else None
 
     def recent_dialogue(self, limit=10):
         with self.lock:

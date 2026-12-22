@@ -27,6 +27,7 @@ from pathlib import Path
 from statistics import median
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from core import word_forms
 from core.utils import atomic_write
 
 VERSION = "EMPATHY/1"
@@ -100,7 +101,12 @@ PHRASES = {
 NEGATIONS = {"не", "нет", "ни", "без"}
 INTENSIFIERS = {"очень", "сильно", "ужасно", "жутко", "совсем", "так", "безумно",
                 "смертельно", "дико", "страшно", "капец"}
-SELF_WORDS = {"я", "мне", "меня", "мной", "мой", "моя", "мое", "мои"}
+# «Моя» здесь нет: «моя жена устала» — это о жене.
+SELF_WORDS = {"я", "мне", "меня", "мной", "мы", "нас", "нам"}
+OTHER_WORDS = {"он", "она", "они", "оно", "его", "ее", "их", "ему", "ей", "им", "него", "нее", "них",
+               "ты", "тебе", "тебя", "вы", "вам", "вас"}
+# «Сосед бесит» — злится владелец, хотя назван сосед.
+CAUSED = ("бесит", "злит", "раздража", "достал", "задолбал", "надоел", "измучил", "вымотал", "утомил", "радуе")
 OTHER_PEOPLE = {"жена", "муж", "сын", "дочь", "дочка", "мама", "мать", "папа", "отец",
                 "брат", "сестра", "друг", "подруга", "коллега", "сосед", "соседка",
                 "начальник", "ребенок", "дети", "он", "она", "они"}
@@ -130,10 +136,45 @@ def _kind_of(word: str) -> Optional[str]:
     return None
 
 
-def belongs_to_owner(text: str) -> bool:
-    """«Жена устала» — чувство жены, а не владельца. «Я и жена устали» — и владельца."""
-    words = set(_words(text))
-    return not (words & OTHER_PEOPLE) or bool(words & SELF_WORDS)
+def _whose(words: List[str], place: int) -> str:
+    """Чьё чувство названо словом: «я», «другой» или пусто, если не сказано.
+
+    «Соня заболела», «у Кости болит», «маме грустно» — не о владельце. «Боюсь за Соню»,
+    «сосед бесит», «устал от тёщи» — о нём, хотя назван кто-то ещё.
+    """
+    word = words[place]
+    if "1per" in str(word_forms.best_tag(word) or ""):
+        return "я"
+    if not word_forms.available():
+        others = set(words) & (OTHER_PEOPLE | OTHER_WORDS)
+        return "я" if set(words) & SELF_WORDS or not others else "другой"
+    named = []                  # (стоит ли именно подлежащим, расстояние, чьё)
+    for i, other in enumerate(words):
+        if i == place:
+            continue
+        before = words[i - 1] if i else ""
+        preposition = str(getattr(word_forms.best_tag(before), "POS", "")) == "PREP" if before else False
+        if other in SELF_WORDS or other in OTHER_WORDS:
+            if not preposition or before == "у":
+                named.append((other in ("я", "мы", "он", "она", "они", "ты", "вы"), abs(i - place),
+                              "я" if other in SELF_WORDS else "другой"))
+            continue
+        tag = word_forms.best_tag(other)
+        if str(getattr(tag, "POS", "")) != "NOUN" or before in ("как", "словно", "будто", "точно"):
+            continue            # «устал как собака» — не о собаке
+        cases = word_forms.cases(other)
+        # Незнакомое словарю слово здесь почти всегда имя или кличка: «Барсик заболел».
+        alive = "anim" in tag or "Name" in tag or word_forms.is_name(other) or not word_forms.lemmas(other)
+        if before == "у" and "gent" in cases:
+            named.append((False, abs(i - place), "другой"))
+        elif alive and not preposition and cases & {"nomn", "datv", "accs"}:
+            named.append(("nomn" in cases, abs(i - place), "другой"))
+    if any(word.startswith(stem) for stem in CAUSED) and not word.endswith(("ся", "сь")):
+        named = [item for item in named if not item[0]]         # тот, кто бесит, — не тот, кого бесит
+    subjects = [item for item in named if item[0]]
+    if subjects and "plur" in str(word_forms.best_tag(word)) and any(item[2] == "я" for item in subjects):
+        return "я"              # «я и жена устали»
+    return min(subjects or named, key=lambda item: item[1])[2] if named else ""
 
 
 def read_feelings(text: str) -> List[Feeling]:
@@ -184,9 +225,23 @@ def own_words(text: str) -> str:
     return REPORTED.sub(lambda m: m.group(0)[:m.start(2) - m.start(0)], _norm(text))
 
 
+_CLAUSE = re.compile(r"[,.;:!?\n—]+|\s+(?:а|но|зато|потому что)\s+")
+
+
 def owner_feelings(text: str) -> List[Feeling]:
-    own = own_words(text)
-    return read_feelings(own) if belongs_to_owner(own) else []
+    """Чувства самого владельца: по частям фразы, потому что «Соня заболела, а я устал» — о двоих."""
+    found: Dict[str, Feeling] = {}
+    about_other = False
+    for clause in _CLAUSE.split(own_words(text)):
+        words = _words(clause)
+        for feeling in read_feelings(clause):
+            first = _words(feeling.word)[0]
+            whose = _whose(words, next((i for i, word in enumerate(words) if word.startswith(first)), 0))
+            # «Соня заболела, болит горло»: во второй части речь всё ещё о Соне.
+            about_other = whose == "другой" or not whose and about_other
+            if not about_other:
+                found.setdefault(feeling.kind, feeling)
+    return list(found.values())
 
 
 ACK = {

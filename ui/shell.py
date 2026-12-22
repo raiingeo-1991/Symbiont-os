@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -130,6 +131,7 @@ class Shell:
         'witness': "_cmd_witness",
         'memory2': "_cmd_memory_v2",
         'смысл': "_cmd_meaning",
+        'слова': "_cmd_own_words",
         'печать': "_cmd_seal",
         'meaning': "_cmd_meaning",
         'mandate': "_cmd_mandate",
@@ -2541,6 +2543,29 @@ class Shell:
                   "Включить: смысл <файл карты слов>. Где взять — в QUICKSTART.md.\n")
         return True
 
+    def _cmd_own_words(self, arg):
+        """Чему владелец научил, переспрашивая: «топливо» — это дрова. Любой урок можно отменить."""
+        arg = (arg or "").strip()
+        words = self.sym.mind.own_words
+        cancel = re.fullmatch(r"забы(?:ть|дь)\s+(\d+)", arg.lower())
+        if arg and not cancel:
+            return self._converse(f"слова {arg}")       # «слова песни помнишь?» — разговор
+        if cancel:
+            lesson = words.forget(int(cancel[1]))
+            print(f"Забыл: «{lesson.own}» больше не ведёт к «{lesson.text}».\n" if lesson
+                  else "Такого номера нет. Список: слова\n")
+            return True
+        lessons = words.taught()
+        if not lessons:
+            print("Пока ничему не научил. Если я не понял вопрос, спроси то же проще: я запомню, "
+                  "что это одно и то же.\n")
+            return True
+        print("Твои слова, которые я выучил:")
+        for number, lesson in enumerate(lessons, 1):
+            print(f"  {number}. «{lesson.own}» — это про «{lesson.text}»" + ("" if lesson.confirmed else " (догадался сам)"))
+        print("Отменить урок: слова забыть <номер>\n")
+        return True
+
     def _cmd_memory_v2(self, arg):
         """Предпросмотр Memory V2 на настоящей памяти. Ничего не записывает."""
         try:
@@ -3083,6 +3108,7 @@ class Shell:
   копия [файл]       — сохранить всего Сима в зашифрованный файл; копия проверить <файл>
   печать             — запечатать память, чтобы замечать подмену записей
   смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
+  слова [забыть N]   — какие твои слова я выучил, когда ты переспрашивал; отменить урок
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>
   tools / tool <name> / decide <s>|<o1>|<o2>

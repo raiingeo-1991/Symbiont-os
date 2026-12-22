@@ -19,6 +19,7 @@ from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
 from core.aliases import Aliases
+from core.own_words import OwnWords
 from core.constants import CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
 
@@ -51,6 +52,9 @@ class CognitiveEngine:
         self.memory = memory; self.context = context; self.journal = journal
         self.memory_v2 = memory_v2
         self.aliases = Aliases(memory)      # «жена» и «Ольга» — со слов владельца
+        # «Топливо» — это дрова: владелец научил, когда переспросил (core/own_words.py).
+        self.own_words = OwnWords(memory) if hasattr(memory, "conversation_after") else None
+        self._taught = {}                   # записи, к которым сейчас привели эти слова: доля вопроса
         self.meaning = None                 # поиск по смыслу; включает владелец (команда «смысл»)
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
@@ -920,15 +924,29 @@ class CognitiveEngine:
             return []       # связи — подсказка поиску, без них он работает как раньше
 
     def _guesses(self, request):
-        """Записи, близкие к сообщению по смыслу. Догадки: слова в них другие."""
-        if self.meaning is None or self.small_talk_kind(request):
+        """Записи, близкие к сообщению по смыслу. Догадки: слова в них другие.
+
+        Первыми идут те, к которым ведут «свои» слова владельца: он уже переспрашивал.
+        """
+        self._taught = {}
+        if self.small_talk_kind(request):
             return []
+        found = []
         try:
-            return [record for _, record in self.meaning.search(request, limit=GUESSES)
-                    if not self._is_echo(record, request)]
+            if self.own_words is not None and local_reasoning_engine.is_question(request):
+                self.own_words.meaning = self.meaning
+                taught = self.own_words.find(request)
+                found = [record for _, record in taught]
+                self._taught = {record.memory_id: share for share, record in taught}
+        except Exception as exc:
+            self.journal.append("memory.own_words.failed", {"error_type": type(exc).__name__})
+        try:
+            if self.meaning is not None:
+                found += [record for _, record in self.meaning.search(request, limit=GUESSES)
+                          if record.memory_id not in self._taught]
         except Exception as exc:
             self.journal.append("memory.meaning.failed", {"error_type": type(exc).__name__})
-            return []
+        return [record for record in found if not self._is_echo(record, request)][:GUESSES]
 
     def _think_for_outsider(self, request, origin):
         """Чужое задание: без памяти владельца и без записи от его имени (Закон, ст. 7 и 8).
@@ -1208,7 +1226,7 @@ class CognitiveEngine:
         context = self.context.snapshot()
 
         # CD-08: на вежливость — вежливо, без ложного «Запомнил».
-        small = self._small_talk_reply(request)
+        small = self._own_words_reply() or self._small_talk_reply(request)
         if small:
             return small
 
@@ -1272,8 +1290,25 @@ class CognitiveEngine:
         asked = (local_reasoning_engine.is_question(request) if local_reasoning_engine is not None
                  else any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")))
         if asked:
-            return self._answer_from_memory(request, memories, guesses)
+            answer = self._answer_from_memory(request, memories, guesses)
+            return answer + self._ask_back(answer)
         return "Запомнил."
+
+    def _own_words_reply(self):
+        """Владелец ответил «да» или «нет» на «Это про то же, что …?»."""
+        try:
+            return self.own_words.reply() if self.own_words is not None else None
+        except Exception as exc:
+            self.journal.append("memory.own_words.failed", {"error_type": type(exc).__name__})
+            return None
+
+    def _ask_back(self, answer):
+        """«Это про то же, что «где заначка»?» — если перед этим Сим не понял похожий вопрос."""
+        try:
+            return self.own_words.ask_back(answer) if self.own_words is not None else ""
+        except Exception as exc:
+            self.journal.append("memory.own_words.failed", {"error_type": type(exc).__name__})
+            return ""
 
     # CD-11: ответ из памяти без модели — словами владельца, с датой, честно.
     EXTRA_QUESTION_WORDS = {"сколько", "какой", "какая", "какое", "какие", "каков", "кто", "где",
@@ -1408,7 +1443,10 @@ class CognitiveEngine:
         # Ответ — это запись, где есть всё, о чём спросили. Совпала лишь часть — так и скажем:
         # уверенное ложное воспоминание хуже, чем «не помню».
         best = [(score, m) for score, m in pool if score >= 0.5]
-        if not (best and best[0][0] >= 0.99):
+        # «Свои» слова владельца — подсказка, но запись, где о том же сказано прямо, важнее.
+        literal = max((score for score, m in best if m.memory_id not in self._taught), default=0.0)
+        taught = {memory_id for memory_id, share in self._taught.items() if share > literal}
+        if not (best and best[0][0] >= 0.99) and not taught:
             pieces = self._told_in_pieces(asked, pool)
             if pieces:
                 return (f"Одной фразой ты этого не говорил. Вот тот разговор "
@@ -1418,8 +1456,9 @@ class CognitiveEngine:
             # отличает верную догадку от неверной, поэтому выбирает владелец.
             # Из догадок вперёд идёт та, что о том же предмете и с тем, чего ждёт вопрос: на
             # «где аптечка?» — место аптечки, а не всё, где названо какое-нибудь место.
-            guesses = sorted(guesses, key=lambda m: not (
-                self._overlap(asked, m.text)[1] >= 1.0 and self._fits(request, m)))
+            # А раньше всех — та, к которой владелец сам привёл своими словами: она о том же предмете.
+            guesses = sorted(guesses, key=lambda m: (m.memory_id not in taught, not (
+                (m.memory_id in taught or self._overlap(asked, m.text)[1] >= 1.0) and self._fits(request, m))))
             lines, said = self._newest_first(request, guesses[0], self.NOT_SURE)
             lines += [f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»."
                       for m in guesses[1:3] if m.memory_id not in said]

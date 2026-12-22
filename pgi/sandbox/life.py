@@ -133,6 +133,9 @@ class Ask:
     at: float | None = None
     told: int | None = None     # день рассказа: от него считается ответ «@3» или «@пт»
     clue: str = ""              # по этой записи узнать, дошла ли она до модели, если ответ надо посчитать
+    failed: Ask | None = None   # что человек спросит следом, если ответ ему не подошёл
+    passed: Ask | None = None   # что спросит заодно, если подошёл
+    wait: float = 0.0           # через сколько секунд
 
 
 WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
@@ -268,6 +271,10 @@ class Probe:
         return answer
 
 
+AGAIN = "переспросил"        # вид вопроса: тот же самый, но другими словами
+# В каком порядке показывать виды вопросов; остальные — по алфавиту.
+KINDS = ("слова", "формы", "смысл", "перемены", "правило", "своё",
+         "первый раз", AGAIN, "новый вопрос", "тот же вопрос", "другая запись", "третье слово")
 _THEN = re.compile(r"поправил себя|позже ты|ой нет|а нет|вернее|точнее|ошибся|ошиблась")
 
 
@@ -321,7 +328,7 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
     if root.exists() and any(root.iterdir()):
         raise ValueError(f"папка {root} не пустая: полигон не трогает чужую память")
     import symbiont_core  # noqa: F401  до подмены часов, чтобы подмена его застала
-    from core import transfer
+    from core import own_words, transfer
 
     days = max(event.day for event in events)
     by_day = {}
@@ -334,6 +341,7 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
     now = time.time()
     began = time.perf_counter()
     asked, faults, spent = [], [], []
+    clarified = Counter()
     moved = None
     restarts = 0
     move_day = days * 3 // 5 if move and days >= 10 else None
@@ -373,7 +381,7 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                         event = replace(event, needle=date_answer(event.needle, told_on))
                     if isinstance(event, Say):
                         sym.converse(event.text)
-                    else:
+                    while isinstance(event, Ask):
                         probe = Probe(brain)
                         sym.mind.llm = probe
                         try:
@@ -385,12 +393,20 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                             low = probe.prompt.lower()
                             shown = (_same_words(event.clue, low) if event.clue
                                      else event.needle.lower() in low)
+                        verdict = judge(result["response"], event)
                         asked.append({
                             "day": day, "question": event.question, "needle": event.needle,
                             "kind": event.kind, "age": event.age, "shown": shown,
-                            "verdict": judge(result["response"], event),
-                            "answer": result["response"].split("\n")[0][:200],
+                            "verdict": verdict, "answer": result["response"].split("\n")[0][:200],
                         })
+                        if own_words.ASKED.search(result["response"]):
+                            # Сим уточняет: «это про то же?» Владелец отвечает честно.
+                            again = event.kind == AGAIN
+                            clarified["кстати" if again else "зря"] += 1
+                            sym.converse("да" if again else "нет")
+                        event = event.passed if verdict == "верно" else event.failed
+                        if event is not None:
+                            clock.move_to(min(clock.time() + event.wait, now))
                     spent.append(time.perf_counter() - tick)
                 clock.move_to(min(morning + 15 * 3600, now))
                 sym.night_worker.run()
@@ -423,7 +439,8 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
     return {
         "version": VERSION, "days": days, "memory_v2": bool(memory_v2), "meaning": words,
         "model": getattr(brain, "model", None), "seconds": round(time.perf_counter() - began, 1),
-        "said": len(events) - len(asked), "asked": asked, "memories": memories,
+        "said": sum(isinstance(event, Say) for event in events), "asked": asked, "memories": memories,
+        "clarified": dict(clarified),
         "restarts": restarts, "moved": moved, "faults": faults,
         "journal": {"ok": bool(journal_ok), "events": journal_events},
         "bytes": sum(f.stat().st_size for f in root.rglob("*") if f.is_file()),
@@ -476,16 +493,19 @@ def report_ru(result):
                          f"{100 * verdicts['неверно'] // total:>7}%{seen:>12}   (из {total})")
 
     if told:
-        known = ("слова", "формы", "смысл", "перемены", "правило", "своё")
-        kinds = known + tuple(sorted({item["kind"] for item in told} - set(known)))
+        kinds = KINDS + tuple(sorted({item["kind"] for item in told} - set(KINDS)))
         block("Как спросили", table(told, "kind", kinds), str)
-        ages = sorted({item["age"] for item in told if item["kind"] != "правило"})
-        fresh = [item for item in told if item["kind"] != "правило"]
-        block("Давно ли рассказано", table(fresh, "age", ages),
-              lambda age: AGE_NAMES.get(age, f"{age} дн."))
+        fresh = [item for item in told if item["kind"] != "правило" and item["age"] is not None]
+        ages = sorted({item["age"] for item in fresh})
+        if fresh:
+            block("Давно ли рассказано", table(fresh, "age", ages),
+                  lambda age: AGE_NAMES.get(age, f"{age} дн."))
     if empty:
         wrong = [item for item in empty if item["verdict"] == "неверно"]
         lines.append(f"\nО чём не рассказывали: честно признался {len(empty) - len(wrong)} из {len(empty)}.")
+    if result.get("clarified"):
+        useful, needless = (result["clarified"].get(word, 0) for word in ("кстати", "зря"))
+        lines.append(f"Уточнял «это про то же?» {useful + needless} раз: {useful} кстати, {needless} зря.")
     mistakes = [item for item in result["asked"] if item["verdict"] == "неверно"]
     if mistakes:
         lines.append("\nОшибся, например:")

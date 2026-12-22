@@ -12,6 +12,12 @@
     редкость   насколько слова записи редки в памяти самого владельца: будни отступают;
     слова      какая часть вопроса есть в записи буквально (с формами и «кто есть кто»).
 
+Среднее по фразе размывает слова, поэтому лучшие записи проверяются ещё раз, точнее:
+
+    пары       у каждого слова вопроса — самое близкое слово записи: «чинил колесо» — «поменял
+               подшипник»;
+    ожидание   есть ли в записи то, чего ждёт вопрос: кто, где, когда, сколько.
+
 Счёт не отличает верную догадку от неверной: это похоже, а не точно. Поэтому такие
 записи всегда подаются как догадка, и модели, и владельцу.
 """
@@ -33,11 +39,14 @@ from functools import lru_cache
 from operator import mul
 from pathlib import Path
 
-from core import word_forms
+from core import talk, word_forms
 
 RARITY = 0.4            # вес редкости; подобран на полигоне жизни
 SHARED = 0.4            # вес буквально совпавших слов
 FREQUENT = 1e-3         # слово, которое в языке встречается чаще, значит меньше
+PAIRS = 0.7             # вес пар «слово вопроса — слово записи»
+WAITS = 0.2             # вес того, чего ждёт вопрос: человек, место, время, число
+SECOND = 60             # столько лучших записей проверяются второй раз
 MIN_CLOSENESS = 0.12    # ниже этого запись с вопросом не связана вовсе
 MAX_WORDS = 2_000_000
 
@@ -178,7 +187,8 @@ class MeaningIndex:
         lemmas = frozenset(lemma for _, lemma, _ in terms)
         if vector is None or not lemmas:
             return
-        self._entries[record.memory_id] = (vector, lemmas)
+        numbers = tuple((lemma, self.words.find(lemma, word)) for word, lemma, _ in terms)
+        self._entries[record.memory_id] = (vector, lemmas, numbers)
         self._seen_in.update(lemmas)
 
     def _load(self):
@@ -201,7 +211,7 @@ class MeaningIndex:
         whole = sum(weight for _, weight in asked) or 1.0
         scored = []
         with self._lock:
-            for memory_id, (vector, lemmas) in self._entries.items():
+            for memory_id, (vector, lemmas, _) in self._entries.items():
                 if memory_id in hidden or memory_id in exclude_ids:
                     continue
                 closeness = _dot(wanted, vector)
@@ -211,6 +221,7 @@ class MeaningIndex:
                 rare = sum(1.0 / math.sqrt(self._seen_in[lemma]) for lemma in lemmas) / len(lemmas)
                 scored.append((closeness + RARITY * rare + SHARED * shared, memory_id))
         scored.sort(reverse=True)
+        scored = self._second_pass(question, terms, asked, scored[:SECOND]) + scored[SECOND:]
         found, texts = [], set()
         for score, memory_id in scored:
             record = self.vault.get_by_id(memory_id)
@@ -221,3 +232,45 @@ class MeaningIndex:
             if len(found) >= limit:
                 break
         return found
+
+    def closeness(self, first, second):
+        """Насколько две фразы об одном, от 0 до 1."""
+        a, b = (self._sentence(word_forms.content_terms(text)) for text in (first, second))
+        return max(0.0, _dot(a, b)) if a is not None and b is not None else 0.0
+
+    def words_near(self, first, second):
+        """Насколько близки два слова; 0, если какого-то нет в карте."""
+        a, b = self.words.find(first), self.words.find(second)
+        return max(0.0, _dot(self.words.vector(a), self.words.vector(b))) if None not in (a, b) else 0.0
+
+    def _second_pass(self, question, terms, asked, scored):
+        """Второй проход: у каждого слова вопроса своя пара в записи, и есть ли там то, чего он ждёт."""
+        looking = []
+        for (word, lemma, weight), (names, _) in zip(terms, asked):
+            number = self.words.find(lemma, word)
+            if number is not None:
+                looking.append((names, self.words.vector(number), weight * self.words.rarity(number)))
+        whole = sum(weight for *_, weight in looking) or 1.0
+        waits = talk.wanted(question)[0] != "предмет"
+        same = lambda a, b: bool(word_forms.likeness(a, b))
+        close = {}
+        out = []
+        for score, memory_id in scored:
+            total = 0.0
+            for i, (names, vector, weight) in enumerate(looking):
+                best = 0.0
+                for lemma, number in self._entries[memory_id][2]:
+                    if lemma in names:
+                        best = 1.0
+                        break
+                    if number is not None:
+                        if (i, number) not in close:
+                            close[i, number] = _dot(vector, self.words.vector(number))
+                        best = max(best, close[i, number])
+                total += best * weight
+            score += PAIRS * total / whole
+            record = self.vault.get_by_id(memory_id) if waits else None
+            if record is not None and talk.found(question, record.text, same):
+                score += WAITS
+            out.append((score, memory_id))
+        return sorted(out, reverse=True)

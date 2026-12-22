@@ -81,6 +81,57 @@ def _stem(word: str) -> tuple[str, str]:
     return _ENDING.sub("", parse.normal_form.replace("ё", "е")), str(parse.tag.POS)
 
 
+# Пары, где корень другой или чередуется так, что правилом не выразить.
+_ACTION_PAIRS = tuple(frozenset(pair.split()) for pair in (
+    "приходить прийти", "уходить уйти", "заходить зайти", "выходить выйти", "приезжать приехать",
+    "уезжать уехать", "заезжать заехать", "приносить принести", "привозить привезти", "брать взять",
+    "говорить сказать", "ложиться лечь", "садиться сесть", "засыпать заснуть", "просыпаться проснуться",
+    "пропадать пропасть", "начинаться начаться", "находиться найтись", "падать упасть", "умирать умереть",
+    "вставать встать", "ловить поймать", "класть положить", "расти вырасти", "пить выпить", "есть съесть",
+    "есть поесть", "забывать забыть"))
+# С этими глаголами приставка меняет смысл: «приехал» и «уехал», «забить» и «бить».
+_PREFIX_MATTERS = frozenset("""быть дать давать бить брать крыть нести вести везти идти ехать ходить лететь
+    бежать плыть стать лить рвать жить думать ставить ложить класть носить водить возить играть
+    читать""".split())
+_SOFT_PREFIXES = ("за", "по", "с", "съ", "на", "вы")
+_STEM_ENDS = ("ива", "ыва", "ева", "ва", "а", "я", "и", "е", "ну", "у", "о")
+_SOUNDS = str.maketrans({"о": "а", "д": "ж", "з": "ж", "г": "ж", "т": "ч", "к": "ч", "ц": "ч", "с": "ш", "х": "ш"})
+
+
+@lru_cache(maxsize=4096)
+def same_action(first: str, second: str) -> bool:
+    """Одно и то же дело, хотя вид глагола разный: «болеет» и «заболела», «заканчивается» и «закончился».
+
+    Для likeness это разные слова, и поиску такая разница бывает важна. А правилу «если Соня болеет»
+    всё равно, болеет она или заболела. Без словаря — нет.
+    """
+    verbs = [{parse.normal_form.replace("ё", "е") for parse in _parses(word) if str(parse.tag.POS) in ("VERB", "INFN")}
+             for word in (first, second)]
+    return any(_one_action(a, b) or _one_action(b, a) for a in verbs[0] for b in verbs[1])
+
+
+def _parses(word):
+    analyzer = _analyzer()
+    return [] if analyzer is None else [
+        parse for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE]
+
+
+def _one_action(plain, other):
+    if plain == other or frozenset((plain, other)) in _ACTION_PAIRS:
+        return True
+    a, b = (re.sub(r"(ть|ти|чь)(ся|сь)?$", "", verb) for verb in (plain, other))
+    if plain.removesuffix("ся") not in _PREFIX_MATTERS and len(a) >= 3 and any(
+            b == prefix + a for prefix in _SOFT_PREFIXES):
+        return True             # «болеть» — «заболеть», «звонить» — «позвонить»
+    return bool(_stems(a) & _stems(b))
+
+
+def _stems(body):
+    """«Заканчива» и «закончи» → «ЗАКАНЧ»: без суффикса вида и чередований."""
+    bodies = {body[:-len(end)] for end in _STEM_ENDS if body.endswith(end)}
+    return {short.translate(_SOUNDS) for short in bodies if len(short) >= 4}
+
+
 def _same_root(first: str, second: str) -> bool:
     """Однокоренные: «мечта» и «мечтает». Наречия не в счёт: «завтра» — не «завтрак»."""
     (short, pos_a), (long, pos_b) = _stem(first), _stem(second)

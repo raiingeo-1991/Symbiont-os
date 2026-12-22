@@ -11,7 +11,7 @@ import pytest
 
 from core import word_forms
 from core.aliases import Aliases
-from core.meaning import WordMap, WordMapError
+from core.meaning import MeaningIndex, WordMap, WordMapError
 
 needs_words = pytest.mark.skipif(not word_forms.available(), reason="нужен pymorphy3")
 
@@ -162,3 +162,30 @@ def test_strangers_do_not_teach_names(sym):
     assert "ольга" in sym.mind.aliases.of("жена") and "жанна" not in sym.mind.aliases.of("жена")
     sym.converse("У Ольги аллергия на орехи")
     assert "орехи" in sym.converse("на что аллергия у жены?")["response"]
+
+
+@needs_words
+def test_second_look_compares_words_one_by_one(sym, tmp_path):
+    """В длинной фразе нужное слово тонет; второй проход ищет каждому слову вопроса свою пару."""
+    path = write_map(tmp_path / "pairs.tar", {
+        "колесо": (0.9, 0.3), "подшипник": (0.9, 0.3), "велосипед": (0.5, 0.9), "гараж": (0.0, 1.0),
+        "дача": (0.0, 1.0)})
+    long = "Подшипник поменял в гараже на даче"
+    for text in (long, "Велосипед спустил", "Дача в лесу"):
+        sym.memory.remember(text, source="human")
+    index = MeaningIndex(WordMap(path), sym.memory)
+    assert index.search("чем скрипело колесо?")[0][1].text == long
+    assert index.words_near("колесо", "подшипник") > 0.99 and index.words_near("колесо", "гвоздь") == 0.0
+    assert index.closeness("колесо", "подшипник") > index.closeness("колесо", "гараж")
+
+
+@needs_words
+def test_what_the_question_waits_for_goes_first(sym, tmp_path):
+    """«Кто» ждёт человека, «где» — место: из двух похожих записей выше та, где это есть."""
+    path = write_map(tmp_path / "waits.tar", {"печка": (1.0, 0.0), "дрова": (0.9, 0.1), "топливо": (0.9, 0.2)})
+    who, where = "Дрова привёз Михалыч", "Дрова сложил за баней"
+    for text in (who, where):
+        sym.memory.remember(text, source="human")
+    index = MeaningIndex(WordMap(path), sym.memory)
+    assert index.search("кто топит печку?")[0][1].text == who
+    assert index.search("где топливо для печки?")[0][1].text == where

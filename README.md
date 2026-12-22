@@ -65,6 +65,9 @@ A remote model is blocked until the owner allows it with `permission allow exter
 - **The latest word comes first.** If you later said something new about the same thing, Symbiont
   answers with it and quotes the older one as past. When it is not clear whether the new replaces
   the old, it names both. Memory keeps both records.
+- **Asking again teaches it.** If it did not understand «топливо» and you ask about «дрова» right
+  after, it checks with you that both mean the same thing and remembers. `слова` lists these lessons
+  and cancels them.
 - **Only you are answered from your memory.** A task from another Symbiont is done without it, and
   nothing in that task becomes your memory or your rule.
 - **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».

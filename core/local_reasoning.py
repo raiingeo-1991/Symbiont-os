@@ -142,6 +142,42 @@ def to_float(tok):
     return float(tok.replace(",", "."))
 
 
+_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
+         "семьдесят": 70, "восемьдесят": 80, "девяносто": 90}
+_ONES = {"один": 1, "два": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9}
+# «38 и 5» — градусы, «38 и 5 дней кашель» — градусы и дни.
+_SPOKEN = re.compile(r"\b(\d{2})\s+(?:и\s+(\d)(?!\d|[.,]\d)(?!\s+(?:дн|ден|раз|сут|недел|ноч|час|таблет|капел|челов))"
+                     r"|с\s+(половиной|небольшим|хвостиком|лишним))\b", re.IGNORECASE)
+_THERMOMETER = re.compile(r"температур|градус", re.IGNORECASE)
+_PRESSURE = re.compile(r"(давлени\w*\D{0,30}?\b\d{2,3})\s*(?:на|/)\s*\d{2,3}\b", re.IGNORECASE)
+
+
+def spoken_numbers(text):
+    """Числа, как их говорят дома: «температура 38 и 5» — это 38,5; «давление 160 на 90» — это 160.
+
+    «Тридцать восемь и пять» и «38 с половиной» — тоже градусы, поэтому без слова «температура»
+    или «градус» такие числа не меняются.
+    """
+    text = _PRESSURE.sub(r"\1", str(text))
+    if not _THERMOMETER.search(text):
+        return text
+    out, words = [], re.split(r"(\W+)", text)
+    i = 0
+    while i < len(words):
+        number = _TENS.get(word_forms.lemma(words[i]))
+        if number is None:
+            # «и пять» после десятков — доля градуса; отдельное «два дня» остаётся словами.
+            tail = _ONES.get(word_forms.lemma(words[i]))
+            after = i >= 4 and norm(words[i - 2]) == "и" and re.search(r"\d$", "".join(out[:-3]))
+            out.append(str(tail) if tail and after else words[i])
+            i += 1
+            continue
+        ones = _ONES.get(word_forms.lemma(words[i + 2])) if i + 2 < len(words) and not words[i + 1].strip() else None
+        out.append(str(number + (ones or 0)))
+        i += 3 if ones else 1
+    return _SPOKEN.sub(lambda m: f"{m[1]}.{m[2] or ('5' if m[3].lower() == 'половиной' else '1')}", "".join(out))
+
+
 def root(word):
     w = norm(word)
     for prefix, canon in LEXICON:
@@ -422,6 +458,7 @@ def parse_rule(text, known=None, ref=None):
     if not split:
         return None
     cond_text, cons_text = split
+    cond_text = spoken_numbers(cond_text)
     known = dict(known or {})
     cons_toks = tokens(cons_text)
     cons_ents = find_entities(cons_toks, known)
@@ -467,9 +504,12 @@ def parse_rule(text, known=None, ref=None):
 SEGMENT_SPLIT = re.compile(r"(?<!\d)\.+|\.+(?!\d)|[;!?]+|,\s*(?:а|но)\s+|\n+")
 
 
+COUNTED = ("дн", "день", "раз", "сут", "недел", "месяц", "ноч", "год", "лет", "час")
+
+
 def extract_facts(text, created_at, known, ref=None, derived_from=None, only_numbers=False):
     facts = []
-    for clause in SEGMENT_SPLIT.split(str(text)):
+    for clause in SEGMENT_SPLIT.split(spoken_numbers(text)):
         if not clause.strip():
             continue
         toks = tokens(clause)
@@ -496,6 +536,8 @@ def extract_facts(text, created_at, known, ref=None, derived_from=None, only_num
                     continue
                 unit = unit_of(low[i + 1]) if i + 1 < len(low) else None
                 qty = [w for k, w in content_words(seg[:i], name_idx)]
+                if not qty and i + 1 < len(low) and low[i + 1].startswith(COUNTED):
+                    continue        # «2 дня температура 39»: двойка — это дни
                 if not qty:
                     qty = [w for k, w in content_words(seg, name_idx)
                            if k != i + 1 and not unit_of(w)]
@@ -619,7 +661,8 @@ def check_numeric(cond, rule, facts):
 
 def _fact_polarity(fact, word):
     toks = fact["tokens"]
-    hits = [i for i, t in enumerate(toks) if i not in fact["name_idx"] and word_match(word, t)]
+    hits = [i for i, t in enumerate(toks) if i not in fact["name_idx"]
+            and (word_match(word, t) or word_forms.same_action(word, t))]
     if not hits:
         r = root(word)
         if r in OPPOSITE and any(root(t) == OPPOSITE[r] for t in toks):
