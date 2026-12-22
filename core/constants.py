@@ -22,6 +22,7 @@ CORE_VERSION = "11.0"
 ROOT_DIR = Path("symbiont_data")
 MAX_MEMORY_RESULTS = 12
 PROMPT_MEMORIES = 8  # сколько найденных воспоминаний видит модель
+ON_STORY = 3         # а когда владелец рассказывает, а не спрашивает, — столько записей о том же
 DEFAULT_FOOD_BUDGET = 10.0
 CURRENCY = "SYM"
 DECAY_PER_DAY = 0.15

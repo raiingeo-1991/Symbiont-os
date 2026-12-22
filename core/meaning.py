@@ -40,6 +40,7 @@ from operator import mul
 from pathlib import Path
 
 from core import talk, word_forms
+from core.asking import is_question
 
 RARITY = 0.4            # вес редкости; подобран на полигоне жизни
 SHARED = 0.4            # вес буквально совпавших слов
@@ -170,7 +171,7 @@ class MeaningIndex:
     def _is_statement(record):
         return ((getattr(record, "source", "") or "") != "symbiont"
                 and str(getattr(record, "kind", "")).lower() not in ("rule", "open_loop", "night")
-                and not str(record.text).rstrip().endswith("?"))
+                and not is_question(record.text))
 
     def add(self, record):
         """Новая запись. Вопросы владельца и ответы Сима — не сведения."""

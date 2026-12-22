@@ -250,7 +250,7 @@ from core.utils import (  # noqa: E402,F401
 from core.event_journal import EventJournal, JournalIntegrityError  # noqa: E402,F401
 from core.context_bus import ContextBus  # noqa: E402,F401
 from core.permission_gate import PermissionGate  # noqa: E402,F401
-from core.body_registry import Bodies  # noqa: E402,F401
+from core.body_registry import Bodies, this_device  # noqa: E402,F401
 import core.body_registry as _body_registry  # noqa: E402
 _body_registry.set_hardware_body_getter(lambda: BODY)  # late-bound: reads this module's BODY
 from core.agent_profile import AgentProfile  # noqa: E402,F401
@@ -685,7 +685,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         # Keep the authoritative Core capability transitions auditable even
         # when the optional SMSA compatibility facade is disabled.
         self.permissions.add_listener(self._record_security_capability_change)
-        self.bodies = Bodies(self.root / "bodies.json")
+        self.bodies = Bodies(self.root / "bodies.json", default_body=this_device())
         self.bodies.set_lifecycle_authorizer(
             self.permissions.authorize_body_operation
         )

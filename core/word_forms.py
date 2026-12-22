@@ -302,6 +302,13 @@ def is_name(word: str) -> bool:
         "Name" in parse.tag for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
 
 
+def may_be_name(word: str) -> bool:
+    """Такое имя бывает, хотя чаще слово значит другое: «я Света», «я Слава», «я Роман»."""
+    analyzer = _analyzer()
+    return analyzer is not None and any("Name" in parse.tag and str(parse.tag.case) == "nomn"
+                                        for parse in analyzer.parse(str(word).lower()))
+
+
 def name_lemma(word: str) -> str:
     """Имя в начальной форме: «Свете» — это Света, хотя чаще такое слово значит «свет»."""
     analyzer = _analyzer()

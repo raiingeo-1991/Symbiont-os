@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timezone
 
 from core import word_forms
+from core.asking import is_question
 from core.constants import (
     DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST, RECALL_LIMIT,
 )
@@ -568,7 +569,7 @@ class MemoryVault:
 
         def unwanted(row):
             return ((skip_sources and str(row["source"] or "") in skip_sources)
-                    or (exclude_questions and str(row["text"]).rstrip().endswith("?")))
+                    or (exclude_questions and is_question(row["text"])))
 
         fts_query = self._fts_query(" ".join((str(query), *also)))
         excluded = self.excluded_memory_ids()
@@ -877,6 +878,13 @@ class MemoryVault:
             if r["role"] == "human": lines.append(f"Владелец: {r['text'][:300]}")
             elif r["role"] == "symbiont": lines.append(f"Симбионт: {r['text'][:300]}")
         return "\n".join(lines)
+
+    def recent_turns(self, limit=12):
+        """Последние реплики разговора по порядку: [(human | symbiont, текст, когда)]."""
+        with self.lock:
+            rows = self.db.execute("SELECT role, text, created_at FROM conversations ORDER BY rowid DESC LIMIT ?",
+                                   (int(limit),)).fetchall()
+        return [(row["role"], row["text"], row["created_at"]) for row in reversed(rows)]
 
     def owner_messages(self, since=None, limit=2000):
         """CD-09: слова владельца из журнала разговора — [(created_at, text)] по времени.

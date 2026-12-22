@@ -6,6 +6,9 @@ from unittest.mock import patch
 
 from symbiont_core import Bodies, Shell, Symbiont
 from core.continuity.body import BodyIdentity
+from core.body_registry import this_device
+
+HERE = this_device()        # тело нового Сима: «phone» в Termux, «computer» на компьютере
 
 
 class TestBodyPermissionGate(unittest.TestCase):
@@ -22,25 +25,25 @@ class TestBodyPermissionGate(unittest.TestCase):
                         sym.bodies.register("denied-register")
                     self.assertEqual(sym.bodies.list(), before)
                     for operation in (
-                        lambda: sym.bodies.set_active("phone"),
-                        lambda: sym.bodies.detach("phone"),
-                        lambda: sym.bodies.revoke("phone"),
+                        lambda: sym.bodies.set_active(HERE),
+                        lambda: sym.bodies.detach(HERE),
+                        lambda: sym.bodies.revoke(HERE),
                     ):
                         with self.assertRaises(PermissionError):
                             operation()
                     manager = sym.continuity_shadow.body_manager
                     self.assertNotIn("denied-register", manager.bodies)
-                    self.assertEqual(manager.state.active_body, "phone")
+                    self.assertEqual(manager.state.active_body, HERE)
                     with self.assertRaises(PermissionError):
                         manager.register(BodyIdentity.create(
                             body_type="phone", bridge_version="test", body_id="direct-bypass"
                         ))
                     with self.assertRaises(PermissionError):
-                        manager.attach("phone", activate=True)
+                        manager.attach(HERE, activate=True)
                     with self.assertRaises(PermissionError):
-                        manager.detach("phone")
+                        manager.detach(HERE)
                     with self.assertRaises(PermissionError):
-                        manager.revoke("phone")
+                        manager.revoke(HERE)
                     self.assertNotIn("direct-bypass", manager.bodies)
                 finally:
                     self.assertTrue(sym.close())

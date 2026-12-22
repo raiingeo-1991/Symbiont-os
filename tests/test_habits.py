@@ -124,7 +124,7 @@ def test_the_model_sees_it_as_a_guess_and_yes_does_not_reach_it(sym):
             return True
 
         def chat(self, messages, **_):
-            self.seen.append(messages[-1]["content"])
+            self.seen.append(messages[0]["content"])
             return "Ответ модели."
 
     sym.mind.habits.look()

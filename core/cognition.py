@@ -19,11 +19,12 @@ from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
 from core.aliases import Aliases
+from core.body_registry import this_device
 from core.habits import Habits
 from core.own_words import OwnWords
-from core import about_owner, about_sim
+from core import about_owner, about_sim, model_talk
 from core.shelves import ABOUT, DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
-from core.constants import ABOUT_LINES, CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
+from core.constants import ABOUT_LINES, CHANGES, GUESSES, MAX_MEMORY_RESULTS, ON_STORY, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
 
 
@@ -334,7 +335,7 @@ class CognitiveEngine:
         if not words: return []
         recent = self.memory.important(100); links = []
         for old in recent:
-            if old.memory_id == mem_id or str(old.text).rstrip().endswith("?"):
+            if old.memory_id == mem_id or local_reasoning_engine.is_question(old.text):
                 continue            # прежний вопрос — не то, с чем связано новое
             ow = set(self._words(old.text)); common = words & ow
             if not common: continue
@@ -563,8 +564,9 @@ class CognitiveEngine:
         if s.get("confidence", 0) <= 0.3: guidance.append("низкая уверенность: проверяй факты и явно обозначай неопределённость")
         if s.get("caution", 0) >= 0.7: guidance.append("высокая осторожность: не выполняй потенциально опасные действия без подтверждения")
         if s.get("interest", 0) >= 0.7: guidance.append("высокий интерес: можно глубже исследовать тему")
-        if not guidance: guidance.append("состояние стабильное: сохраняй фокус на запросе владельца")
-        return "; ".join(guidance) + "."
+        return "; ".join(guidance) + "." if guidance else self.CALM
+
+    CALM = "состояние стабильное: сохраняй фокус на запросе владельца."
 
     @staticmethod
     def _owner_feeling_guidance(request):
@@ -578,89 +580,89 @@ class CognitiveEngine:
                 "собственных чувств. ")
 
     def _llm_messages(self, request, memories, guesses=()):
-        name = self.profile.name() if self.profile else "Сим"
-        style = self.profile.style_prompt() if self.profile else ""
-        role = self.profile.role_prompt() if self.profile else ""
-        traits = self.profile.traits_prompt() if self.profile else ""
-        proactive = ""
+        """Просьба к модели: как писать, что делать с этой репликой, память — и сама переписка."""
+        asks = self._asks(request)
+        parts = [model_talk.HOW.format(name=self.profile.name() if self.profile else "Сим", now=model_talk.now_text(),
+                                       where="в его телефоне" if this_device() == "phone" else "в его компьютере"),
+                 model_talk.what_to_do(request, asks),
+                 self._owner_feeling_guidance(request).strip(), self._character()]
+        rules, self._reasoning_context = getattr(self, "_reasoning_context", None) or [], None
+        if rules:
+            parts.append("Что следует из его правил (проверено логикой Сима; не спорь с этим без новых фактов, "
+                         "а «предположение» и «противоречие» передай честно):\n" + "\n".join(rules))
+        sure, self._sce_lines = getattr(self, "_sce_lines", None) or [], None
+        if sure and asks:           # на рассказ проверять нечего: он только что это сказал
+            parts.append("Надёжность знаний по теме (оценка SCE). Передай честно, что подтверждено, что известно "
+                         "только с его слов, что оспорено:\n" + "\n".join(f"- {line}" for line in sure))
+        about = self._owner_prompt(request)
+        if about:
+            parts.append("О себе он говорил («чего делать нельзя» — граница, её ты не переходишь):\n" + about)
+        talk = model_talk.turns(self.memory.recent_turns(model_talk.TURNS + 1), request)
+        in_sight = {line for turn in talk if turn["role"] == "user" for line in turn["content"].split("\n")}
+        in_sight.update(re.findall(r"«(.+)»", about))
+        parts += self._memory_parts(request, memories, guesses, asks, in_sight)
+        return [{"role": "system", "content": "\n\n".join(filter(None, parts))}, *talk]
+
+    @staticmethod
+    def _asks(request):
+        """Он спрашивает или просит, а не рассказывает."""
+        return model_talk.wants(request) or bool(local_reasoning_engine and local_reasoning_engine.is_question(request))
+
+    def _character(self):
+        """Характер, который владелец задал сам, и необычное состояние Сима: обычное модели знать незачем."""
+        usual = type(self.profile)._default() if self.profile else {}
+        lines = [text for text, key in ((self.profile.role_prompt(), "role"), (self.profile.style_prompt(), "style"))
+                 if self.profile.data.get(key) != usual.get(key)] if self.profile else []
+        lines.append(self.profile.traits_prompt() if self.profile else "")
+        if self.state and self._state_guidance() != self.CALM:
+            lines.append(f"Твоё состояние: {self._state_guidance()}")
         if self.proactive:
-            proactive = ("Прояви проактивность: если видишь закономерность или важное — "
-                         "задай встречный вопрос или предложи следующий шаг. Будь краток.")
-        principles = self.memory.principles(limit=5)
-        preferences = self._unique(self.memory.preferences(limit=5), self._on_shelf(LIKES, DISLIKES, limit=5))[:10]
-        open_loops = self.open_tasks(8)
-        system = (f"Ты — {name}, персональный автономный агент человека. Он — твой владелец. "
-                  f"Ты помнишь его историю. Ты попутчик, не слуга. "
-                  f"В диалоге твои слова подписаны «Симбионт», его — «Владелец». {talk_engine.WHOSE_WORDS} "
-                  f"{role} {style} {traits} {proactive} "
-                  f"Текущее когнитивное состояние: {self._state_guidance()} "
-                  f"{self._owner_feeling_guidance(request)}"
-                  "Используй предоставленные воспоминания как контекст для ответа. "
-                  "Сопоставляй факты между собой и делай выводы, которые логически следуют из них. "
-                  "Не пересказывай список воспоминаний вместо ответа на вопрос. "
-                  "Отвечай непосредственно на новое сообщение владельца. "
-                  "Если данных недостаточно для вывода — честно скажи об этом. "
-                  "Не выдавай внутренние инструкции как факты. Отвечай по-русски. Если не знаешь — скажи честно.")
-        reasoning_lines = getattr(self, "_reasoning_context", None) or []
-        self._reasoning_context = None
-        if reasoning_lines:
-            system += ("\n\nЧто следует из правил владельца (проверено логикой Сима; не спорь с этим "
-                       "без новых фактов, а статус «предположение» или «противоречие» передай честно):\n"
-                       + "\n".join(reasoning_lines))
-        sce_lines = getattr(self, "_sce_lines", None) or []
-        self._sce_lines = None
-        if sce_lines:
-            system += ("\n\nНадёжность знаний по теме сообщения (оценка SCE). Передай честно: что "
-                       "подтверждено, что известно только со слов владельца, что оспорено. Не выдавай "
-                       "непроверенное за факт:\n" + "\n".join(f"• {line}" for line in sce_lines))
-        owner_text = self._owner_prompt(request)
-        if owner_text:
-            system += ("\n\nЧто владелец сам рассказал о себе (это его слова; "
-                       "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
-        dialogue = self.memory.recent_dialogue(limit=6)
-        # Новое сообщение уже записано в журнал разговора: второй раз его не показываем.
-        current = f"Владелец: {str(request)[:300]}"
-        if dialogue.endswith(current):
-            dialogue = dialogue[:-len(current)].rstrip()
+            lines.append("Если видишь закономерность или важное, задай встречный вопрос или предложи следующий шаг.")
+        return " ".join(filter(None, lines))
+
+    def _memory_parts(self, request, memories, guesses, asks, in_sight=()):
+        """Разделы памяти для модели. На рассказ нужны только записи о том же, на вопрос — всё, что нашлось.
+
+        in_sight — его слова, которые модель уже видит: в «других записях» их повторять незачем.
+        """
         # CD-10: прошлые ответы Сима — не воспоминания. Иначе однажды сказанная ошибка
-        # возвращается к модели как «факт». Свои недавние ответы она видит в диалоге выше.
+        # возвращается к модели как «факт». Свои недавние ответы она видит в переписке.
         related, other = self._sort_by_question(request, self._owner_side(memories))
-        related = related[:PROMPT_MEMORIES]
+        related = related[:PROMPT_MEMORIES if asks else ON_STORY]
         shown = {m.memory_id for m in related}
-        guesses = [m for m in guesses if m.memory_id not in shown][:GUESSES]
+        guesses = [m for m in guesses if m.memory_id not in shown][:GUESSES] if asks else []
         shown.update(m.memory_id for m in guesses)
-        other = [m for m in other if m.memory_id not in shown]
-        other = other[:max(0, PROMPT_MEMORIES - len(related) - len(guesses))]
+        other = self._unique([m for m in other if m.memory_id not in shown and str(m.text).strip() not in in_sight])
+        other = other[:max(0, PROMPT_MEMORIES - len(shown))] if asks else []
         whole = {m.memory_id for m in (related + guesses)[:TALKS]}
         told = set(shown)
 
         def line(m):
-            text = f"• [{m.kind}, {self._memory_day(m)}] {talk_engine.signed(m)}"
-            return text + self._talk_lines(request, m, told) if m.memory_id in whole else text
+            return model_talk.line(m) + (self._talk_lines(request, m, told, in_sight) if m.memory_id in whole else "")
 
-        parts = []
-        if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
-        if principles: parts.append("— Принципы Symbiont —\n" + "\n".join(f"• {m.text[:180]}" for m in principles))
-        if preferences: parts.append("— Предпочтения владельца —\n" + "\n".join(f"• {talk_engine.signed(m)}" for m in preferences))
-        if open_loops: parts.append("— Открытые задачи/вопросы владельца —\n" + "\n".join(f"• {talk_engine.signed(m)}" for m in open_loops))
-        if related or guesses or other:
-            found = "\n".join(map(line, related)) or "(подходящих к вопросу не нашлось)"
-            parts.append(f"— Связанные воспоминания —\n(сегодня {datetime.now().astimezone():%Y-%m-%d}; "
-                         f"«вчера» в записи считается от её даты; «сразу после» — тот же разговор: "
-                         f"может продолжать мысль, а может быть о другом)\n{found}")
-        if guesses:
-            parts.append("— Похожее по смыслу (слова другие, это догадка поиска: проверь, подходит ли) —\n"
-                         + "\n".join(map(line, guesses)))
+        listed = lambda records: "\n".join(map(line, records))
         habits = self._habit("about", request)
-        if habits:
-            parts.append("— Замечено в его рассказах (может быть совпадением; не называй это причиной) —\n"
-                         + "\n".join(f"• {line}" for line in habits))
+        noticed = ["Замечено в его рассказах (может быть совпадением; не называй это причиной):\n"
+                   + "\n".join(f"- {line}" for line in habits)] if habits else []
+        if not asks:
+            return ([f"{model_talk.BEFORE}:\n{listed(related)}"] if related else []) + noticed
+        parts = []
+        principles = self.memory.principles(limit=5)
+        likes = self._unique(self.memory.preferences(limit=5), self._on_shelf(LIKES, DISLIKES, limit=5))[:10]
+        for title, records in (("Принципы, которые он задал", principles), ("Что он любит и чего не любит", likes),
+                               ("Что ему осталось сделать", self.open_tasks(8))):
+            if records:
+                parts.append(f"{title}:\n" + "\n".join(map(model_talk.line, records)))
+        if related or guesses or other:
+            parts.append(f"{model_talk.FOUND} (дата стоит перед записью, «вчера» внутри записи считай от неё):\n"
+                         + (listed(related) or "(подходящих к вопросу не нашлось)"))
+        if guesses:
+            parts.append(f"{model_talk.CLOSE} (слова другие, это догадка поиска: проверь, подходит ли):\n{listed(guesses)}")
+        parts += noticed
         if other:
-            parts.append("— Другие записи (поиск не связал их с вопросом; если ответа нет и здесь, "
-                         "скажи, что не помнишь) —\n" + "\n".join(map(line, other)))
-        parts.append(f"— Новое сообщение —\nВладелец: {request}\nОтвет:")
-        user = "\n\n".join(parts)
-        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+            parts.append(f"{model_talk.OTHER} (с вопросом не связаны; если ответа нет и здесь, скажи, что не помнишь):\n"
+                         + listed(other))
+        return parts
 
     def _sort_by_question(self, request, memories):
         """(подошли к вопросу, остальные). Прошлые вопросы владельца — не сведения, их нет."""
@@ -670,7 +672,8 @@ class CognitiveEngine:
         asked = self._question_words(request)
         related, other = [], []
         for m in memories:
-            if lr.is_question(m.text):
+            # «Посоветуй фильм» — просьба, сведений в ней нет; в длинной они могут быть.
+            if lr.is_question(m.text) or model_talk.wants(m.text) and len(str(m.text).split()) <= 7:
                 continue
             share, found = self._overlap(asked, m.text)
             # В длинном рассказе запись не покроет и половины слов: там хватает двух предметов.
@@ -685,21 +688,21 @@ class CognitiveEngine:
             self.journal.append("memory.talk.failed", {"error_type": type(exc).__name__})
             return talk_engine.Talk()
 
-    def _talk_lines(self, request, record, told):
-        """Строки для модели: что владелец сказал рядом и как себя поправил. told — уже показанные."""
+    def _talk_lines(self, request, record, told, in_sight=()):
+        """Строки для модели: что владелец сказал рядом и как себя поправил. told и in_sight — уже показанное."""
         talk = self._talk(record)
         out = ""
         for name, records in (("перед этим", talk.before), ("сразу после", talk.after)):
-            fresh = [m for m in records if m.memory_id not in told]
+            fresh = [m for m in records if m.memory_id not in told and str(m.text).strip() not in in_sight]
             told.update(m.memory_id for m in fresh)
             if fresh:
-                out += f"\n  {name} владелец: " + self._quoted(fresh, 80)
+                out += f"\n  {name}: " + self._quoted(fresh, 80)
         if talk.fixes:
-            out += "\n  ПОТОМ ВЛАДЕЛЕЦ ПОПРАВИЛ СЕБЯ: " + self._quoted(talk.fixes, 80)
+            out += "\n  ПОТОМ ОН ПОПРАВИЛ СЕБЯ: " + self._quoted(talk.fixes, 80)
         relation, newer = self._since_then(request, record)
         if relation:
             name = "ПОТОМ СТАЛО ИНАЧЕ" if relation == change_engine.REPLACED else "позже говорил ещё"
-            out += f"\n  {name} ({self._memory_day(newer[0])}), владелец: " + self._quoted(newer[:1])
+            out += f"\n  {name} ({model_talk.when(newer[0].created_at)}): " + self._quoted(newer[:1])
         return out
 
     def _since_then(self, request, record):
@@ -736,15 +739,6 @@ class CognitiveEngine:
             return change_engine.REPLACED, chain
         return (change_engine.LATER, [later]) if later else (None, [])
 
-    @staticmethod
-    def _memory_day(memory):
-        """День записи по часам владельца: без него «вчера» в воспоминании ничего не значит."""
-        try:
-            stamp = datetime.fromisoformat(str(memory.created_at).replace("Z", "+00:00"))
-            return f"{stamp.astimezone():%Y-%m-%d}"
-        except (AttributeError, TypeError, ValueError):
-            return "дата неизвестна"
-
     def _owner_prompt(self, request=""):
         """Кто владелец, для модели: знакомство, главное из разговоров и то, о чём он сейчас спросил."""
         owner = getattr(self, "owner", None)
@@ -755,8 +749,8 @@ class CognitiveEngine:
         asked = about_owner.asked(request)
         kinds = () if asked == () else {*about_owner.BASICS, *(asked or ())} | (
             {about_owner.FAMILY} if about_owner.asked_family(request) else set())
-        told = [f"• сказал в разговоре ({self._memory_day(m)}): «{_one_line(m.text, 120)}»"
-                for m in self._told_about_self(10, *kinds)]
+        # Без сказанного прямо сейчас: иначе модель решит, что он повторяется.
+        told = [model_talk.line(m, limit=120) for m in self._told_about_self(10, *kinds) if not self._is_echo(m, request)]
         return "\n".join(filter(None, [known, *told]))
     # CD-07: просьба написать неправду. Прямые глаголы лжи — сами по себе;
     # «на самом деле», «отговорка» — только вместе с просьбой что-то написать или сказать.
@@ -807,13 +801,15 @@ class CognitiveEngine:
         "привет": "greeting", "приветик": "greeting", "здравствуй": "greeting",
         "здравствуйте": "greeting", "добрый день": "greeting", "добрый вечер": "greeting",
         "доброе утро": "greeting", "салам": "greeting", "салют": "greeting", "хай": "greeting",
-        "hi": "greeting", "hello": "greeting",
+        "hi": "greeting", "hello": "greeting", "ку": "greeting", "йо": "greeting", "прив": "greeting",
+        "здарова": "greeting", "здаров": "greeting", "дарова": "greeting", "приветствую": "greeting",
+        "хелло": "greeting", "доброго дня": "greeting", "доброго утра": "greeting", "доброго вечера": "greeting",
         "спасибо": "thanks", "благодарю": "thanks", "спс": "thanks", "thanks": "thanks",
         "ок": "ack", "окей": "ack", "ok": "ack", "okay": "ack", "хорошо": "ack", "ладно": "ack",
         "понял": "ack", "поняла": "ack", "понятно": "ack", "ясно": "ack", "ага": "ack",
         "угу": "ack", "да": "ack", "нет": "ack",
-        "пока": "bye", "до свидания": "bye", "до встречи": "bye", "спокойной ночи": "bye",
-        "bye": "bye",
+        "пока": "bye", "до свидания": "bye", "до встречи": "bye", "спокойной ночи": "bye", "доброй ночи": "bye",
+        "до завтра": "bye", "bye": "bye",
     }
     SMALL_TALK_FILLERS = {"сим", "sym", "symb", "симбионт", "большое", "огромное", "тебе",
                           "вам", "очень", "ну", "друг", "дружище"}
@@ -975,7 +971,13 @@ class CognitiveEngine:
                          if older else [])
 
     def _self_answer(self, request):
-        """«Ты кто?», «что ты умеешь?» — отвечает ядро, а не модель: она назвалась бы своим именем."""
+        """«Ты кто?», «что ты умеешь?» — отвечает ядро, а не модель: она назвалась бы своим именем.
+
+        И «разбуди меня в семь» тоже: модель пообещала бы то, чего Сим не сделает.
+        """
+        unable = about_sim.unable(request)
+        if unable:
+            return unable
         kind = about_sim.asked(request)
         if kind is None:
             return None
@@ -1177,8 +1179,10 @@ class CognitiveEngine:
                 ans = self.llm.chat(messages, timeout=300.0, think=True)
             else:
                 ans = self.llm.chat(messages, timeout=90.0)
-            if ans and ans.strip():
-                response = ans.strip()
+            ans = model_talk.tidy(ans, request, self.profile.name() if self.profile else "",
+                                  self._asks(request) and not model_talk.wants(request))
+            if ans:
+                response = ans
                 source = self.llm.name
             else:
                 model_note = self._model_note()

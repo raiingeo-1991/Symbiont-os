@@ -3,6 +3,7 @@
 import pytest
 
 from core import word_forms
+from core.model_talk import BEFORE, FOUND, OTHER
 from symbiont_core import Symbiont
 
 needs_dictionary = pytest.mark.skipif(not word_forms.available(), reason="нужен pymorphy3")
@@ -16,7 +17,7 @@ class Model:
         return True
 
     def chat(self, messages, timeout=90.0):
-        self.prompt = messages[-1]["content"]
+        self.prompt, self.said = messages[0]["content"], [m["content"] for m in messages[1:-1]]
         return "ок"
 
 
@@ -35,10 +36,8 @@ def ask(sym, question, *told):
 
 
 def section(prompt, title):
-    """Строки одного раздела подсказки."""
-    if f"— {title}" not in prompt:
-        return ""
-    return prompt.split(f"— {title}", 1)[1].split("\n\n—", 1)[0]
+    """Строки одного раздела просьбы к модели."""
+    return prompt.partition(f"\n\n{title}")[2].split("\n\n", 1)[0]
 
 
 # ------------------------------------------------------------ слова
@@ -107,29 +106,32 @@ def test_accidental_resemblance_is_not_a_memory(sym, told, question):
 
 def test_prompt_separates_found_from_merely_present(sym):
     sym.mind.llm = model = Model()
-    ask(sym, "как зовут кота?", "Кота зовут Барсик", "Отпуск начнётся в июле")
-    assert "Барсик" in section(model.prompt, "Связанные воспоминания")
+    sym.remember("Отпуск начнётся в июле", kind="dialog")
+    ask(sym, "как зовут кота?", "Кота зовут Барсик", "Машину помыл")
+    assert "Барсик" in section(model.prompt, FOUND)
     # Сказанное тем же разговором видно как соседняя реплика, а не как найденное (core/talk.py).
-    assert "] Отпуск" not in section(model.prompt, "Связанные воспоминания")
-    assert "июле" in section(model.prompt, "Другие записи")
+    assert not any(line.startswith("- ") and "Отпуск" in line for line in section(model.prompt, FOUND).splitlines())
+    assert "июле" in section(model.prompt, FOUND) + section(model.prompt, OTHER)
+    # Своё из этой же переписки модель видит репликами: второй раз в «других записях» его нет.
+    assert "Машину помыл" in model.said and "Машину" not in section(model.prompt, OTHER)
 
 
 def test_long_story_still_finds_its_memories(sym):
     sym.mind.llm = model = Model()
     ask(sym, "Опять кашлял всю ночь, спал плохо, утром голова тяжёлая, может, дело в том, "
              "что на складе столько пыли и маска старая", "Маска на складе от пыли не спасает")
-    assert "не спасает" in section(model.prompt, "Связанные воспоминания")
+    assert "не спасает" in section(model.prompt, BEFORE)
 
 
 def test_prompt_says_when_nothing_fits(sym):
     sym.mind.llm = model = Model()
-    ask(sym, "какая погода завтра?", "Кота зовут Барсик")
-    assert "подходящих к вопросу не нашлось" in section(model.prompt, "Связанные воспоминания")
-    assert "скажи, что не помнишь" in section(model.prompt, "Другие записи")
+    sym.remember("Кота зовут Барсик", kind="dialog")
+    ask(sym, "какая погода завтра?")
+    assert "подходящих к вопросу не нашлось" in section(model.prompt, FOUND)
+    assert "скажи, что не помнишь" in section(model.prompt, OTHER)
 
 
 def test_earlier_questions_are_not_shown_as_memories(sym):
     sym.mind.llm = model = Model()
     ask(sym, "как зовут кота?", "Кота зовут Барсик", "где сейчас кот?")
-    memories = section(model.prompt, "Связанные воспоминания") + section(model.prompt, "Другие записи")
-    assert "где сейчас кот" not in memories
+    assert "Барсик" in section(model.prompt, FOUND) and "где сейчас кот" not in model.prompt

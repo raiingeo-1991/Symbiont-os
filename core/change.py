@@ -190,6 +190,13 @@ class _Pair:
         return [i for i in self.about if self.same(asked.words[main[0]], self.new.words[i])]
 
     @property
+    def apart(self):
+        """Прежняя запись вообще о другом: общих слов нет ни с вопросом, ни с новой фразой."""
+        spoken = lambda phrase: [phrase.words[i] for i in phrase.nouns + phrase.signs + phrase.verbs]
+        return not any(self.same(word, old) for old in spoken(self.old)
+                       for word in spoken(self.question) + spoken(self.new))
+
+    @property
     def foreign(self):
         """«Аркадий продал свою дачу», «Ефим закончил ремонт у себя»: слова те же, а речь о чужом."""
         return bool(self.strangers) and any(lemmas & OWN for lemmas in self.new.lemmas)
@@ -415,6 +422,8 @@ def compare(question, old, new, same, same_word=None):
     pair = _Pair(asked, Phrase(old), fresh, same)
     if pair.foreign:
         return None
+    # Отменить новое может только то, о чём шла речь: «меня зовут Марат» долг Ильдара не меняет.
+    replaced_now = LATER if pair.apart else REPLACED
     # «Кто красил забор?» не зависит от того, что с маляром стало потом. «Записана на маму» —
     # не прошлое, а то, что есть сейчас; «куда убрал?» спрашивает, где вещь лежит.
     past = any("past" in asked.tags[i] and asked.pos[i] == "VERB" for i in asked.verbs) and not asked.says({"куда"})
@@ -424,7 +433,7 @@ def compare(question, old, new, same, same_word=None):
     if lasting and again:
         again = LATER
     if not pair.known:
-        return REPLACED if _activity_ended(pair) else again
+        return replaced_now if _activity_ended(pair) or again == REPLACED else again
     kind = pair.kind
     # То, чего ждёт вопрос, в новой записи есть. Когда ждут «предмет», это видно, только если
     # то же действие названо заново: «Илья теперь мечтает быть поваром».
@@ -445,7 +454,7 @@ def compare(question, old, new, same, same_word=None):
     else:
         replaced = ended or moved or _begun(pair)
     if replaced or again == REPLACED:
-        return REPLACED
+        return replaced_now
     # «Отпуск перенесли», а куда — не сказано: прежний ответ уже под вопросом.
     shaken = not past and not lasting and any(
         fresh.verb_in(i, MOVES) and set(pair.head()) & set(pair.patients(i)[0]) for i in fresh.verbs)

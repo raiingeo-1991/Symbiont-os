@@ -5,6 +5,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 from symbiont_core import Symbiont
+from core.body_registry import this_device
 from core.continuity.body import BodyIdentity
 
 
@@ -108,7 +109,7 @@ class TestSCA1BodyRegistryRestart(unittest.TestCase):
                     self.assertEqual(
                         set(manager.bodies),
                         {
-                            "phone",
+                            this_device(),
                             body_a.body_id,
                             body_b.body_id,
                         },

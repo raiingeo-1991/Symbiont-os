@@ -12,6 +12,7 @@ set_hardware_body_getter в core/body_registry.py.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -204,7 +205,10 @@ class Shell:
         print(f" Тело: {self.sym.bodies.active()} | Батарея: {battery_text}")
         llm = self.sym.llm_status()
         if llm.get("enabled") and llm.get("available"):
-            print(f" LLM: {llm['name']} / {llm.get('model', '?')}")
+            from urllib.parse import urlparse
+            local = self.sym._llm_is_local_url(llm.get("url", ""))
+            print(f" LLM: {llm.get('model', '?')}, " + ("местная: разговоры не покидают устройство" if local
+                                                         else f"удалённая ({urlparse(llm.get('url', '')).hostname})"))
         else:
             print(" LLM: не подключён (llm on)")
         meaning = self.sym.meaning_status()
@@ -3124,12 +3128,27 @@ class Shell:
         else: print(json.dumps(_core.BODY.info(), ensure_ascii=False, indent=2))
         return True
 
+    @contextlib.contextmanager
+    def _typing(self):
+        """«Сим печатает…», пока отвечает модель: иначе кажется, что он не услышал, и фразу шлют ещё раз."""
+        shown = getattr(self.sym, "llm_provider", None) is not None and sys.stdout.isatty()
+        line = f"{self.sym.profile.name()} печатает…" if shown else ""
+        if shown:
+            print(line, end="", flush=True)
+        try:
+            yield
+        finally:
+            if shown:
+                print("\r" + " " * len(line) + "\r", end="", flush=True)
+
     def _converse(self, raw):
         # Если не команда — как разговор
-        result = self.sym.converse(raw)
+        with self._typing():
+            result = self.sym.converse(raw)
         links = result["links"]
         print(); print(result["response"])
-        if links and links[0]["strength"] >= 0.5:
+        llm = getattr(self.sym, "llm_provider", None)
+        if links and links[0]["strength"] >= 0.5 and (llm is None or result.get("source") != llm.name):
             print(f"\n  [связь: «{links[0]['with'].text[:50]}»]")
         if result.get("model_note"): print(f"\n  [{result['model_note']}]")
         print()

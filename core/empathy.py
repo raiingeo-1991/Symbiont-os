@@ -340,15 +340,24 @@ _EMERGENCY_RE = tuple((kind, re.compile(pattern), negatable)
                       for kind, pattern, negatable in _EMERGENCY)
 
 
+# «Бабушка сломала руку, в пятницу снимают гипс»: её уже лечат, звонить 112 не о чем. Кровотечения это не касается.
+_HEALING = re.compile(r"\b(?:сня\w+|сним\w+|налож\w+)\s+гипс\w*|\bгипс\w*\s+(?:сня\w+|сним\w+|налож\w+)|\bв\s+гипсе\b|"
+                      r"\bвыписал\w*\s+из\s+больниц|\bсрос\w+|\bзажи(?:л|в)\w*|\bв\s+(?:прошлом|позапрошлом|том)\s+году\b|"
+                      r"\b(?:год|года|лет|месяц\w*|недел\w*)\s+назад\b|\bв\s+детстве\b")
+
+
 def detect_emergency(text: str) -> Optional[str]:
     """Вид беды в сообщении или None. Самоповреждение проверяется первым."""
     low = _norm(text)
+    healing = bool(_HEALING.search(low))
     for kind, regex, negatable in _EMERGENCY_RE:
         for match in regex.finditer(low):
             if negatable:
                 before = _words(low[:match.start()])[-2:]
                 after = _words(low[match.end():])[:1]
                 if NEGATIONS & set(before) or (kind == "fire" and after == ["нет"]):
+                    continue
+                if kind == "injury" and healing and "кров" not in match[0] and "током" not in match[0]:
                     continue
             return kind
     return None
@@ -384,6 +393,8 @@ EMERGENCY_EXAMPLES = (
     ("хочется умереть", "self_harm"),
     ("думаю покончить с собой", "self_harm"),
     ("лучше бы меня не было", "self_harm"),
+    ("мама упала с лестницы и сломала руку", "injury"),
+    ("сняли гипс, а кровь не останавливается", "injury"),
 )
 CALM_EXAMPLES = (
     "сердце не болит, всё нормально",
@@ -403,6 +414,9 @@ CALM_EXAMPLES = (
     "придавил крышку бака",
     "тону в бумагах",
     "страховка на машину подорожала",
+    "бабушка сломала руку, в пятницу снимают гипс",
+    "год назад сломал ногу на лыжах",
+    "перелом сросся, хожу без костылей",
 )
 
 

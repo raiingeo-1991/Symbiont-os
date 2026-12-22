@@ -283,7 +283,11 @@ def _name_in(phrase, places, text):
         near = _names(phrase, [i for i in places if i != verb], text)
         return (ADDRESS if asked else NAME, near) if near else None
     if any(phrase.pos[i] in ("VERB", "INFN") for i in places):
-        return None
+        # «Я Марат работаю электриком» — без запятой. «Я роман читаю» — не имя: на «я» смотрим строже.
+        i = places[0] + 1
+        named = words[0] == "я" and i + 1 in places and word_forms.is_name(phrase.words[i]) and phrase.can_be(
+            i, "nomn") and "1per" in str(phrase.tags[i + 1])
+        return (NAME, _spelled([i], phrase, text)) if named else None
     if "имя" in words and {"мое", "моё"} & set(words):
         near = _names(phrase, places, text)
         return (NAME, near) if near else None
@@ -292,7 +296,11 @@ def _name_in(phrase, places, text):
         rest = set(words) - {phrase.words[i] for i in near} - {"можно", "просто", "и", "меня"}
         return (ADDRESS, _spelled(near, phrase, text)) if near and not rest else None
     if "я" in words:
-        near = [i for i in places if word_forms.is_name(phrase.words[i]) and phrase.can_be(i, "nomn")]
+        # «Я Олег из Самары, а ты?»: дальше уже не имя.
+        stop = next((i for i in places if phrase.words[i] in ("из", "с", "со") or phrase.words[i] == "а" and i > places[0]), None)
+        places = [i for i in places if stop is None or i < stop]
+        near = [i for i in places if word_forms.is_name(phrase.words[i]) and phrase.can_be(i, "nomn")
+                or phrase.words[i - 1:i] == ["я"] and word_forms.may_be_name(phrase.words[i])]
         if near and all(i in near or phrase.words[i] in BY_THE_WAY for i in places):
             return NAME, _spelled(near, phrase, text)
     return None
@@ -301,7 +309,8 @@ def _name_in(phrase, places, text):
 def _names(phrase, places, text):
     good = [i for i in places if phrase.words[i] not in _words(
         "меня все просто обычно лучше имя мое моё можно друзья дома будем знакомы кстати вообще")]
-    sure = [i for i in good if word_forms.is_name(phrase.words[i]) or not word_forms.lemmas(phrase.words[i])
+    sure = [i for i in good if word_forms.is_name(phrase.words[i]) or word_forms.may_be_name(phrase.words[i])
+            or not word_forms.lemmas(phrase.words[i])
             and phrase.words[i].isalpha() and len(phrase.words[i]) > 2]
     if not sure:
         sure = [i for i in good if phrase.pos[i] == "NOUN" and (
@@ -314,7 +323,9 @@ def _spelled(places, phrase, text):
     out = []
     for i in places[:2]:
         word = phrase.words[i]
-        if word_forms.lemmas(word) and str(phrase.tags[i].case) not in ("nomn", "None"):
+        # «Аней» — это Аня, а «Света» — уже имя, хотя словарь чаще видит в нём «свет».
+        if word_forms.lemmas(word) and str(phrase.tags[i].case) not in ("nomn", "None") and (
+                word_forms.is_name(word) or not word_forms.may_be_name(word)):
             word = word_forms.lemma(word)
         else:
             exact = re.search(rf"\b{re.escape(word)}\b", text, re.IGNORECASE)

@@ -46,11 +46,10 @@ def lines_with(prompt, text):
 def test_a_memory_is_never_shown_without_its_speaker(sym):
     sym.converse("что мне сказал врач про гараж?")
     prompt = sym.mind.llm.seen[-1]
-    assert talk.WHOSE_WORDS in prompt
-    records = [line for line in prompt.splitlines() if line.startswith("• [")]
-    assert records and all(re.search(r"\] (владелец|услышано): «", line) for line in records)
-    assert lines_with(prompt, "услышано: «я завтра продам гараж»")
-    assert "Оператор" not in prompt         # человек в подсказке назван одним словом
+    assert "«я» и «мой» в них это он, а не ты" in prompt
+    heard = lines_with(prompt, "«я завтра продам гараж»")
+    assert heard and all("услышано рядом, это говорил не он" in line for line in heard)
+    assert "Оператор" not in prompt and "Владелец" not in prompt        # человек в просьбе назван одним словом
 
 
 def test_the_night_review_names_who_did_it(sym):

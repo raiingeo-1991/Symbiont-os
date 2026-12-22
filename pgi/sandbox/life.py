@@ -263,9 +263,10 @@ class Probe:
         return True
 
     def chat(self, messages, **kwargs):
-        # Только раздел памяти: недавний разговор и сам вопрос — не воспоминания.
-        text = "\n".join(str(message.get("content", "")) for message in messages[1:])
-        self.prompt = text.partition("— Связанные воспоминания —")[2].rpartition("— Новое сообщение —")[0]
+        # Записи из памяти и слова владельца в этой же переписке; сам вопрос и ответы Сима не в счёт.
+        from core.model_talk import FOUND
+        said = [str(message.get("content", "")) for message in messages[1:-1] if message.get("role") == "user"]
+        self.prompt = "\n".join([str(messages[0].get("content", "")).partition(f"\n{FOUND} ")[2], *said])
         if self.inner is None:
             return ""
         answer = self.inner.chat(messages, **kwargs)

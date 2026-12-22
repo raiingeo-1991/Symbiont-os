@@ -127,7 +127,7 @@ def test_the_model_and_the_night_see_only_what_is_open(sym):
             return True
 
         def chat(self, messages, **_):
-            self.seen.append(messages[-1]["content"])
+            self.seen.append(messages[0]["content"])
             return "Ответ."
 
     for text in ("Надо купить корм коту", "Нужно продлить полис", "Терпеть не могу укроп", "Мне надоело ждать автобус",
@@ -138,9 +138,10 @@ def test_the_model_and_the_night_see_only_what_is_open(sym):
     assert "полис" in unfinished and "корм" not in unfinished and "автобус" not in unfinished
     sym.mind.llm = Model()
     ask(sym, "Доброе утро, что нового?")
-    tasks = Model.seen[-1].split("— Открытые задачи/вопросы владельца —")[1].split("—")[0]
+    section = lambda title: Model.seen[-1].partition(f"\n\n{title}:\n")[2].split("\n\n")[0]
+    tasks = section("Что ему осталось сделать")
     assert "полис" in tasks and "корм" not in tasks
-    assert "укроп" in Model.seen[-1].split("— Предпочтения владельца —")[1].split("—")[0]
+    assert "укроп" in section("Что он любит и чего не любит")
 
 
 def test_a_taste_is_not_a_rule(sym):
