@@ -829,7 +829,7 @@ class MemoryVault:
             rows = self.db.execute("SELECT role, text, created_at FROM conversations ORDER BY rowid DESC LIMIT ?", (limit * 2,)).fetchall()
         rows = list(reversed(rows)); lines = []
         for r in rows:
-            if r["role"] == "human": lines.append(f"Оператор: {r['text'][:300]}")
+            if r["role"] == "human": lines.append(f"Владелец: {r['text'][:300]}")
             elif r["role"] == "symbiont": lines.append(f"Симбионт: {r['text'][:300]}")
         return "\n".join(lines)
 

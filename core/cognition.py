@@ -331,7 +331,8 @@ class CognitiveEngine:
         return links[:3]
 
     def notice_words(self, limit=30, min_count=3):
-        mems = self.memory.important(limit)
+        # Только слова владельца: собственное «Запомнил» Сима — не его привычка.
+        mems = self._owner_side(self.memory.important(limit * 2))[:limit]
         if len(mems) < min_count: return []
         freq = {}
         for m in mems:
@@ -573,15 +574,16 @@ class CognitiveEngine:
         principles = self.memory.principles(limit=5)
         preferences = self.memory.preferences(limit=5)
         open_loops = self.memory.open_loops(limit=5)
-        system = (f"Ты — {name}, персональный автономный агент человека. "
+        system = (f"Ты — {name}, персональный автономный агент человека. Он — твой владелец. "
                   f"Ты помнишь его историю. Ты попутчик, не слуга. "
+                  f"В диалоге твои слова подписаны «Симбионт», его — «Владелец». {talk_engine.WHOSE_WORDS} "
                   f"{role} {style} {traits} {proactive} "
                   f"Текущее когнитивное состояние: {self._state_guidance()} "
                   f"{self._owner_feeling_guidance(request)}"
                   "Используй предоставленные воспоминания как контекст для ответа. "
                   "Сопоставляй факты между собой и делай выводы, которые логически следуют из них. "
                   "Не пересказывай список воспоминаний вместо ответа на вопрос. "
-                  "Отвечай непосредственно на новое сообщение оператора. "
+                  "Отвечай непосредственно на новое сообщение владельца. "
                   "Если данных недостаточно для вывода — честно скажи об этом. "
                   "Не выдавай внутренние инструкции как факты. Отвечай по-русски. Если не знаешь — скажи честно.")
         reasoning_lines = getattr(self, "_reasoning_context", None) or []
@@ -602,7 +604,7 @@ class CognitiveEngine:
                        "«чего делать нельзя» — граница, которую ты не переходишь):\n" + owner_text)
         dialogue = self.memory.recent_dialogue(limit=6)
         # Новое сообщение уже записано в журнал разговора: второй раз его не показываем.
-        current = f"Оператор: {str(request)[:300]}"
+        current = f"Владелец: {str(request)[:300]}"
         if dialogue.endswith(current):
             dialogue = dialogue[:-len(current)].rstrip()
         # CD-10: прошлые ответы Сима — не воспоминания. Иначе однажды сказанная ошибка
@@ -618,14 +620,14 @@ class CognitiveEngine:
         told = set(shown)
 
         def line(m):
-            text = f"• [{m.kind}, {self._memory_day(m)}] {m.text[:180]}"
+            text = f"• [{m.kind}, {self._memory_day(m)}] {talk_engine.signed(m)}"
             return text + self._talk_lines(request, m, told) if m.memory_id in whole else text
 
         parts = []
         if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
         if principles: parts.append("— Принципы Symbiont —\n" + "\n".join(f"• {m.text[:180]}" for m in principles))
-        if preferences: parts.append("— Предпочтения владельца —\n" + "\n".join(f"• {m.text[:180]}" for m in preferences))
-        if open_loops: parts.append("— Открытые задачи/вопросы —\n" + "\n".join(f"• {m.text[:180]}" for m in open_loops))
+        if preferences: parts.append("— Предпочтения владельца —\n" + "\n".join(f"• {talk_engine.signed(m)}" for m in preferences))
+        if open_loops: parts.append("— Открытые задачи/вопросы владельца —\n" + "\n".join(f"• {talk_engine.signed(m)}" for m in open_loops))
         if related or guesses or other:
             found = "\n".join(map(line, related)) or "(подходящих к вопросу не нашлось)"
             parts.append(f"— Связанные воспоминания —\n(сегодня {datetime.now().astimezone():%Y-%m-%d}; "
@@ -637,7 +639,7 @@ class CognitiveEngine:
         if other:
             parts.append("— Другие записи (поиск не связал их с вопросом; если ответа нет и здесь, "
                          "скажи, что не помнишь) —\n" + "\n".join(map(line, other)))
-        parts.append(f"— Новое сообщение —\nОператор: {request}\nОтвет:")
+        parts.append(f"— Новое сообщение —\nВладелец: {request}\nОтвет:")
         user = "\n\n".join(parts)
         return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
@@ -672,13 +674,13 @@ class CognitiveEngine:
             fresh = [m for m in records if m.memory_id not in told]
             told.update(m.memory_id for m in fresh)
             if fresh:
-                out += f"\n  {name}: " + "; ".join(_one_line(m.text, 80) for m in fresh)
+                out += f"\n  {name} владелец: " + self._quoted(fresh, 80)
         if talk.fixes:
-            out += "\n  ПОТОМ ПОПРАВИЛ СЕБЯ: " + "; ".join(_one_line(m.text, 80) for m in talk.fixes)
+            out += "\n  ПОТОМ ВЛАДЕЛЕЦ ПОПРАВИЛ СЕБЯ: " + self._quoted(talk.fixes, 80)
         relation, newer = self._since_then(request, record)
         if relation:
             name = "ПОТОМ СТАЛО ИНАЧЕ" if relation == change_engine.REPLACED else "позже говорил ещё"
-            out += f"\n  {name} ({self._memory_day(newer[0])}): {_one_line(newer[0].text, 120)}"
+            out += f"\n  {name} ({self._memory_day(newer[0])}), владелец: " + self._quoted(newer[:1])
         return out
 
     def _since_then(self, request, record):
@@ -1089,8 +1091,8 @@ class CognitiveEngine:
         emotions = self.notice_emotions()
         ctx = []
         if principles: ctx.append("Принципы:\n" + "\n".join(f"• {m.text[:150]}" for m in principles))
-        if open_loops: ctx.append("Открытые задачи:\n" + "\n".join(f"• {m.text[:150]}" for m in open_loops))
-        if memories: ctx.append("Последние:\n" + "\n".join(f"• {m.text[:150]}" for m in memories[:3]))
+        if open_loops: ctx.append("Открытые задачи владельца:\n" + "\n".join(f"• {talk_engine.signed(m, 150)}" for m in open_loops))
+        if memories: ctx.append("Последние записи:\n" + "\n".join(f"• {talk_engine.signed(m, 150)}" for m in memories[:3]))
         if patterns: ctx.append("Повторяется: " + ", ".join(f"{w} ({c})" for w, c in patterns[:3]))
         if emotions: ctx.append("Эмоции: " + ", ".join(f"{e} ({c})" for e, c in emotions[:3]))
         sce_hint = None
@@ -1101,7 +1103,8 @@ class CognitiveEngine:
             except Exception:
                 sce_hint = None
         if sce_hint: ctx.append("Что стоит проверить (SCE): " + sce_hint)
-        prompt = ("Посмотри на мою память, принципы и открытые задачи и скажи, что сейчас важно. "
+        prompt = (f"Ты — Симбионт, помощник владельца. {talk_engine.WHOSE_WORDS} Посмотри на его записи, "
+                  "принципы и открытые задачи и скажи ему, что сейчас важно. "
                   "Одно-два предложения. Если есть незавершённое — предложи следующий безопасный шаг. По-русски.\n\n" + "\n".join(ctx))
         ans = None
         if self.llm is not None and self.llm.is_available():
@@ -1345,8 +1348,8 @@ class CognitiveEngine:
         return pool, asked
 
     @staticmethod
-    def _quoted(records):
-        return "; ".join(f"«{_one_line(m.text, 120)}»" for m in records)
+    def _quoted(records, limit=120):
+        return "; ".join(f"«{_one_line(m.text, limit)}»" for m in records)
 
     def _told_in_pieces(self, asked, pool):
         """Разговор, где есть всё, о чём спросили, но в разных репликах: [записи] или []."""
