@@ -128,6 +128,8 @@ class Shell:
         'свидетель': "_cmd_witness",
         'witness': "_cmd_witness",
         'memory2': "_cmd_memory_v2",
+        'смысл': "_cmd_meaning",
+        'meaning': "_cmd_meaning",
         'mandate': "_cmd_mandate",
         'service': "_cmd_service",
         'перенос': "_cmd_transfer",
@@ -583,6 +585,18 @@ class Shell:
             return self._cmd_pgi_joint_map(module="pgi.sandbox.fuzz", title="перебор сбоев по стыкам")
         if sub in ("attacks", "атаки"):
             return self._cmd_pgi_joint_map(module="pgi.sandbox.attacks", title="полигон атак")
+        if sub.split(" ", 1)[0] in ("life", "жизнь"):
+            days = sub.partition(" ")[2].strip() or "30"
+            if not days.isdigit() or int(days) < 3:
+                print("Usage: pgi жизнь [дней, не меньше 3]"); return True
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.life", title="полигон жизни",
+                                           args=("--days", days))
+        if sub.split(" ", 1)[0] in ("talk", "речь"):
+            days = sub.partition(" ")[2].strip() or "30"
+            if not days.isdigit() or int(days) < 14:
+                print("Usage: pgi речь [дней, не меньше 14]"); return True
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.talk", title="полигон живой речи",
+                                           args=("--days", days))
         if sub.split(" ", 1)[0] in ("drill", "учения", "risk", "риск"):
             return self._cmd_pgi_drill((arg or "").strip())
         if sub in ("all", "всё", "все"):
@@ -591,7 +605,7 @@ class Shell:
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi атаки | pgi учения [стоп|старт] | pgi риск принять|отозвать <ID> [причина] | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi атаки | pgi жизнь [дней] | pgi речь [дней] | pgi учения [стоп|старт] | pgi риск принять|отозвать <ID> [причина] | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
             return True
         if _core.SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -1093,12 +1107,12 @@ class Shell:
             print("  Журнал ушёл вперёд, пока свидетель был выключен. Принять: свидетель принять")
         return True
 
-    def _cmd_pgi_joint_map(self, module="pgi.sandbox.joints", title="карта стыков"):
+    def _cmd_pgi_joint_map(self, module="pgi.sandbox.joints", title="карта стыков", args=()):
         """Карта стыков / перебор сбоев — в отдельном процессе (подмена файловых вызовов)."""
         import subprocess
         print(f"[PGI] {title.capitalize()}: работаю в отдельном процессе…")
         try:
-            done = subprocess.run([sys.executable, "-m", module],
+            done = subprocess.run([sys.executable, "-m", module, *args],
                                   cwd=str(Path(_core.__file__).resolve().parent),
                                   capture_output=True, text=True, timeout=900)
         except Exception as exc:
@@ -2441,6 +2455,28 @@ class Shell:
 Как платить клиенту, пиши сам здесь, в Термуксе (не в чате с ИИ):
   сервис настроить payment_instructions BLIK на номер …"""
 
+    def _cmd_meaning(self, arg):
+        """Поиск по смыслу: владелец даёт файл карты слов, память никуда не уходит."""
+        arg = (arg or "").strip()
+        if arg.lower() in ("выкл", "off"):
+            print("Поиск по смыслу выключен.\n" if self.sym.meaning_disable() else "Он и не был включён.\n")
+            return True
+        if arg and not (arg.lower().endswith(".tar") or "/" in arg or "\\" in arg):
+            return self._converse(f"смысл {arg}")       # «смысл жизни в чём?» — разговор, а не файл
+        if arg:
+            try:
+                self.sym.meaning_enable(arg)
+            except (OSError, ValueError) as exc:
+                print(f"Не вышло: {exc}\n"); return True
+        status = self.sym.meaning_status()
+        if status["enabled"]:
+            print(f"Поиск по смыслу включён: {status['map']}, слов {status['words']}. "
+                  "Найденное так — догадка.\n")
+        else:
+            print((status["error"] or "Поиск по смыслу выключен.") + "\n"
+                  "Включить: смысл <файл карты слов>. Где взять — в QUICKSTART.md.\n")
+        return True
+
     def _cmd_memory_v2(self, arg):
         """Предпросмотр Memory V2 на настоящей памяти. Ничего не записывает."""
         try:
@@ -2922,6 +2958,7 @@ class Shell:
   body [register|battery] <...>
   сеть [старт|стоп]   — P2P: состояние, запустить после разрешений, остановить
   мандат [настроить|утвердить|отозвать|стоп|старт] — автономия по Закону, статья 18
+  смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>
   tools / tool <name> / decide <s>|<o1>|<o2>

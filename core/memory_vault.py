@@ -521,9 +521,9 @@ class MemoryVault:
             spellings = dict.fromkeys((token, token.replace("ё", "е")))
             stems = [self._search_stem(spelling) for spelling in spellings]
             terms.extend(f'"{stem}"*' for stem in stems)
-            # Формы, которых не находит основа: «ребенок» → «дети», «пес» → «псом».
-            terms.extend(f'"{form}"' for form in word_forms.forms_of(token)
-                         if not form.startswith(tuple(stems)))
+            # Формы того же слова ищем и целиком. Основа «работ» находит и «работаю», и
+            # «на работе», а точная форма поднимает нужное; «ребенок» находит «дети».
+            terms.extend(f'"{form}"' for form in (*spellings, *word_forms.forms_of(token)))
         return " OR ".join(dict.fromkeys(terms))
 
     @staticmethod
@@ -550,19 +550,27 @@ class MemoryVault:
         return boost
 
     def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True,
-               exclude_sources=()):
+               exclude_sources=(), exclude_questions=False, also=()):
         """Поиск. mark=False — только чтение: без отметки «вспоминалось» (для предпросмотров).
 
         Угасание меняет только порядок: запись, совпавшая со словами запроса, находится
         всегда, сколько бы ей ни было лет. min_weight отсекает лишь важные записи,
         добавленные без совпадения. exclude_sources — источники, которые не нужны.
+        exclude_questions — без прежних вопросов владельца: «когда отпуск?» похоже на новый
+        вопрос больше, чем сам ответ, и за год такие записи занимают все места.
+        also — ещё слова для поиска: «Ольга», когда спросили про жену.
 
         Записи, которые подошли к вопросу хотя бы вполовину так же хорошо, как лучшая,
         идут раньше остальных, и только они отмечаются как вспомненные. Важная, но
         посторонняя запись может попасть в конец списка, но тяжелее от этого не станет.
         """
         skip_sources = {str(source) for source in exclude_sources}
-        fts_query = self._fts_query(query)
+
+        def unwanted(row):
+            return ((skip_sources and str(row["source"] or "") in skip_sources)
+                    or (exclude_questions and str(row["text"]).rstrip().endswith("?")))
+
+        fts_query = self._fts_query(" ".join((str(query), *also)))
         excluded = self.excluded_memory_ids()
         excluded_count = len(excluded)
 
@@ -585,6 +593,7 @@ class MemoryVault:
 
         if self.fts_available and fts_query:
             # FTS remains the primary lexical retrieval path.
+            rows = [row for row in rows if not unwanted(row)]
             candidate_rows = {row["memory_id"]: row for row in rows}
 
             # Persistent fallback candidates are added even when FTS returned
@@ -608,7 +617,7 @@ class MemoryVault:
             for row in candidate_rows.values():
                 if "*" in excluded or row["memory_id"] in excluded:
                     continue
-                if skip_sources and str(row["source"] or "") in skip_sources:
+                if unwanted(row):
                     continue
                 w = self._decay(row)
                 matched = "fts_score" in row.keys()
@@ -630,7 +639,7 @@ class MemoryVault:
             for row in rows:
                 if "*" in excluded or row["memory_id"] in excluded:
                     continue
-                if skip_sources and str(row["source"] or "") in skip_sources:
+                if unwanted(row):
                     continue
                 w = self._decay(row)
 
@@ -665,6 +674,18 @@ class MemoryVault:
             out.append(self._to_record(row))
 
         return out
+
+    def owner_lines(self, since, until, limit=400):
+        """Что владелец говорил между двумя моментами, по порядку. Правила — не разговор."""
+        excluded = self.excluded_memory_ids()
+        if "*" in excluded:
+            return []
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM memories WHERE created_at >= ? AND created_at <= ? "
+                "AND source = 'human' AND kind != 'rule' ORDER BY created_at, rowid LIMIT ?",
+                (str(since), str(until), int(limit))).fetchall()
+        return [self._to_record(row) for row in rows if row["memory_id"] not in excluded]
 
     def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
         kind = str(kind).strip().lower()

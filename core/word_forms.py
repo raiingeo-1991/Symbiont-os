@@ -93,8 +93,11 @@ def _same_root(first: str, second: str) -> bool:
     return long.startswith(short) and len(short) >= (4 if verbs == 1 else 5)
 
 
-def compare(first: str, second: str):
-    """True — одно слово, False — разные, None — словарь не может решить.
+RELATED = 0.8       # однокоренное слово — ещё не то же самое: «мечта» и «мечтает»
+
+
+def likeness(first: str, second: str):
+    """1 — одно слово, RELATED — однокоренные, 0 — разные, None — словарь не может решить.
 
     «деньги» и «день», «марка» и «Марек» похожи по буквам, но это разные слова: без
     такой проверки Сим уверенно отвечал не о том.
@@ -102,13 +105,44 @@ def compare(first: str, second: str):
     first = str(first or "").lower().replace("ё", "е")
     second = str(second or "").lower().replace("ё", "е")
     if first == second:
-        return True
+        return 1.0
     a, b = _lemmas(first), _lemmas(second)
     if a and b:
-        return bool(a & b) or _same_root(first, second)
+        return 1.0 if a & b else RELATED if _same_root(first, second) else 0.0
     if (a or b) and first[:5] != second[:5]:
-        return False    # одно слово словарю известно, другое нет, и начало у них разное
+        return 0.0      # одно слово словарю известно, другое нет, и начало у них разное
     return None
+
+
+def compare(first: str, second: str):
+    """True — одно слово или однокоренные, False — разные, None — словарь не может решить."""
+    score = likeness(first, second)
+    return None if score is None else score > 0
+
+
+@lru_cache(maxsize=4096)
+def verb_kind(word: str):
+    """past — «сорвал», action — «открыть», «открой», "" — не то и не другое, None — словаря нет."""
+    analyzer = _analyzer()
+    if analyzer is None:
+        return None
+    tag = analyzer.parse(str(word).lower())[0].tag
+    if "past" in tag and str(tag.POS) in ("VERB", "PRTS"):
+        return "past"
+    return "action" if str(tag.POS) == "INFN" or "impr" in tag else ""
+
+
+COUNT_WORDS = frozenset({"тысяча", "миллион", "сотня", "десяток", "половина", "пара", "раз", "ноль"})
+
+
+@lru_cache(maxsize=4096)
+def is_count(word: str):
+    """Слово называет количество: «пять», «сорок третий», «тысяч». None — словаря нет."""
+    analyzer = _analyzer()
+    if analyzer is None:
+        return None
+    parse = analyzer.parse(str(word).lower())[0]
+    return str(parse.tag.POS) == "NUMR" or "Anum" in parse.tag or parse.normal_form in COUNT_WORDS
 
 
 @lru_cache(maxsize=4096)
@@ -125,3 +159,73 @@ def weight(word: str) -> float:
     if pos in ("NPRO", "PREP", "CONJ", "PRCL", "INTJ") or "Apro" in tag:
         return 0.0      # «я», «до», «и», «какого», «этот»
     return 0.5 if pos in ("VERB", "INFN", "ADVB", "PRED", "PRTF", "PRTS", "GRND") else 1.0
+
+
+# ------------------------------------------------------------------ разбор для смысла и «кто есть кто»
+
+# Служебное, что словарь считает обычными словами. Местоимения отсеивает weight().
+GENERIC = frozenset({
+    "быть", "мочь", "надо", "нужно", "можно", "нельзя", "один", "что", "кто", "где", "когда", "куда",
+    "откуда", "почему", "отчего", "зачем", "сколько", "как", "это", "уже", "еще", "очень", "там", "тут",
+})
+
+
+@lru_cache(maxsize=8192)
+def lemma(word: str) -> str:
+    """Начальная форма («ё» как «е»); без словаря — само слово."""
+    word = str(word or "").lower()
+    analyzer = _analyzer()
+    form = analyzer.parse(word)[0].normal_form if analyzer is not None else word
+    return form.replace("ё", "е")
+
+
+@lru_cache(maxsize=4096)
+def content_terms(text: str) -> tuple:
+    """((слово, начальная форма, вес), …) — без служебных слов."""
+    terms = []
+    for word in re.findall(r"[а-яёa-z]+", str(text or "").lower()):
+        base, value = lemma(word), weight(word)
+        if value > 0 and base not in GENERIC and len(word) > 1:
+            terms.append((word, base, value))
+    return tuple(terms)
+
+
+def best_tag(word):
+    analyzer = _analyzer()
+    return analyzer.parse(str(word).lower())[0].tag if analyzer is not None else None
+
+
+def is_noun(word: str) -> bool:
+    tag = best_tag(word)
+    return tag is not None and str(tag.POS) == "NOUN"
+
+
+def is_person(word: str) -> bool:
+    """Одушевлённое существительное: «жена», «кот», «мастер»."""
+    tag = best_tag(word)
+    return tag is not None and str(tag.POS) == "NOUN" and "anim" in tag
+
+
+def can_be(word: str, case: str) -> bool:
+    """Одушевлённое или незнакомое существительное, которое может стоять в этом падеже."""
+    analyzer = _analyzer()
+    return analyzer is not None and any(
+        str(parse.tag.POS) == "NOUN" and str(parse.tag.case) == case
+        and ("anim" in parse.tag or "Name" in parse.tag)
+        for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
+
+
+def is_name(word: str) -> bool:
+    analyzer = _analyzer()
+    return analyzer is not None and any(
+        "Name" in parse.tag for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
+
+
+def same_case(first: str, second: str) -> bool:
+    """Слова могут стоять в одном падеже: «жена Ольга» — да, «мама Соне» — нет."""
+    analyzer = _analyzer()
+    if analyzer is None:
+        return False
+    cases = [{str(parse.tag.case) for parse in analyzer.parse(word.lower())
+              if parse.score >= MIN_PARSE_SCORE and parse.tag.case} for word in (first, second)]
+    return bool(cases[0] & cases[1])

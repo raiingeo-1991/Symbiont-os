@@ -21,6 +21,8 @@ import os
 import re
 from datetime import datetime, timezone
 
+from core import word_forms
+
 # ------------------------------------------------------------
 # Слова
 # ------------------------------------------------------------
@@ -92,6 +94,11 @@ COMPARATOR_WORDS = {w for words, _ in COMPARATORS for w in words if w.isalpha() 
 GENERIC_INTENT = ("проверь", "правил", "вывод", "что будет", "что произойд",
                   "что случ", "ситуац", "статус", "состояни", "анализ", "что следует")
 
+# Слова вопроса, за которыми нет своего предмета.
+GENERIC_WORDS = ("провер", "правил", "вывод", "произойд", "происход", "произош", "случ", "ситуац",
+                 "статус", "состояни", "анализ", "следует", "дальше", "вообще", "мои", "мое", "наш",
+                 "твои", "сдела", "дела", "везде", "ферм", "хозяйств", "дом")
+
 # Вопрос о состоянии объекта: «что с X», «как там X», «X в порядке?»
 STATUS_INTENT = ("что с ", "что со ", "как там", "в порядке", "как дела", "состояни",
                  "статус", "что происходит")
@@ -161,7 +168,10 @@ def word_match(a, b):
     if common >= 5:
         return True
     shortest = min(len(a), len(b))
-    return common >= 3 and common >= shortest - 2 and max(len(a), len(b)) - common <= 3
+    if common >= 3 and common >= shortest - 2 and max(len(a), len(b)) - common <= 3:
+        # «сорта» и «сорвал», «день» и «деньги» похожи только буквами: словарь это знает.
+        return word_forms.compare(a, b) is not False
+    return False
 
 
 def unit_of(tok):
@@ -338,10 +348,40 @@ COURTESY_CONDITION = re.compile(
     re.IGNORECASE)
 RULE_HEAD = re.compile(r"^\s*(если|когда|в случае,? если|в случае|при)\s+", re.IGNORECASE)
 RULE_TAIL = re.compile(r"^(.+?),?\s+(?:если|когда)\s+(.+)$", re.IGNORECASE)
+STORY_WORDS = re.compile(r"\b(когда|при)\b", re.IGNORECASE)
+_PAST_ENDING = re.compile(r"[а-я]{2,}(л|ла|ло|ли)(ся|сь)?$")
+_ACTION_ENDING = re.compile(r"[а-я]{2,}(ть|ти|чь)(ся)?$")
+
+
+def _verb_kind(word):
+    kind = word_forms.verb_kind(word)
+    if kind is not None:
+        return kind
+    return ("action" if _ACTION_ENDING.fullmatch(word) else
+            "past" if _PAST_ENDING.fullmatch(word) else "")
+
+
+def _is_story(text, consequence):
+    """Рассказ, а не правило: «Когда я был маленьким, мы жили в Мурманске».
+
+    Правило говорит, как быть дальше. То, что уже случилось, — воспоминание, а «если бы
+    я знал» — сожаление. «Если давление упало, фильтр забился» остаётся правилом-выводом.
+    """
+    if " бы " in f" {norm(text)} ":
+        return True
+    if not STORY_WORDS.search(str(text)):
+        return False
+    kinds = {_verb_kind(norm(word)) for word in tokens(consequence)}
+    return "past" in kinds and "action" not in kinds
 
 
 def split_rule(text):
-    """(условие, следствие) или None."""
+    """(условие, следствие) или None: обычный рассказ о прошлом — не правило."""
+    split = _split_rule(text)
+    return None if split is None or _is_story(text, split[1]) else split
+
+
+def _split_rule(text):
     raw = str(text).strip().rstrip(".!")
     head = RULE_HEAD.match(raw)
     if head:
@@ -803,8 +843,13 @@ class Reasoner:
                 if w not in QUESTION_WORDS]
 
     def generic(self):
+        """Вопрос обо всём сразу: «проверь правила», «что случилось?».
+
+        «Что случилось с велосипедом?» — о велосипеде: чужие выводы на него не ответ.
+        """
         low = norm(self.request)
-        return any(p in low for p in GENERIC_INTENT)
+        return (any(p in low for p in GENERIC_INTENT)
+                and all(w.startswith(GENERIC_WORDS) for w in self._request_words()))
 
     def _rule_words(self, rule):
         words = [w for w, _ in rule["consequence_predicates"]]

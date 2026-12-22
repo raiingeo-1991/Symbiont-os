@@ -590,6 +590,9 @@ class LifecycleMixin:
                 remove_record = getattr(self.memory, "remove_record_listener", None)
                 if callable(remove_record):
                     remove_record(self._watch_rules)
+                    if getattr(self.mind, "aliases", None) is not None:
+                        remove_record(self.mind.aliases.add)
+                    self._detach_meaning()
                 self._shutdown_listeners_removed = True
                 self._journal_subscriptions = []
 

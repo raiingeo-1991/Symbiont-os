@@ -5,7 +5,9 @@ Symbiont наследует MemoryMixin, поэтому self здесь — эт
 """
 from __future__ import annotations
 
+import json
 
+from core import provenance
 from core.symbiont import _core
 
 
@@ -106,6 +108,67 @@ class MemoryMixin:
         finally:
             self._integrity_untrusted.active = False
 
+    # ------------------------------------------------ поиск по смыслу (карта слов)
+
+    @property
+    def _meaning_config(self):
+        return self.root / "meaning.json"
+
+    def _attach_meaning(self, path):
+        from core.meaning import MeaningIndex, WordMap
+        words = WordMap(path)
+        self._detach_meaning()
+        index = MeaningIndex(words, self.memory, self.mind.aliases)
+        self.memory.add_record_listener(index.add)
+        self.mind.meaning = index
+        self.meaning_error = None
+        return index
+
+    def _detach_meaning(self):
+        index = getattr(self.mind, "meaning", None)
+        self.mind.meaning = None
+        if index is not None:
+            self.memory.remove_record_listener(index.add)
+            index.words.close()
+
+    def _restore_meaning(self):
+        """При запуске: карта слов, которую владелец включил раньше. Нет файла — работаем без неё."""
+        self.meaning_error = None
+        if not self._meaning_config.exists():
+            return
+        try:
+            self._attach_meaning(json.loads(self._meaning_config.read_text(encoding="utf-8"))["file"])
+        except Exception as exc:
+            self.meaning_error = f"карта слов не загрузилась ({exc}); ищу только по словам"
+
+    def meaning_enable(self, path):
+        """Владелец даёт файл карты слов; память при этом никуда не отправляется."""
+        provenance.guard("memory.meaning")
+        path = _core.Path(path).expanduser().resolve()
+        index = self._attach_meaning(path)
+        _core.atomic_write(self._meaning_config, json.dumps({"file": str(path)}, ensure_ascii=False))
+        self.journal.append("memory.meaning.enabled", {"map": index.words.name, "words": len(index.words)})
+        return self.meaning_status()
+
+    def meaning_disable(self):
+        provenance.guard("memory.meaning")
+        was = self.mind.meaning is not None or self._meaning_config.exists()
+        self._detach_meaning()
+        self._meaning_config.unlink(missing_ok=True)
+        self.meaning_error = None
+        if was:
+            self.journal.append("memory.meaning.disabled", {})
+        return was
+
+    def meaning_status(self):
+        status = {"enabled": self.mind.meaning is not None, "error": self.meaning_error,
+                  "map": None, "words": 0, "file": None, "indexed": 0}
+        index = self.mind.meaning
+        if index is not None:       # не «if index»: пустой, ещё не прочитанный указатель — тоже включён
+            status.update(map=index.words.name, words=len(index.words), file=str(index.words.path),
+                          indexed=len(index))
+        return status
+
     def memory_integrity_pending(self):
         integrity = getattr(self, "memory_integrity", None)
         if integrity is None:
@@ -120,6 +183,8 @@ class MemoryMixin:
         record = self.memory.get_by_id(str(memory_id))
         status = integrity.confirm_pending(memory_id)
         self.memory_integrity_status = status
+        if record is not None:
+            self.mind.aliases.add(record)
         # A pending record was deliberately excluded from the disposable V2
         # index. Add it only after the owner has confirmed the canonical record.
         memory_v2 = getattr(self, "memory_v2", None)

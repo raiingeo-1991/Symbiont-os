@@ -109,7 +109,8 @@ def test_prompt_separates_found_from_merely_present(sym):
     sym.mind.llm = model = Model()
     ask(sym, "как зовут кота?", "Кота зовут Барсик", "Отпуск начнётся в июле")
     assert "Барсик" in section(model.prompt, "Связанные воспоминания")
-    assert "июле" not in section(model.prompt, "Связанные воспоминания")
+    # Сказанное тем же разговором видно как соседняя реплика, а не как найденное (core/talk.py).
+    assert "] Отпуск" not in section(model.prompt, "Связанные воспоминания")
     assert "июле" in section(model.prompt, "Другие записи")
 
 

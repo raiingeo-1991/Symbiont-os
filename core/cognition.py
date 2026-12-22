@@ -15,8 +15,10 @@ from pathlib import Path
 
 from core import empathy as empathy_engine
 from core import provenance
+from core import talk as talk_engine
 from core import word_forms
-from core.constants import MAX_MEMORY_RESULTS, PROMPT_MEMORIES
+from core.aliases import Aliases
+from core.constants import GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
 
 
@@ -47,6 +49,8 @@ class CognitiveEngine:
     def __init__(self, memory, context, journal, memory_v2=None):
         self.memory = memory; self.context = context; self.journal = journal
         self.memory_v2 = memory_v2
+        self.aliases = Aliases(memory)      # «жена» и «Ольга» — со слов владельца
+        self.meaning = None                 # поиск по смыслу; включает владелец (команда «смысл»)
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
         self._sce_lines = None
@@ -556,7 +560,7 @@ class CognitiveEngine:
                 "коротко и тепло, без лекций, без давления и без диагнозов; не изображай "
                 "собственных чувств. ")
 
-    def _llm_messages(self, request, memories):
+    def _llm_messages(self, request, memories, guesses=()):
         name = self.profile.name() if self.profile else "Сим"
         style = self.profile.style_prompt() if self.profile else ""
         role = self.profile.role_prompt() if self.profile else ""
@@ -604,17 +608,31 @@ class CognitiveEngine:
         # возвращается к модели как «факт». Свои недавние ответы она видит в диалоге выше.
         related, other = self._sort_by_question(request, self._owner_side(memories))
         related = related[:PROMPT_MEMORIES]
-        other = other[:PROMPT_MEMORIES - len(related)]
-        line = lambda m: f"• [{m.kind}, {self._memory_day(m)}] {m.text[:180]}"
+        shown = {m.memory_id for m in related}
+        guesses = [m for m in guesses if m.memory_id not in shown][:GUESSES]
+        shown.update(m.memory_id for m in guesses)
+        other = [m for m in other if m.memory_id not in shown]
+        other = other[:max(0, PROMPT_MEMORIES - len(related) - len(guesses))]
+        whole = {m.memory_id for m in (related + guesses)[:TALKS]}
+        told = set(shown)
+
+        def line(m):
+            text = f"• [{m.kind}, {self._memory_day(m)}] {m.text[:180]}"
+            return text + self._talk_lines(m, told) if m.memory_id in whole else text
+
         parts = []
         if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
         if principles: parts.append("— Принципы Symbiont —\n" + "\n".join(f"• {m.text[:180]}" for m in principles))
         if preferences: parts.append("— Предпочтения владельца —\n" + "\n".join(f"• {m.text[:180]}" for m in preferences))
         if open_loops: parts.append("— Открытые задачи/вопросы —\n" + "\n".join(f"• {m.text[:180]}" for m in open_loops))
-        if related or other:
+        if related or guesses or other:
             found = "\n".join(map(line, related)) or "(подходящих к вопросу не нашлось)"
             parts.append(f"— Связанные воспоминания —\n(сегодня {datetime.now().astimezone():%Y-%m-%d}; "
-                         f"«вчера» в записи считается от её даты)\n{found}")
+                         f"«вчера» в записи считается от её даты; «сразу после» — тот же разговор: "
+                         f"может продолжать мысль, а может быть о другом)\n{found}")
+        if guesses:
+            parts.append("— Похожее по смыслу (слова другие, это догадка поиска: проверь, подходит ли) —\n"
+                         + "\n".join(map(line, guesses)))
         if other:
             parts.append("— Другие записи (поиск не связал их с вопросом; если ответа нет и здесь, "
                          "скажи, что не помнишь) —\n" + "\n".join(map(line, other)))
@@ -636,6 +654,27 @@ class CognitiveEngine:
             # В длинном рассказе запись не покроет и половины слов: там хватает двух предметов.
             (related if share >= 0.5 or found >= 2 else other).append(m)
         return related, other
+
+    def _talk(self, record):
+        """Разговор вокруг записи; сбой здесь не должен мешать ответу."""
+        try:
+            return talk_engine.around(self.memory, record, local_reasoning_engine.is_question)
+        except Exception as exc:
+            self.journal.append("memory.talk.failed", {"error_type": type(exc).__name__})
+            return talk_engine.Talk()
+
+    def _talk_lines(self, record, told):
+        """Строки для модели: что владелец сказал рядом и как себя поправил. told — уже показанные."""
+        talk = self._talk(record)
+        out = ""
+        for name, records in (("перед этим", talk.before), ("сразу после", talk.after)):
+            fresh = [m for m in records if m.memory_id not in told]
+            told.update(m.memory_id for m in fresh)
+            if fresh:
+                out += f"\n  {name}: " + "; ".join(_one_line(m.text, 80) for m in fresh)
+        if talk.fixes:
+            out += "\n  ПОТОМ ПОПРАВИЛ СЕБЯ: " + "; ".join(_one_line(m.text, 80) for m in talk.fixes)
+        return out
 
     @staticmethod
     def _memory_day(memory):
@@ -789,9 +828,11 @@ class CognitiveEngine:
 
     def _retrieve_memories(self, request):
         """Combine canonical Vault retrieval with optional V2 associations."""
-        # Собственные ответы Сима модели не показываются, поэтому и мест в поиске не занимают.
+        # Собственные ответы Сима и прежние вопросы владельца — не сведения: модели они не
+        # показываются, поэтому и мест в поиске не занимают.
         memories = self.memory.search(
-            request, limit=MAX_MEMORY_RESULTS, exclude_sources=("symbiont",))
+            request, limit=MAX_MEMORY_RESULTS, exclude_sources=("symbiont",),
+            exclude_questions=True, also=self._other_names(request))
         if not memories:
             memories = self.memory.important(5)
 
@@ -828,6 +869,25 @@ class CognitiveEngine:
             except Exception:
                 pass
         return memories
+
+    def _other_names(self, request):
+        """Как ещё владелец называет тех, о ком спросил: «жена» → «ольга»."""
+        lemmas = {lemma for _, lemma, _ in word_forms.content_terms(request)}
+        try:
+            return sorted(set().union(*(self.aliases.of(lemma) for lemma in lemmas)) - lemmas)
+        except Exception:
+            return []       # связи — подсказка поиску, без них он работает как раньше
+
+    def _guesses(self, request):
+        """Записи, близкие к сообщению по смыслу. Догадки: слова в них другие."""
+        if self.meaning is None or self.small_talk_kind(request):
+            return []
+        try:
+            return [record for _, record in self.meaning.search(request, limit=GUESSES)
+                    if not self._is_echo(record, request)]
+        except Exception as exc:
+            self.journal.append("memory.meaning.failed", {"error_type": type(exc).__name__})
+            return []
 
     def _think_for_outsider(self, request, origin):
         """Чужое задание: без памяти владельца и без записи от его имени (Закон, ст. 7 и 8).
@@ -880,6 +940,7 @@ class CognitiveEngine:
         memories = [m for m in self._retrieve_memories(request)
                     if not self._is_echo(m, request)]
         owner_memories = self._owner_side(memories)
+        guesses = self._guesses(request)
 
         # Rebuild runtime semantic context from persistent memory.
         self._build_semantic_context(
@@ -929,7 +990,7 @@ class CognitiveEngine:
         sce_lines = [] if response else self._sce_context(request)
         if not response and self.llm is not None and self.llm.is_available():
             self._sce_lines = sce_lines
-            messages = self._llm_messages(request, memories)
+            messages = self._llm_messages(request, memories, guesses)
             if self.DEEP_REQUEST.match(str(request)) and getattr(self.llm, "can_think", False) is True:
                 ans = self.llm.chat(messages, timeout=300.0, think=True)
             else:
@@ -941,7 +1002,7 @@ class CognitiveEngine:
                 model_note = self._model_note()
 
         if not response:
-            response = self._local(request, owner_memories)
+            response = self._local(request, owner_memories, guesses)
             source = "local"
             asked = (local_reasoning_engine is not None
                      and local_reasoning_engine.is_question(request))
@@ -964,7 +1025,7 @@ class CognitiveEngine:
         self.journal.append("cognition.completed",
                             {"request_id": rid, "source": source, "proactive": self.proactive})
         result = {"request_id": rid, "response": response,
-                  "memories_used": [m.export() for m in memories], "source": source}
+                  "memories_used": [m.export() for m in self._unique(memories, guesses)], "source": source}
         if model_note:
             result["model_note"] = model_note
         return result
@@ -1090,7 +1151,15 @@ class CognitiveEngine:
         except Exception:
             return "down"
 
-    def _local(self, request, memories):
+    @staticmethod
+    def _unique(*groups):
+        seen = {}
+        for group in groups:
+            for record in group:
+                seen.setdefault(record.memory_id, record)
+        return list(seen.values())
+
+    def _local(self, request, memories, guesses=()):
         low = request.lower()
         context = self.context.snapshot()
 
@@ -1159,7 +1228,7 @@ class CognitiveEngine:
         asked = (local_reasoning_engine.is_question(request) if local_reasoning_engine is not None
                  else any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")))
         if asked:
-            return self._answer_from_memory(request, memories)
+            return self._answer_from_memory(request, memories, guesses)
         return "Запомнил."
 
     # CD-11: ответ из памяти без модели — словами владельца, с датой, честно.
@@ -1177,23 +1246,35 @@ class CognitiveEngine:
                  if w not in lr.QUESTION_WORDS and w not in self.EXTRA_QUESTION_WORDS]
         return [w for w in words if word_forms.weight(w) > 0] or words
 
-    @staticmethod
-    def _same_word(first, second):
-        verdict = word_forms.compare(first, second)
-        return local_reasoning_engine.word_match(first, second) if verdict is None else verdict
+    def _likeness(self, first, second):
+        """Насколько это одно слово: 1 — оно и есть, меньше — однокоренное, 0 — другое."""
+        score = word_forms.likeness(first, second)
+        if score != 1 and word_forms.lemma(second) in self.aliases.of(word_forms.lemma(first)):
+            return 1.0      # владелец сам сказал, что это одно лицо: «жена» и «Ольга»
+        return float(local_reasoning_engine.word_match(first, second)) if score is None else score
 
     def _overlap(self, asked, text):
         """(доля вопроса, которая есть в записи; вес совпавших слов). Предмет — 1, действие — 0.5."""
         lr = local_reasoning_engine
         words = [w for _, w in lr.content_words(lr.tokens(text))]
         total = sum(word_forms.weight(a) for a in asked)
-        found = sum(word_forms.weight(a) for a in asked
-                    if any(self._same_word(a, b) for b in words))
+        found = sum(word_forms.weight(a) * max((self._likeness(a, b) for b in words), default=0.0)
+                    for a in asked)
         return (found / total if total else 0.0), found
 
+    @staticmethod
+    def _names_a_number(text):
+        """В записи есть количество. Без словаря слова-числа не узнать, тогда не придираемся."""
+        words = re.findall(r"[а-яё]+|\d+", str(text).lower())
+        return any(w.isdigit() or word_forms.is_count(w) in (True, None) for w in words)
+
     def _evidence(self, request, memories):
-        """Записи владельца, похожие на ответ: [(какая часть вопроса в них есть, запись)]."""
+        """Записи владельца, похожие на ответ: [(какая часть вопроса в них есть, запись)].
+
+        1 — точный ответ, меньше — только похоже.
+        """
         lr = local_reasoning_engine
+        low = str(request).lower()
         asked = self._question_words(request)
         if not asked:
             return [], asked
@@ -1212,13 +1293,44 @@ class CognitiveEngine:
                 continue
             if self._is_echo(m, request) or lr.is_question(m.text):
                 continue
-            score = round(self._overlap(asked, m.text)[0], 3)
-            if score:
-                pool.append((score, m))
+            share, found = self._overlap(asked, m.text)
+            if share:
+                # Точный ответ: есть всё, о чём спросили, и хотя бы один предмет, а не
+                # только «живёт» или «стоит»; на «сколько» отвечает лишь запись с числом.
+                exact = (share >= 0.99 and found >= 1.0
+                         and ("сколько" not in low or self._names_a_number(m.text)))
+                pool.append((round(share, 3) if exact else min(round(share, 3), 0.98), m))
         pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)
         return pool, asked
 
-    def _answer_from_memory(self, request, memories):
+    @staticmethod
+    def _quoted(records):
+        return "; ".join(f"«{_one_line(m.text, 120)}»" for m in records)
+
+    def _told_in_pieces(self, asked, pool):
+        """Разговор, где есть всё, о чём спросили, но в разных репликах: [записи] или []."""
+        for score, m in pool[:TALKS * 3]:
+            talk = self._talk(m)
+            told = talk.before + [m] + talk.after
+            if len(told) < 2:
+                continue
+            share, found = self._overlap(asked, " . ".join(x.text for x in told))
+            if share >= 0.99 and found >= 1.0:
+                return told + talk.fixes
+        return []
+
+    def _continuation(self, request, record):
+        """Поправка владельца — всегда; продолжение рассказа — если в самой записи ответа нет."""
+        talk = self._talk(record)
+        same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+        out = ""
+        if talk.after and not talk_engine.answers(request, record.text, same):
+            out = " Дальше в том же разговоре: " + self._quoted(talk.after) + "."
+        if talk.fixes:
+            out += " Потом ты поправил себя: " + self._quoted(talk.fixes) + "."
+        return out
+
+    def _answer_from_memory(self, request, memories, guesses=()):
         lr = local_reasoning_engine
         if lr is None:
             return "Без модели я пока не умею отвечать на вопросы. Подключи LLM (llm on)."
@@ -1226,11 +1338,24 @@ class CognitiveEngine:
         # Ответ — это запись, где есть всё, о чём спросили. Совпала лишь часть — так и скажем:
         # уверенное ложное воспоминание хуже, чем «не помню».
         best = [(score, m) for score, m in pool if score >= 0.5]
+        if not (best and best[0][0] >= 0.99):
+            pieces = self._told_in_pieces(asked, pool)
+            if pieces:
+                return (f"Одной фразой ты этого не говорил. Вот тот разговор "
+                        f"({lr.short_time(pieces[0].created_at)}): " + self._quoted(pieces) + ".")
+        if guesses and not (best and best[0][0] >= 0.99):
+            # Дословного ответа нет: до трёх догадок, лучшая первой. Счёт поиска не
+            # отличает верную догадку от неверной, поэтому выбирает владелец.
+            lines = [f"Точного ответа не помню. Ближе всего ({lr.short_time(guesses[0].created_at)}): "
+                     f"«{_one_line(guesses[0].text, 200)}»." + self._continuation(request, guesses[0])]
+            lines += [f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»." for m in guesses[1:3]]
+            return "\n".join(lines)
         if best:
             top = best[0][0]
             chosen = [m for score, m in best if score == top][:3]
             opening = "С твоих слов" if top >= 0.99 else "Точного ответа не помню. Ближе всего"
             lines = [f"{opening} ({lr.short_time(chosen[0].created_at)}): «{_one_line(chosen[0].text, 200)}»."]
+            lines[0] += self._continuation(request, chosen[0])
             for m in chosen[1:]:
                 lines.append(f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}».")
             return "\n".join(lines)
