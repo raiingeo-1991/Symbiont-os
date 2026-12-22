@@ -1597,10 +1597,39 @@ def startup_failure_message(exc, root):
         "  чтобы история и личность не подменились пустыми.",
         f"  Папка данных: {root}",
         f"  Подробности: {text[:300]}",
-        "  Что делать: восстанови папку данных из резервной копии,",
-        "  а повреждённую сохрани отдельно — она может понадобиться для разбора.",
+        "  Что делать: восстанови Сима из копии (файл sim_kopiya_….symtr):",
+        "    python symbiont_core.py --restore-copy <файл>",
+        "  Нынешняя папка при этом не сотрётся, а отодвинется в сторону.",
         "",
     ])
+
+
+def restore_copy(archive, root):
+    """--restore-copy: вернуть Сима из копии, даже если нынешний не запускается."""
+    import getpass
+    from core.utils import terminal_safe
+    try:
+        if root.exists() and any(root.iterdir()):
+            print(f"В {root} уже есть данные. Они не сотрутся: папка будет переименована,")
+            print("а на её место встанет Сим из копии. Всё, что рассказано после копии, останется")
+            print("только в переименованной папке. Сначала закрой Сима, если он запущен.")
+            if input("Продолжить? (да / нет): ").strip().lower() not in ("да", "д", "yes"):
+                print("Отменено, ничего не изменилось.")
+                return
+        passphrase = getpass.getpass("Пароль копии: ")
+        print("Проверяю копию пробным запуском…")
+        manifest, aside = transfer_module.restore_backup(Path(archive).expanduser(), root, passphrase)
+    except (transfer_module.TransferError, OSError) as exc:
+        print(f"[копия] {exc}")
+        print("Нынешняя папка данных не изменена.")
+        raise SystemExit(2)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise SystemExit(1)
+    print(f"Сим восстановлен из копии от {terminal_safe(str(manifest.get('created_at', '')))[:16]} (UTC).")
+    if aside is not None:
+        print(f"Прежняя папка: {aside}. Не запускай Сима из неё: их станет двое.")
+    print("Запусти: python symbiont_core.py")
 
 
 def main():
@@ -1617,7 +1646,13 @@ def main():
                         help="порт для --web (по умолчанию 8765)")
     parser.add_argument("--import-transfer", default=None,
                         help="загрузить Сима из файла переноса (.symtr) в пустую папку данных")
+    parser.add_argument("--restore-copy", default=None, metavar="ФАЙЛ",
+                        help="восстановить Сима из копии, сделанной командой «копия»")
     args = parser.parse_args()
+
+    if args.restore_copy:
+        restore_copy(args.restore_copy, Path(args.root))
+        return
 
     if args.import_transfer:
         import getpass

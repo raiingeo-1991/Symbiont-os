@@ -29,6 +29,7 @@ from core.constants import (
 )
 from core.draft_tool import DraftError, translate_draft
 from core.income_ledger import IncomeLedgerError, format_amount, parse_amount
+from core.local_reasoning import short_time
 from core.mandates import MandateError
 from core.onboarding import Onboarding, extract_name, style_for
 from core.service_rules import ServiceRulesError
@@ -133,6 +134,8 @@ class Shell:
         'mandate': "_cmd_mandate",
         'service': "_cmd_service",
         'перенос': "_cmd_transfer",
+        'копия': "_cmd_backup",
+        'backup': "_cmd_backup",
         'transfer': "_cmd_transfer",
         'work': "_cmd_work",
         'threshold': "_cmd_threshold",
@@ -2813,11 +2816,11 @@ class Shell:
             print()
             return ""
 
-    def _default_transfer_path(self):
+    def _default_transfer_path(self, name="sim_transfer"):
         stamp = time.strftime("%Y%m%d_%H%M")
         downloads = Path(os.path.expanduser("~/storage/downloads"))
         base = downloads if downloads.is_dir() else Path.cwd()
-        return base / f"sim_transfer_{stamp}.symtr"
+        return base / f"{name}_{stamp}.symtr"
 
     def _cmd_transfer(self, arg):
         sub, _, rest = (arg or "").strip().partition(" ")
@@ -2868,6 +2871,59 @@ class Shell:
                 print("Оставил как есть.")
             return True
         print(self.TRANSFER_USAGE); return True
+
+    BACKUP_USAGE = """  копия                    — сохранить всего Сима в один зашифрованный файл; он работает дальше
+  копия проверить <файл>   — запустится ли Сим из этого файла (ничего не меняет)
+Восстановить, даже если Сим не запускается:
+  python symbiont_core.py --restore-copy <файл>"""
+
+    def _cmd_backup(self, arg):
+        arg = (arg or "").strip()
+        sub, _, rest = arg.partition(" ")
+        if sub.lower() in ("проверить", "check") and rest.strip():
+            return self._check_backup(self._user_path(rest))
+        if arg.lower() in ("помощь", "help", "проверить", "check"):
+            print(self.BACKUP_USAGE); return True
+        if arg and not (arg.lower().endswith(".symtr") or "/" in arg or "\\" in arg):
+            return self._converse(f"копия {arg}")       # «копия паспорта у Кости» — разговор
+        if not self.require_primary():
+            return True
+        last = transfer_module.last_backup(self.sym.root)
+        if last:
+            print(f"Прошлая копия: {short_time(last.get('at'))}, записей {last.get('memories', '?')}, "
+                  f"файл {last.get('file', '?')}")
+        else:
+            print("Копий ещё не было.")
+        out = self._user_path(arg) if arg else self._default_transfer_path("sim_kopiya")
+        print("В файле будет вся память и ключи под твоим паролем. Без пароля его не открыть никому,")
+        print("и тебе тоже: запиши пароль на бумагу. Никому его не показывай.")
+        if str(self._ask_owner(f"Сохранить копию в {out}? (да / нет)")).strip().lower() not in ("да", "д", "yes"):
+            print("Отменено."); return True
+        first = self._read_secret("Пароль копии, не короче 8 знаков (не виден при вводе): ")
+        if first != self._read_secret("Повтори пароль: "):
+            print("[копия] Пароли не совпали. Ничего не сохранено."); return True
+        print("Сохраняю и проверяю пробным запуском…")
+        try:
+            found = self.sym.backup_create(out, first)
+        except (transfer_module.TransferError, OSError) as exc:
+            print(f"[копия] {exc}"); return True
+        print(f"Готово и проверено: из файла Сим запускается, записей в памяти {found['memories']}.")
+        print(f"Файл: {out}")
+        print("Положи его ещё куда-нибудь, кроме этого устройства: иначе от потери телефона он не спасёт.")
+        return True
+
+    def _check_backup(self, path):
+        passphrase = self._read_secret("Пароль копии: ")
+        try:
+            found = transfer_module.check_backup(path, passphrase)
+        except (transfer_module.TransferError, OSError) as exc:
+            print(f"[копия] {exc}"); return True
+        whose = "" if found["symbiont_id"] == self.sym.identity.id() else " ВНИМАНИЕ: это другой Симбионт."
+        print(f"Копия годная: от {short_time(found['created_at'])}, записей {found['memories']}, "
+              f"журнал цел.{whose}")
+        for fault in found["faults"]:
+            print(f"  Замечание: {terminal_safe(fault)}")
+        return True
 
     def _cmd_verify(self, arg):
         valid, count = self.sym.journal.verify()
@@ -2958,6 +3014,7 @@ class Shell:
   body [register|battery] <...>
   сеть [старт|стоп]   — P2P: состояние, запустить после разрешений, остановить
   мандат [настроить|утвердить|отозвать|стоп|старт] — автономия по Закону, статья 18
+  копия [файл]       — сохранить всего Сима в зашифрованный файл; копия проверить <файл>
   смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>

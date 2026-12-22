@@ -142,6 +142,15 @@ DOORS: Tuple[Door, ...] = (
         reaches=("сенсоры, GPS, батарея; голос и уведомления — выходы",),
     ),
     Door(
+        "local.backup_check", LOCAL, P.SELF,
+        modules=(("core/transfer.py", SUBPROCESS),),
+        transport="второй процесс Python на этом же устройстве",
+        switch=None, switch_note="только по команде владельца: «копия», «копия проверить», --restore-copy",
+        limits=("не дольше 10 минут", "временная папка, стирается после проверки"),
+        checks=("пароль и целостность файла до распаковки", "пути внутри архива"),
+        reaches=("пробный запуск Сима из копии; живую память не трогает",),
+    ),
+    Door(
         "import.memory_sync", IN, P.IMPORT,
         modules=(),
         transport="снимок памяти с другого устройства (через P2P)",

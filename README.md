@@ -35,7 +35,8 @@ python3 symbiont_core.py
 
 On the first start it shows a **recovery phrase once**. Write it down on paper and share it with
 no one. Your memory and keys are stored in `symbiont_data/` inside the folder you start it from:
-back it up and never publish it.
+back it up
+with the `копия` command (one encrypted file, checked by a trial start) and never publish it.
 
 Type `help` for commands and `exit` to leave. More in [QUICKSTART.md](QUICKSTART.md).
 
@@ -92,7 +93,8 @@ Symbiont is an experiment, built by one person and under active development.
 
 **Known gaps**
 
-- Search does not know synonyms: «собака» will not find «пёс». Search by meaning is next.
+- Search by meaning is new and optional: it needs a word map on disk and still misses many questions
+  asked in other words.
 - A single memory cannot be deleted by command yet, although the Law requires it.
 - The cryptography has not been reviewed by an independent specialist. Do not trust it with real
   money or other people's data.
