@@ -37,7 +37,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import life_story
@@ -130,6 +130,23 @@ class Ask:
     age: int | None = None      # сколько дней назад рассказано
     outdated: str = ""          # прежний, уже неверный ответ
     at: float | None = None
+    told: int | None = None     # день рассказа: от него считается ответ «@3» или «@пт»
+    clue: str = ""              # по этой записи узнать, дошла ли она до модели, если ответ надо посчитать
+
+
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+          "октября", "ноября", "декабря")
+
+
+def date_answer(needle, told):
+    """«@1» → «05.03|5 марта»: день, который названо словом «завтра». told — день рассказа."""
+    if not (needle or "").startswith("@"):
+        return needle
+    mark = needle[1:]
+    shift = ((WEEKDAYS.index(mark) - told.weekday() - 1) % 7 + 1) if mark in WEEKDAYS else int(mark)
+    day = told + _datetime.timedelta(days=shift)
+    return f"{day:%d.%m}|{day.day} {MONTHS[day.month - 1]}"
 
 
 def _routine(rng):
@@ -250,11 +267,22 @@ class Probe:
         return answer
 
 
+def _same_words(clue, prompt):
+    """Запись узнаётся по строке, где есть хотя бы 60% её длинных слов: в ней могли быть опечатки."""
+    words = [word for word in re.findall(r"\w+", clue.lower()) if len(word) > 3]
+    return any(sum(word in line for word in words) >= 0.6 * len(words) for line in prompt.splitlines())
+
+
 def judge(answer, ask):
     """верно | оговорка | не помню | неверно."""
     low = " ".join(str(answer).lower().replace("ё", "е").split())
     needle = (ask.needle or "").lower().replace("ё", "е")
-    if needle:
+    if needle.count("|"):
+        # Дата в скобках — когда рассказано, а не ответ на «какого числа».
+        low = re.sub(r"\(\d\d\.\d\d \d\d:\d\d\)", "", low)
+        if any(re.search(rf"(?<!\d){re.escape(piece)}", low) for piece in needle.split("|")):
+            return "верно"
+    elif needle:
         first = low.split("». еще (")[0]
         stale = ask.outdated.lower().replace("ё", "е")
         if ask.outdated:
@@ -333,6 +361,9 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                               else morning + number * 14 * 3600 / len(today))
                     clock.move_to(min(moment, now))
                     tick = time.perf_counter()
+                    if isinstance(event, Ask) and event.told:
+                        told_on = (start + _datetime.timedelta(days=event.told - 1)).date()
+                        event = replace(event, needle=date_answer(event.needle, told_on))
                     if isinstance(event, Say):
                         sym.converse(event.text)
                     else:
@@ -344,7 +375,9 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                             sym.mind.llm = None
                         shown = None
                         if event.needle and probe.prompt is not None:
-                            shown = event.needle.lower() in probe.prompt.lower()
+                            low = probe.prompt.lower()
+                            shown = (_same_words(event.clue, low) if event.clue
+                                     else event.needle.lower() in low)
                         asked.append({
                             "day": day, "question": event.question, "needle": event.needle,
                             "kind": event.kind, "age": event.age, "shown": shown,
