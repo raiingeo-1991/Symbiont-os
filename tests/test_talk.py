@@ -59,6 +59,14 @@ def test_a_full_answer_is_not_followed_by_chatter(tmp_path):
 
 
 @needs_words
+@pytest.mark.parametrize("told,question,name", [
+    ("Кота зовут Пират", "как зовут кота?", "Пират"), ("Мою жену зовут Ольга", "как зовут жену?", "Ольга")])
+def test_a_known_name_is_the_answer(tmp_path, told, question, name):
+    asked = lived(tmp_path, [(1, 0, told), (1, 20, "Лодка у Кости")], [(question, name)])
+    assert asked[0]["verdict"] == "верно" and "Лодка" not in asked[0]["answer"]
+
+
+@needs_words
 def test_a_refusal_is_not_a_correction(tmp_path):
     asked = lived(tmp_path, [(1, 0, "Чемодан убрал на чердак"), (1, 20, "нет, не надо")],
                   [("куда убрал чемодан?", "чердак")])

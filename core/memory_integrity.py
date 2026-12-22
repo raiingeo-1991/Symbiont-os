@@ -87,6 +87,7 @@ class MemoryIntegrity:
         # behind our back, so a write never trusts stale state.
         self._cache_key = None
         self._cache = None
+        self._waiting, self._waiting_key = None, None
 
     # ------------------------------------------------------------------
     # Fingerprints
@@ -470,9 +471,12 @@ class MemoryIntegrity:
                 state["pending"][entry["memory_id"]] = fingerprint
             state["count"] = entry["seq"]
             state["last_hash"] = entry["hash"]
+            fresh = self._waiting is not None and self._waiting_key == self._cache_key[1]
             self._cache_key = (
                 self._stat_key(self.manifest_path), self._stat_key(self.ledger_path),
             )
+            if fresh:       # своя строка уже учтена: перечитывать всё из-за неё не нужно
+                self._waiting, self._waiting_key = frozenset(state["pending"]), self._cache_key[1]
             if self._seal_key is not None and self.seal_path.exists():
                 # The line carries its own MAC already; a crash before this
                 # write only leaves the sealed length one line behind.
@@ -515,9 +519,16 @@ class MemoryIntegrity:
         ) else set()
         if self.is_enrolled():
             with self._ledger_lock:
-                _, ledger_pending = self._ledger_state()
-                pending.update(ledger_pending)
+                pending.update(self._waiting_in_ledger())
         return sorted(pending)
+
+    def _waiting_in_ledger(self):
+        """Спрашивают на каждый поиск, поэтому журнал перечитывается, только когда изменился."""
+        key = self._stat_key(self.ledger_path)
+        if self._waiting is None or key != self._waiting_key:
+            _, waiting = self._ledger_state()
+            self._waiting, self._waiting_key = frozenset(waiting), key
+        return self._waiting
 
     def pending(self) -> List[Dict[str, Any]]:
         """Records waiting for the owner's confirmation."""

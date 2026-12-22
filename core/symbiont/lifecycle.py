@@ -134,6 +134,8 @@ class LifecycleMixin:
                            + ")")
                 if problems:
                     message += ". Печать: " + "; ".join(problems)
+                if integrity.get("changed"):
+                    message += ". Изменённые записи в ответы не беру"
                 faults.append(message + ". Закон, ст. 6. Подробности: memory-integrity status")
             elif integrity.get("status") == "SEAL_UNAVAILABLE":
                 faults.append("печать памяти не проверена: SIS недоступен")

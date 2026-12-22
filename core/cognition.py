@@ -1113,12 +1113,14 @@ class CognitiveEngine:
             # Для цепочек нужны все правила и свежие факты, а не только
             # то, что нашёл поиск по словам вопроса.
             for loader in (lambda: vault.by_kind("rule", 200), lambda: vault.principles(50),
-                           lambda: vault.all_memories(300)):
+                           lambda: vault.visible_memories(300)):
                 try:
                     records.extend(loader())
                 except Exception:
                     pass
-        return records
+        # Услышанное «если …, то …» владелец мог признать воспоминанием, но не своим правилом.
+        return [m for m in records if (getattr(m, "source", "") or "") != "mic"
+                or not local_reasoning_engine.is_rule_statement(m.text)]
 
     def _capture_rule(self, request):
         """«если …, то …» в разговоре — правило владельца; храним его без угасания."""
@@ -1246,10 +1248,10 @@ class CognitiveEngine:
                  if w not in lr.QUESTION_WORDS and w not in self.EXTRA_QUESTION_WORDS]
         return [w for w in words if word_forms.weight(w) > 0] or words
 
-    def _likeness(self, first, second):
+    def _likeness(self, first, second, who_is_who=True):
         """Насколько это одно слово: 1 — оно и есть, меньше — однокоренное, 0 — другое."""
         score = word_forms.likeness(first, second)
-        if score != 1 and word_forms.lemma(second) in self.aliases.of(word_forms.lemma(first)):
+        if who_is_who and score != 1 and word_forms.lemma(second) in self.aliases.of(word_forms.lemma(first)):
             return 1.0      # владелец сам сказал, что это одно лицо: «жена» и «Ольга»
         return float(local_reasoning_engine.word_match(first, second)) if score is None else score
 
@@ -1281,7 +1283,7 @@ class CognitiveEngine:
         pool, seen = [], set()
         extra = []
         try:
-            extra = self.memory.all_memories(300)
+            extra = self.memory.visible_memories(300)
         except Exception:
             pass
         for m in list(memories) + list(extra):
@@ -1322,7 +1324,9 @@ class CognitiveEngine:
     def _continuation(self, request, record):
         """Поправка владельца — всегда; продолжение рассказа — если в самой записи ответа нет."""
         talk = self._talk(record)
-        same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+        # «Как зовут кота?»: Пират здесь ответ, хотя для поиска кот и Пират — одно лицо.
+        who = talk_engine.wanted(request)[0] != "имя"
+        same = lambda a, b: self._likeness(a, b, who_is_who=who) >= word_forms.RELATED
         out = ""
         if talk.after and not talk_engine.answers(request, record.text, same):
             out = " Дальше в том же разговоре: " + self._quoted(talk.after) + "."
@@ -1362,7 +1366,7 @@ class CognitiveEngine:
         if any(p in lr.norm(request) for p in self.GENERAL_STATUS):
             recent = []
             try:
-                recent = [m for m in self.memory.all_memories(60)
+                recent = [m for m in self.memory.visible_memories(60)
                           if (getattr(m, "source", "") or "") != "symbiont"
                           and m.kind not in ("rule", "open_loop") and not lr.is_question(m.text)
                           and not self._is_echo(m, request)]

@@ -130,6 +130,7 @@ class Shell:
         'witness': "_cmd_witness",
         'memory2': "_cmd_memory_v2",
         'смысл': "_cmd_meaning",
+        'печать': "_cmd_seal",
         'meaning': "_cmd_meaning",
         'mandate': "_cmd_mandate",
         'service': "_cmd_service",
@@ -257,18 +258,23 @@ class Shell:
             if not last and self.sym.memory.count() > 3:
                 print("  [Напиши 'night' — разберу накопленное.]\n")
         except Exception: pass
+        if self.sym.memory_integrity_status.get("status") == "BASELINE_MISSING" and self.sym.memory.count() > 3:
+            print("[память] без печати: подмену записей я не замечу. Поставить: печать")
+
+    _carried = ""       # сказано вместо ответа «да / позже»: разобрать как обычную реплику
 
     def _input_loop(self):
         while True:
-            try: raw = input("> ").strip()
+            try: raw = self._carried or input("> ").strip()
             except (EOFError, KeyboardInterrupt): print(); break
+            self._carried = ""
             cleaned = clean_input(raw)
             if not cleaned: continue
-            if self.sym.listener.is_active(): self.sym.listener.feed(cleaned)
             self._show_immunity_alerts()
             try:
                 if not self.execute(cleaned): break
                 self._show_rule_alerts()
+                self._show_heard()
             except Exception as exc:
                 print(f"[error] {exc}")
 
@@ -379,6 +385,9 @@ class Shell:
             print()
             return "стоп"
 
+    NOT_NOW = frozenset({"", "позже", "потом", "нет", "не", "н", "не сейчас", "пропустить", "пропуск",
+                         "стоп", "хватит", "no", "skip", "stop", "later"})
+
     def _offer_onboarding(self):
         """При первой встрече предложить знакомство один раз, без давления (Закон, ст. 4)."""
         owner = getattr(self.sym, "owner", None)
@@ -395,6 +404,9 @@ class Shell:
             self._cmd_onboarding("")
         else:
             self._say_as_sim("Хорошо. Когда захочешь — напиши «знакомство».")
+            said = str(answer).strip()
+            if said.lower().strip(" .!") not in self.NOT_NOW:
+                self._carried = said
 
     def _offer_name_fix(self, interactive=None):
         """Имя, сохранённое целой фразой («меня зовут Мамед») до появления
@@ -1277,6 +1289,25 @@ class Shell:
               " | memory-integrity seal [confirm] | memory-integrity upgrade confirm")
         return True
 
+    def _cmd_seal(self, arg):
+        """Одно слово вместо двух команд memory-integrity: эталон и печать."""
+        if (arg or "").strip():
+            return self._converse(f"печать {arg}")      # «печать стоит в паспорте» — разговор
+        state = self.sym._memory_integrity_status()
+        if state.get("status") != "BASELINE_MISSING":
+            sealed = (state.get("seal") or {}).get("status")
+            return self._cmd_memory_seal(confirm=sealed == "UNSEALED")
+        print("Печать запоминает отпечаток каждой записи. Если кто-то поменяет память в обход меня,")
+        print("я скажу об этом при запуске и не буду отвечать по изменённым записям.")
+        answer = self._ask_owner("Запечатать память такой, какая она сейчас? (да / нет)")
+        if str(answer).strip().lower() not in ("да", "д", "yes"):
+            print("Не запечатано. Ничего не изменено."); return True
+        try:
+            self.sym.create_memory_integrity_baseline()
+        except Exception as exc:
+            print(f"Не удалось: {type(exc).__name__}: {exc}"); return True
+        return self._cmd_memory_seal(confirm=True)
+
     def _cmd_memory_seal(self, confirm):
         state = self.sym._memory_integrity_status()
         seal = state.get("seal") or {}
@@ -1321,6 +1352,17 @@ class Shell:
         print("Подделку отпечатков без ключа Сим теперь заметит. Статус: "
               + str(self.sym.memory_integrity_status.get("status")))
         return True
+
+    _heard_shown = 0
+
+    def _show_heard(self):
+        """Сказать о новом услышанном один раз; решает владелец."""
+        listener = getattr(self.sym, "listener", None)
+        heard = listener.heard() if hasattr(listener, "heard") else []
+        fresh = [item for item in heard if item[0] > self._heard_shown]
+        if fresh:
+            self._heard_shown = fresh[-1][0]
+            print(f"[слушание] похоже на важное: {len(fresh)}. Посмотреть: listen услышанное")
 
     def _show_rule_alerts(self):
         pop = getattr(self.sym, "pop_rule_alerts", None)
@@ -1792,13 +1834,30 @@ class Shell:
 
     def _cmd_listen_ambient(self, arg):
         a = arg.strip().lower()
+        word, _, rest = a.partition(" ")
+        if word in ("услышанное", "heard"):
+            heard = self.sym.listener.heard()
+            for number, text in heard:
+                print(f"  {number}. {terminal_safe(text)}")
+            print("Запомнить: listen запомнить <номер>. Забыть: listen забыть [номер].\n" if heard
+                  else "Ничего не жду.\n")
+            return True
+        if word in ("запомнить", "remember", "забыть", "forget") and (rest.isdigit() or not rest):
+            if word in ("забыть", "forget"):
+                print(f"Забыто: {self.sym.listener.forget(int(rest) if rest else None)}.\n"); return True
+            text = self.sym.listener.take(int(rest)) if rest else None
+            if text is None:
+                print("Нет фразы с таким номером: listen услышанное.\n"); return True
+            self.sym.remember_heard(text)
+            print("Запомнил как услышанное, не как твои слова.\n"); return True
         if a in ("on", ""):
-            self.sym.listener.start(); self.sym.permissions.allow("ambient_listen")
-            print("Слушание включено.\n"); return True
+            self.sym.permissions.allow("ambient_listen"); self.sym.listener.start()
+            print("Слушание включено. Услышанное держу только в оперативной памяти; запомню, если скажешь.")
+            print("Настоящий микрофон к слушанию пока не подключён; разово: «услышь».\n"); return True
         if a == "off":
             self.sym.listener.stop(); self.sym.permissions.deny("ambient_listen")
             print("Слушание выключено.\n"); return True
-        print("listen on | listen off"); return True
+        print("listen on | off | услышанное | запомнить <номер> | забыть [номер]"); return True
 
     def _cmd_llm(self, arg):
         a = arg.strip().lower()
@@ -2941,9 +3000,14 @@ class Shell:
         if _core.BODY is None: print("Тело не подключено."); return True
         text = _core.BODY.listen()
         if text:
-            print(f"Услышано: {text}")
-            self.sym.remember(text, kind="dialog", importance=5)
-            self.sym.mind.think(text)
+            # Дверь: микрофон слышит и телевизор, и гостей. Пока владелец не признал слова
+            # своими, это не его речь: ни памяти, ни правила, ни строки на диске.
+            text = clean_input(text)
+            print(f"Услышано: {terminal_safe(text)}")
+            answer = str(self._ask_owner("Это твои слова? (да / нет)")).strip().lower()
+            if answer in ("да", "д", "yes"):
+                return self._converse(text)
+            print("Не запоминаю.")
         else: print("Тишина.")
         return True
 
@@ -3015,6 +3079,7 @@ class Shell:
   сеть [старт|стоп]   — P2P: состояние, запустить после разрешений, остановить
   мандат [настроить|утвердить|отозвать|стоп|старт] — автономия по Закону, статья 18
   копия [файл]       — сохранить всего Сима в зашифрованный файл; копия проверить <файл>
+  печать             — запечатать память, чтобы замечать подмену записей
   смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>

@@ -437,6 +437,10 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
     def _init_foundation(self, root):
         """Шаг 1 из 13. Папка данных, флаги остановки, журнал событий."""
         self.root = Path(root); self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.root, 0o700)      # память и ключи — не для других пользователей компьютера
+        except OSError:
+            pass
         self._shutdown_lock = threading.RLock()
         self._shutdown_complete = False
         self._shutdown_event_written = False
@@ -787,9 +791,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             )
             # Unconfirmed external records remain in the canonical Vault for
             # review/export, but are not eligible for cognitive retrieval.
-            self.memory.set_excluded_memory_ids_provider(
-                self.memory_integrity.pending_ids
-            )
+            # Records changed behind the Symbiont's back are not used either.
+            self.memory.set_excluded_memory_ids_provider(self._untrusted_memory_ids)
         self.memory_integrity_status = self._memory_integrity_status()
 
         # Owner's hybrid rule: records written through the Symbiont's own

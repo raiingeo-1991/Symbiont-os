@@ -91,7 +91,9 @@ class MemoryMixin:
         if integrity is None:
             return {"status": "UNAVAILABLE", "valid": None}
         try:
-            return integrity.baseline_status()
+            status = integrity.baseline_status()
+            self._tampered_ids = frozenset(status.get("changed") or ())
+            return status
         except Exception as exc:
             return {
                 "status": "ERROR",
@@ -99,6 +101,20 @@ class MemoryMixin:
                 "error_type": type(exc).__name__,
                 "error": str(exc),
             }
+
+    # Записи, чей текст сменили в обход Сима: в ответы не идут, но не стираются (Закон, ст. 6).
+    _tampered_ids = frozenset()
+
+    def _untrusted_memory_ids(self):
+        return set(self.memory_integrity.pending_ids()) | self._tampered_ids
+
+    def remember_heard(self, text):
+        """Владелец сказал «да, запомни»: чужие слова становятся воспоминанием, но не его речью."""
+        provenance.guard("memory.heard")
+        memory_id = self.memory.remember(text, kind="ambient", importance=4, source="mic")
+        self.confirm_memory(memory_id)
+        self.mind.build_links(memory_id, text)
+        return memory_id
 
     def _import_external_memory(self, record):
         """A record from another device waits for the owner's confirmation."""
