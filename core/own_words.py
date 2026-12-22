@@ -36,8 +36,6 @@ SURE = re.compile(r"^С твоих слов \([^)]*\): «(.+?)»[.;]", re.DOTALL
 UNSURE = ("Точного ответа не помню", "В памяти этого нет", "Одной фразой ты этого не говорил")
 ASK = "Это про то же, что «{}»? Скажи «да», и я запомню."
 ASKED = re.compile(r"Это про то же, что «(.+?)»\? Скажи «да»", re.DOTALL)
-YES = re.compile(r"^\W*(да|ага|угу|верно|точно|конечно|именно)\b", re.IGNORECASE)
-NO = re.compile(r"^\W*(нет|неа|не то|разное|другое)\b", re.IGNORECASE)
 
 SOME, CLOSE = 0.12, 0.30                # близость двух вопросов по карте смысла: чуть и заметная
 NEAR = 0.45                             # слова ближе этого — обобщение: «горючее» и «топливо»
@@ -109,11 +107,11 @@ class OwnWords:
 
     def _heard(self, text, at):
         doubt, self._doubt, self._reply = self._doubt, None, None
-        if doubt and YES.match(text):
+        if doubt and talk.YES.match(text):
             lesson = self._lesson(*doubt, confirmed=True)
             self._reply = (f"Запомнил: «{doubt[0]}» — это про «{lesson.text}»." if lesson
                            else "Понял, это одно и то же.")
-        elif doubt and NO.match(text):
+        elif doubt and talk.NO.match(text):
             self._reply = "Понял, это о разном."
         self._question = (text, at)
         if self._open and at - self._open[1] > SOON:

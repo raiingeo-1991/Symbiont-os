@@ -19,6 +19,7 @@ from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
 from core.aliases import Aliases
+from core.habits import Habits
 from core.own_words import OwnWords
 from core.constants import CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
@@ -55,6 +56,8 @@ class CognitiveEngine:
         # «Топливо» — это дрова: владелец научил, когда переспросил (core/own_words.py).
         self.own_words = OwnWords(memory) if hasattr(memory, "conversation_after") else None
         self._taught = {}                   # записи, к которым сейчас привели эти слова: доля вопроса
+        # После кофе он плохо спит: закономерности, которых владелец мог не заметить (core/habits.py).
+        self.habits = Habits(memory, self.small_talk_kind) if hasattr(memory, "said_after") else None
         self.meaning = None                 # поиск по смыслу; включает владелец (команда «смысл»)
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
@@ -640,6 +643,10 @@ class CognitiveEngine:
         if guesses:
             parts.append("— Похожее по смыслу (слова другие, это догадка поиска: проверь, подходит ли) —\n"
                          + "\n".join(map(line, guesses)))
+        habits = self._habit("about", request)
+        if habits:
+            parts.append("— Замечено в его рассказах (может быть совпадением; не называй это причиной) —\n"
+                         + "\n".join(f"• {line}" for line in habits))
         if other:
             parts.append("— Другие записи (поиск не связал их с вопросом; если ответа нет и здесь, "
                          "скажи, что не помнишь) —\n" + "\n".join(map(line, other)))
@@ -1028,6 +1035,12 @@ class CognitiveEngine:
             response = owner_answer
             source = "owner_profile"
 
+        # «Да» или «нет» на вопрос Сима «напоминать ли?».
+        decided = None if response else self._habit("reply", request)
+        if decided:
+            response = decided
+            source = "habits"
+
         # The owner's own boundary is checked by code before any model sees the request.
         boundary = None if response else self._boundary_refusal(request)
         if boundary:
@@ -1077,7 +1090,7 @@ class CognitiveEngine:
                 response = ack + "\n" + response
         # CD-09, Закон ст. 11: «при сомнении спрашивает: Всё в порядке?» — не чаще раза в сутки.
         if source not in ("safety", "owner_boundary"):
-            check = self._check_in()
+            check = self._check_in() or (source != "habits" and self._habit("remark", request, source == "local"))
             if check:
                 response = f"{response}\n\n{check}" if response else check
         self.memory.record_message("symbiont", response)
@@ -1088,6 +1101,14 @@ class CognitiveEngine:
         if model_note:
             result["model_note"] = model_note
         return result
+
+    def _habit(self, what, *args):
+        """Закономерности — добавка к разговору: сбой в них не должен его прерывать."""
+        try:
+            return getattr(self.habits, what)(*args) if self.habits is not None else None
+        except Exception as exc:
+            self.journal.append("cognition.habits.failed", {"error_type": type(exc).__name__})
+            return None
 
     def think_proactive(self):
         # CD-09: заметил, что владельцу нелегко, — сначала спросить его (не ночью, раз в сутки).

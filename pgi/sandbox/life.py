@@ -322,13 +322,16 @@ def _open(root, memory_v2):
 
 
 def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=None, meaning=None,
-         progress=None):
-    """Прожить события и вернуть измерения. root — новая или пустая папка."""
+         progress=None, truth=None):
+    """Прожить события и вернуть измерения. root — новая или пустая папка.
+
+    truth(закономерность) — правда ли это: так владелец полигона отвечает Симу, когда тот что-то заметил.
+    """
     root = Path(root)
     if root.exists() and any(root.iterdir()):
         raise ValueError(f"папка {root} не пустая: полигон не трогает чужую память")
     import symbiont_core  # noqa: F401  до подмены часов, чтобы подмена его застала
-    from core import own_words, transfer
+    from core import habits, own_words, transfer
 
     days = max(event.day for event in events)
     by_day = {}
@@ -342,6 +345,7 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
     began = time.perf_counter()
     asked, faults, spent = [], [], []
     clarified = Counter()
+    noticed, reminded = [], []
     moved = None
     restarts = 0
     move_day = days * 3 // 5 if move and days >= 10 else None
@@ -365,6 +369,17 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                     faults.append(f"{reason}: было {before[1]} записей, стало {sym.memory.count()}")
                 faults.extend(f"{reason}: {fault}" for fault in sym.startup_faults())
 
+            def tell(day, text):
+                """Рассказать. Если Сим заметил закономерность и спросил о ней, владелец ответит честно."""
+                said = sym.converse(text)["response"]
+                asks, reminds = habits.ASKED.search(said), habits.REMINDED.search(said)
+                if asks:
+                    real = bool(truth and truth(asks[1]))
+                    noticed.append({"day": day, "line": asks[1], "real": real})
+                    sym.converse("да" if real else "нет")
+                elif reminds:
+                    reminded.append({"day": day, "said": text, "line": reminds[0]})
+
             for day in range(1, days + 1):
                 today_starts = (start + _datetime.timedelta(days=day - 1)).timestamp()
                 morning = today_starts + 8 * 3600
@@ -380,7 +395,7 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                         told_on = (start + _datetime.timedelta(days=event.told - 1)).date()
                         event = replace(event, needle=date_answer(event.needle, told_on))
                     if isinstance(event, Say):
-                        sym.converse(event.text)
+                        tell(day, event.text)
                     while isinstance(event, Ask):
                         probe = Probe(brain)
                         sym.mind.llm = probe
@@ -440,7 +455,7 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
         "version": VERSION, "days": days, "memory_v2": bool(memory_v2), "meaning": words,
         "model": getattr(brain, "model", None), "seconds": round(time.perf_counter() - began, 1),
         "said": sum(isinstance(event, Say) for event in events), "asked": asked, "memories": memories,
-        "clarified": dict(clarified),
+        "clarified": dict(clarified), "noticed": noticed, "reminded": reminded,
         "restarts": restarts, "moved": moved, "faults": faults,
         "journal": {"ok": bool(journal_ok), "events": journal_events},
         "bytes": sum(f.stat().st_size for f in root.rglob("*") if f.is_file()),
@@ -506,6 +521,8 @@ def report_ru(result):
     if result.get("clarified"):
         useful, needless = (result["clarified"].get(word, 0) for word in ("кстати", "зря"))
         lines.append(f"Уточнял «это про то же?» {useful + needless} раз: {useful} кстати, {needless} зря.")
+    for item in result.get("noticed", ()):
+        lines.append(f"Заметил на {item['day']}-й день: {item['line']}.")
     mistakes = [item for item in result["asked"] if item["verdict"] == "неверно"]
     if mistakes:
         lines.append("\nОшибся, например:")
@@ -527,7 +544,7 @@ def report_ru(result):
     return "\n".join(lines)
 
 
-def main(argv=None, planner=plan, prog="python3 -m pgi.sandbox.life"):
+def main(argv=None, planner=plan, prog="python3 -m pgi.sandbox.life", truth=None, report=None):
     parser = argparse.ArgumentParser(prog=prog,
                                      description="Сим проживает месяц или год за несколько минут.")
     parser.add_argument("--дней", "--days", dest="days", type=int, default=30)
@@ -552,11 +569,11 @@ def main(argv=None, planner=plan, prog="python3 -m pgi.sandbox.life"):
         with tempfile.TemporaryDirectory(prefix="symbiont-life-root-") as tmp:
             root = Path(args.keep).expanduser() if args.keep else Path(tmp) / "sim"
             result = live(events, root, memory_v2=args.memory_v2, model=args.model,
-                          meaning=args.meaning, progress=progress)
+                          meaning=args.meaning, progress=progress, truth=truth)
     except (OSError, ValueError) as exc:
         print(f"[полигон] {exc}")
         return 2
-    print(report_ru(result))
+    print((report or report_ru)(result))
     if args.keep:
         print(f"\nПоговорить с ним: python3 symbiont_core.py --root {args.keep}")
     if args.json:

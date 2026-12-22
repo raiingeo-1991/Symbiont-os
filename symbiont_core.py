@@ -952,6 +952,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             self.background_lifecycle.register(
                 "proactive_worker", self.proactive_worker.stop
             )
+            if self.mind.habits is not None:
+                self.background_lifecycle.register("habits", self.mind.habits.stop)
         self.mind._proactive_controller = (
             lambda enabled: self.proactive_worker.start()
             if enabled else self.proactive_worker.stop()

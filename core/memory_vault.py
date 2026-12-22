@@ -831,6 +831,33 @@ class MemoryVault:
                 "SELECT rowid, role, text, created_at FROM conversations WHERE rowid > ? ORDER BY rowid",
                 (int(row),)).fetchall()]
 
+    def said_after(self, row):
+        """Реплики владельца с этого места: [(номер строки, номер реплики, текст, когда)]."""
+        with self.lock:
+            return [tuple(found) for found in self.db.execute(
+                "SELECT rowid, message_id, text, created_at FROM conversations "
+                "WHERE rowid > ? AND role = 'human' ORDER BY rowid", (int(row),)).fetchall()]
+
+    def said_since(self, moment):
+        """Реплики владельца с этого времени (ISO, UTC): [(текст, когда)]."""
+        with self.lock:
+            return [tuple(found) for found in self.db.execute(
+                "SELECT text, created_at FROM conversations WHERE role = 'human' AND created_at >= ? ORDER BY rowid",
+                (str(moment),)).fetchall()]
+
+    def said_text(self, message_id):
+        """Текст реплики по её номеру или None."""
+        with self.lock:
+            row = self.db.execute("SELECT text FROM conversations WHERE message_id = ?", (str(message_id),)).fetchone()
+        return row[0] if row else None
+
+    def last_answer(self):
+        """Последнее, что сказал Сим."""
+        with self.lock:
+            row = self.db.execute(
+                "SELECT text FROM conversations WHERE role = 'symbiont' ORDER BY rowid DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
     def find_text(self, text):
         """Последняя запись владельца с этими словами. Многоточие в конце — текст был обрезан."""
         text = str(text or "").strip()

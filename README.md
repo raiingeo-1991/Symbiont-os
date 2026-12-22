@@ -68,6 +68,9 @@ A remote model is blocked until the owner allows it with `permission allow exter
 - **Asking again teaches it.** If it did not understand «топливо» and you ask about «дрова» right
   after, it checks with you that both mean the same thing and remembers. `слова` lists these lessons
   and cancels them.
+- **It notices what tends to follow what.** Coffee in the evening, a bad night after it: two separate
+  messages that only time connects. Symbiont compares them with the neighbouring days, says it may be a
+  coincidence, asks once whether to remind you, and obeys the answer (`закономерности`).
 - **Only you are answered from your memory.** A task from another Symbiont is done without it, and
   nothing in that task becomes your memory or your rule.
 - **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».

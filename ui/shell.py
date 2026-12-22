@@ -132,6 +132,7 @@ class Shell:
         'memory2': "_cmd_memory_v2",
         'смысл': "_cmd_meaning",
         'слова': "_cmd_own_words",
+        'закономерности': "_cmd_habits",
         'печать': "_cmd_seal",
         'meaning': "_cmd_meaning",
         'mandate': "_cmd_mandate",
@@ -2566,6 +2567,29 @@ class Shell:
         print("Отменить урок: слова забыть <номер>\n")
         return True
 
+    def _cmd_habits(self, arg):
+        """Что у владельца обычно бывает после чего; о чём напоминать, решает он."""
+        habits = self.sym.mind.habits
+        choice = re.fullmatch(r"(да|нет)\s+(\d+)", (arg or "").strip().lower())
+        if arg and not choice:
+            return self._converse(f"закономерности {arg}")
+        if choice:
+            habit = habits.decide(int(choice[2]), remind=choice[1] == "да")
+            print("Такого номера нет. Список: закономерности\n" if habit is None
+                  else "Хорошо, напомню.\n" if choice[1] == "да" else "Понял, больше об этом не заговорю.\n")
+            return True
+        habits.look()
+        listed = habits.listed()
+        if not listed:
+            print("Пока ничего не заметил. Чтобы судить, нужно хотя бы четыре похожих случая в разные дни.\n")
+            return True
+        said = {"да": " (напоминаю)", "нет": " (молчу)"}
+        print("Что я замечаю по твоим рассказам. Это может быть и совпадение:")
+        for number, (habit, answer) in enumerate(listed, 1):
+            print(f"  {number}. {habits.line(habit)}{said.get(answer, '')}")
+        print("Напоминать: закономерности да <номер>. Больше не говорить: закономерности нет <номер>\n")
+        return True
+
     def _cmd_memory_v2(self, arg):
         """Предпросмотр Memory V2 на настоящей памяти. Ничего не записывает."""
         try:
@@ -3076,7 +3100,11 @@ class Shell:
         if links and links[0]["strength"] >= 0.5:
             print(f"\n  [связь: «{links[0]['with'].text[:50]}»]")
         if result.get("model_note"): print(f"\n  [{result['model_note']}]")
-        print(); return True
+        print()
+        habits = getattr(self.sym.mind, "habits", None)
+        if habits is not None:
+            habits.wake()                       # раз в день, в стороне: владелец не ждёт
+        return True
 
     def help(self):
         print("""
@@ -3109,6 +3137,7 @@ class Shell:
   печать             — запечатать память, чтобы замечать подмену записей
   смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
   слова [забыть N]   — какие твои слова я выучил, когда ты переспрашивал; отменить урок
+  закономерности     — что я замечаю: что у тебя бывает после чего; закономерности да|нет N
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>
   tools / tool <name> / decide <s>|<o1>|<o2>

@@ -49,6 +49,12 @@ class NightWorker:
         wishes = [m for m in told
                   if any(mk in m.text.lower() for mk in ("хочу", "надо", "должен", "планирую", "нужно"))]
 
+        try:
+            habits = self.mind.habits
+            noticed = [f"• {habits.line(habit)}" for habit in habits.look()[:3]]
+        except Exception:
+            noticed = []            # без закономерностей разбор дня всё равно нужен
+
         def pages(line):
             """Разбор дня; line — как показать запись: владельцу просто текст, модели — с подписью, чьи слова."""
             parts = [f"Разбор дня {today}:", f"\nЗаписей: {len(mems)}"]
@@ -56,6 +62,7 @@ class NightWorker:
                                  ("Открытые задачи", [f"• {line(m)}" for m in open_loops]),
                                  ("Что было", [f"• {line(m)}" for m in told[:10]]),
                                  ("Повторялось", pat_lines), ("Эмоции", emo_lines),
+                                 ("Замечаю (может быть, совпадение)", noticed),
                                  ("Незавершённое из сегодняшних записей", [f"• {line(m)}" for m in wishes[:5]])):
                 if lines:
                     parts += [f"\n{title}:", *lines]
