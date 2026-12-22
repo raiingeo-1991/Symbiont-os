@@ -392,6 +392,8 @@ STORY_WORDS = re.compile(r"\b(когда|при)\b", re.IGNORECASE)
 TASTE = re.compile(r"^(?:(?:я|мне|больше всего|очень|так|прямо|жутко|не|терпеть не могу)\s+)*"
                    r"(?:люблю|обожаю|ненавижу|нравится|терпеть|переношу|выношу|рад|рада|приятно|жаль|жалко|бесит|раздражает)\b")
 _PAST_ENDING = re.compile(r"[а-я]{2,}(л|ла|ло|ли)(ся|сь)?$")
+LOOKS_PAST = frozenset("""стол пол угол отдел канал журнал вокзал футбол металл материал персонал сигнал узел орел
+    козел мел мыло дело тело село масло весло одеяло зеркало начало школа пчела скала сила игла метла смола""".split())
 _ACTION_ENDING = re.compile(r"[а-я]{2,}(ть|ти|чь)(ся)?$")
 
 
@@ -399,6 +401,8 @@ def _verb_kind(word):
     kind = word_forms.verb_kind(word)
     if kind is not None:
         return kind
+    if noun_stem(word) or word in LOOKS_PAST:
+        return ""               # без словаря «котёл» похож на «пришёл»
     return ("action" if _ACTION_ENDING.fullmatch(word) else
             "past" if _PAST_ENDING.fullmatch(word) else "")
 
