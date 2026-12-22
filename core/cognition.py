@@ -15,10 +15,11 @@ from pathlib import Path
 
 from core import empathy as empathy_engine
 from core import provenance
+from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
 from core.aliases import Aliases
-from core.constants import GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
+from core.constants import CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
 
 
@@ -618,7 +619,7 @@ class CognitiveEngine:
 
         def line(m):
             text = f"• [{m.kind}, {self._memory_day(m)}] {m.text[:180]}"
-            return text + self._talk_lines(m, told) if m.memory_id in whole else text
+            return text + self._talk_lines(request, m, told) if m.memory_id in whole else text
 
         parts = []
         if dialogue: parts.append(f"— Недавний диалог —\n{dialogue}")
@@ -663,7 +664,7 @@ class CognitiveEngine:
             self.journal.append("memory.talk.failed", {"error_type": type(exc).__name__})
             return talk_engine.Talk()
 
-    def _talk_lines(self, record, told):
+    def _talk_lines(self, request, record, told):
         """Строки для модели: что владелец сказал рядом и как себя поправил. told — уже показанные."""
         talk = self._talk(record)
         out = ""
@@ -674,7 +675,45 @@ class CognitiveEngine:
                 out += f"\n  {name}: " + "; ".join(_one_line(m.text, 80) for m in fresh)
         if talk.fixes:
             out += "\n  ПОТОМ ПОПРАВИЛ СЕБЯ: " + "; ".join(_one_line(m.text, 80) for m in talk.fixes)
+        relation, newer = self._since_then(request, record)
+        if relation:
+            name = "ПОТОМ СТАЛО ИНАЧЕ" if relation == change_engine.REPLACED else "позже говорил ещё"
+            out += f"\n  {name} ({self._memory_day(newer[0])}): {_one_line(newer[0].text, 120)}"
         return out
+
+    def _since_then(self, request, record):
+        """Что владелец позже сказал о том же: (REPLACED | LATER | None, [записи, новые первыми])."""
+        lr = local_reasoning_engine
+        if lr is None or not lr.is_question(request):
+            return None, []
+        same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+        same_word = lambda a, b: self._likeness(a, b, who_is_who=False) >= word_forms.RELATED
+        chain, later, current = [], None, record
+        try:
+            for _ in range(CHANGES):
+                found = None
+                words = change_engine.topic(request, current.text)
+                since = self.memory.owner_later(words, current.created_at) if words else []
+                for m in sorted(since, key=lambda m: str(m.created_at), reverse=True):
+                    # Поправку («ой нет, в субботу») показывает разговор, вопросы — не сведения.
+                    if lr.is_question(m.text) or talk_engine.correction(m.text) or self._is_echo(m, request):
+                        continue
+                    relation = change_engine.compare(request, current.text, m.text, same, same_word)
+                    if relation == change_engine.REPLACED:
+                        found = m
+                        break
+                    if relation and later is None and not chain:
+                        later = m
+                if found is None:
+                    break
+                chain.insert(0, found)
+                current = found
+        except Exception as exc:
+            self.journal.append("memory.change.failed", {"error_type": type(exc).__name__})
+            return None, []
+        if chain:
+            return change_engine.REPLACED, chain
+        return (change_engine.LATER, [later]) if later else (None, [])
 
     @staticmethod
     def _memory_day(memory):
@@ -1325,14 +1364,38 @@ class CognitiveEngine:
         """Поправка владельца — всегда; продолжение рассказа — если в самой записи ответа нет."""
         talk = self._talk(record)
         # «Как зовут кота?»: Пират здесь ответ, хотя для поиска кот и Пират — одно лицо.
-        who = talk_engine.wanted(request)[0] != "имя"
+        who = talk_engine.wanted(request)[0] not in ("имя", "кто")
         same = lambda a, b: self._likeness(a, b, who_is_who=who) >= word_forms.RELATED
         out = ""
-        if talk.after and not talk_engine.answers(request, record.text, same):
+        if talk.after and not talk_engine.answers(request, record.text, same, pronouns=False):
             out = " Дальше в том же разговоре: " + self._quoted(talk.after) + "."
         if talk.fixes:
             out += " Потом ты поправил себя: " + self._quoted(talk.fixes) + "."
         return out
+
+    NOT_SURE = "Точного ответа не помню. Ближе всего"
+
+    def _fits(self, request, record):
+        """В записи есть то, чего ждёт вопрос: время, число, место или человек."""
+        return talk_engine.wanted(request)[0] == "предмет" or talk_engine.answers(
+            request, record.text, lambda a, b: self._likeness(a, b, who_is_who=False) >= word_forms.RELATED)
+
+    def _newest_first(self, request, record, opening):
+        """(строки ответа, что в них названо). Если позже стало иначе, новое впереди, прежнее — прошлое."""
+        when = local_reasoning_engine.short_time
+        relation, newer = self._since_then(request, record)
+        if relation == change_engine.REPLACED:
+            fixes = self._talk(newer[0]).fixes
+            lines = [f"{opening} ({when(newer[0].created_at)}): «{_one_line(newer[0].text, 200)}»."
+                     + (" Потом ты поправил себя: " + self._quoted(fixes) + "." if fixes else "")]
+            lines += [f"Раньше ты говорил ({when(m.created_at)}): «{_one_line(m.text, 200)}»."
+                      for m in newer[1:] + [record]]
+            return lines, {m.memory_id for m in newer} | {record.memory_id}
+        line = f"{opening} ({when(record.created_at)}): «{_one_line(record.text, 200)}»."
+        line += self._continuation(request, record)
+        if relation:
+            line += f" Позже ты говорил ({when(newer[0].created_at)}): «{_one_line(newer[0].text, 200)}»."
+        return [line], {m.memory_id for m in newer} | {record.memory_id}
 
     def _answer_from_memory(self, request, memories, guesses=()):
         lr = local_reasoning_engine
@@ -1350,18 +1413,27 @@ class CognitiveEngine:
         if guesses and not (best and best[0][0] >= 0.99):
             # Дословного ответа нет: до трёх догадок, лучшая первой. Счёт поиска не
             # отличает верную догадку от неверной, поэтому выбирает владелец.
-            lines = [f"Точного ответа не помню. Ближе всего ({lr.short_time(guesses[0].created_at)}): "
-                     f"«{_one_line(guesses[0].text, 200)}»." + self._continuation(request, guesses[0])]
-            lines += [f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»." for m in guesses[1:3]]
+            # Из догадок вперёд идёт та, что о том же предмете и с тем, чего ждёт вопрос: на
+            # «где аптечка?» — место аптечки, а не всё, где названо какое-нибудь место.
+            guesses = sorted(guesses, key=lambda m: not (
+                self._overlap(asked, m.text)[1] >= 1.0 and self._fits(request, m)))
+            lines, said = self._newest_first(request, guesses[0], self.NOT_SURE)
+            lines += [f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»."
+                      for m in guesses[1:3] if m.memory_id not in said]
             return "\n".join(lines)
         if best:
             top = best[0][0]
-            chosen = [m for score, m in best if score == top][:3]
-            opening = "С твоих слов" if top >= 0.99 else "Точного ответа не помню. Ближе всего"
-            lines = [f"{opening} ({lr.short_time(chosen[0].created_at)}): «{_one_line(chosen[0].text, 200)}»."]
-            lines[0] += self._continuation(request, chosen[0])
-            for m in chosen[1:]:
-                lines.append(f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}».")
+            chosen = [m for score, m in best if score == top]
+            # Из одинаково похожих вперёд идёт та, где есть то, чего ждёт вопрос: на «когда
+            # экзамен?» отвечает «двадцатого», а не более позднее «закончил учить билеты».
+            fitting = [m for m in chosen if self._fits(request, m)] or chosen
+            lines, said = self._newest_first(request, fitting[0], "С твоих слов" if top >= 0.99 else self.NOT_SURE)
+            if len(said) == 1 and chosen[0] is not fitting[0]:
+                # О том же говорили и позже, просто без прямого ответа: «удочки одолжил Матвею».
+                lines[0] += (f" Позже ты говорил ({lr.short_time(chosen[0].created_at)}): "
+                             f"«{_one_line(chosen[0].text, 200)}».")
+            lines += [f"Раньше ты говорил ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»."
+                      for m in fitting[1:3] if m.memory_id not in said]
             return "\n".join(lines)
         if any(p in lr.norm(request) for p in self.GENERAL_STATUS):
             recent = []

@@ -49,7 +49,8 @@ SMALL_TALK = ("Привет", "Спасибо", "Доброе утро", "Спо
 PASSPHRASE = "пароль полигона"
 # То, что не относится к памяти: автономная проверка и сеть в полигоне не нужны.
 ENVIRONMENT = {"SYMBIONT_IMMUNITY_AUTONOMOUS": "0", "SYMBIONT_SCP1_P2P": "0",
-               "SYMBIONT_P2P_BIND": "127.0.0.1"}
+               "SYMBIONT_P2P_BIND": "127.0.0.1",
+               "SYMBIONT_WORD_MAP": ""}        # карту слов полигон берёт только из --смысл
 _ADMITS = re.compile(r"не (помню|знаю|говорил|рассказывал|упоминал|наш[её]л)"
                      r"|нет (в памяти|сведений|информации|данных|запис|такой)|этого нет|неизвестно",
                      re.IGNORECASE)
@@ -267,6 +268,9 @@ class Probe:
         return answer
 
 
+_THEN = re.compile(r"поправил себя|позже ты|ой нет|а нет|вернее|точнее|ошибся|ошиблась")
+
+
 def _same_words(clue, prompt):
     """Запись узнаётся по строке, где есть хотя бы 60% её длинных слов: в ней могли быть опечатки."""
     words = [word for word in re.findall(r"\w+", clue.lower()) if len(word) > 3]
@@ -286,9 +290,12 @@ def judge(answer, ask):
         first = low.split("». еще (")[0]
         stale = ask.outdated.lower().replace("ё", "е")
         if ask.outdated:
-            if needle in first:
+            # Если названо и то и другое, верным считается сказанное первым. Старое впереди
+            # можно, только если тут же ясно, что потом стало иначе.
+            right, wrong = first.find(needle), first.find(stale)
+            if right >= 0 and (wrong < 0 or right < wrong or _THEN.search(first[wrong:right])):
                 return "верно"
-            if stale in first:
+            if wrong >= 0:
                 return "неверно"
         elif needle in low:
             return "верно"

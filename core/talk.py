@@ -23,7 +23,8 @@ _MARK = re.compile(
     r"^\W*(?:(?:ой|ай|а|ну|стоп|блин|тьфу)\W+)?"
     r"(?:(?<=\w)\W+)?(нет|не так|вернее|точнее|ошиб(?:ся|лась)|перепутал[а]?|оговорил(?:ся|ась)|поправка)\b(\W*)",
     re.IGNORECASE)
-DAYS = {"понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"}
+# У «воскресенья» словарь считает начальной формой «воскресение».
+DAYS = {"понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье", "воскресение"}
 MONTHS = {"январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь",
           "октябрь", "ноябрь", "декабрь"}
 MOMENTS = {"утро", "вечер", "день", "ночь", "неделя", "месяц", "год", "праздник", "обед", "выходной",
@@ -141,44 +142,109 @@ def around(vault, record, is_question):
 
 # ------------------------------------------------------------------ отвечает ли запись на вопрос
 
+WHICH_TIME = {"день", "число", "месяц", "год", "время", "час", "неделя"}
+PERSONS = frozenset("""я меня мне мной ты тебя тебе тобой он его ему она ее ей мы нас нам нами вы вас вам
+    они их им себя себе собой сам сама сами никто никого никому""".split())
+NEAR_PLACE = frozenset("в во на у под над за около возле из с со от до к ко между при через напротив вокруг".split())
+PLACES = frozenset("""дома домой здесь тут там наверху внизу слева справа снаружи внутри рядом везде нигде
+    никуда туда сюда""".split())
+OBLIQUE = ("gent", "datv", "accs", "ablt", "loct")
+
+
 def wanted(question):
-    """Чего ждёт вопрос: («число»|«время»|«имя», падеж) или («предмет», None)."""
+    """Чего ждёт вопрос: (вид, падежи).
+
+    Виды: «число», «время», «место», «имя» — как зовут, «кто» — любой человек, иначе «предмет».
+    """
     words = words_of(question)
     has = set(words)
-    if "сколько" in has:
-        return "число", None
-    if "когда" in has or "скольки" in has or (
-            has & {"какой", "какого", "какое", "какому"} and has & {"день", "дня", "дню", "числа", "число"}):
+    # «Какого числа», «до какого месяца», «в каком году».
+    which_time = any(first.startswith("как") and first != "как" and word_forms.lemma(second) in WHICH_TIME
+                     for first, second in zip(words, words[1:]))
+    if has & {"часто", "когда", "скольки"} or ("во" in has and "сколько" in has) or which_time:
         return "время", None
+    if has & {"сколько", "почем", "почём"}:
+        return "число", None
+    if has & {"зовут", "звать", "назвали"}:
+        return "имя", ("nomn",)
+    if has & {"где", "куда", "откуда"}:
+        return "место", None
     if "кому" in has:
-        return "имя", "datv"
-    if has & {"кто", "зовут", "звать", "назвали"}:
-        return "имя", "nomn"
+        return "кто", ("datv",)
+    if "кто" in has:
+        return "кто", ("nomn",)
+    if "кем" in has and not has & {"с", "со", "над", "под", "за", "перед", "между"}:
+        return "предмет", None          # «кем работает Костя?» — о занятии, а не о человеке
+    if has & {"кого", "кем", "ком"}:
+        return "кто", OBLIQUE
     return "предмет", None
 
 
-def answers(question, text, same):
-    """Есть ли в записи что-то похожее на ответ, а не только слова самого вопроса.
+def _places(words, asked_about):
+    """Номера слов, которые называют место: «в сейфе», «к нам», «дома».
 
-    same(слово вопроса, слово записи) — одно ли это слово.
+    Слова самого вопроса не в счёт: «ключ от дачи» — не место.
     """
-    if not word_forms.available():
-        return True         # без словаря не понять; ведём себя как раньше
-    kind, case = wanted(question)
-    asked = words_of(question)
+    out = []
+    for i, word in enumerate(words):
+        if word in PLACES and not asked_about(word):
+            out.append(i)
+        if word not in NEAR_PLACE:
+            continue
+        street = None
+        for j in range(i + 1, min(i + 4, len(words))):
+            near = words[j]
+            if near in PERSONS and word != "на":
+                if not asked_about(near):
+                    out.append(j)
+                break
+            if not word_forms.is_noun(near):
+                if j == i + 1 and str(getattr(word_forms.best_tag(near), "POS", "")) == "ADJF":
+                    street = j              # «на Лесную», «в синей»
+                continue
+            street = None
+            base = word_forms.lemma(near)
+            company = word in ("с", "со") and "gent" not in word_forms.cases(near)     # «с Дашей»
+            if not (company or asked_about(near) or base in DAYS | MONTHS | MOMENTS | {"раз"}
+                    or word_forms.is_count(near)):
+                out.append(j)
+            break
+        if street is not None and not asked_about(words[street]) and not word_forms.is_count(words[street]):
+            out.append(street)
+    return out
+
+
+def found(question, text, same, pronouns=True):
+    """Номера слов записи, похожих на ответ: то, чего ждёт вопрос, кроме слов самого вопроса.
+
+    same(слово вопроса, слово записи) — одно ли это слово. pronouns=False — «я» и «он» ещё не
+    ответ на «кто?»: «я машину хотел продать», а дальше «нашёлся один, Рустам».
+    """
+    kind, cases = wanted(question)
+    asked, words = words_of(question), words_of(text)
+    asked_about = lambda word: any(same(a, word) for a in asked)
+    if kind == "место":
+        return _places(words, asked_about)
     which = any(word.startswith("как") and word != "как" for word in asked)     # «какой», «какого»
-    for word in words_of(text):
-        if any(same(a, word) for a in asked):
+    out = []
+    for i, word in enumerate(words):
+        if pronouns and kind == "кто" and word in PERSONS:
+            out.append(i)
+            continue
+        if asked_about(word):
             continue
         base, tag = word_forms.lemma(word), word_forms.best_tag(word)
         count = word.isdigit() or bool(word_forms.is_count(word))
-        if kind == "число" and count:
-            return True
-        if kind == "время" and (count or base in DAYS | MONTHS | MOMENTS or word in MOMENTS):
-            return True
-        if kind == "имя" and word_forms.can_be(word, case):
-            return True
-        if kind == "предмет" and (str(tag.POS) == "NOUN" and not count
-                                  or which and (count or str(tag.POS) == "ADJF")):
-            return True
-    return False
+        if (kind == "число" and count
+                or kind == "время" and (count or base in DAYS | MONTHS | MOMENTS or word in MOMENTS)
+                or kind in ("имя", "кто") and any(word_forms.can_be(word, case) for case in cases)
+                or kind == "предмет" and (str(tag.POS) == "NOUN" and not count
+                                          or which and (count or str(tag.POS) == "ADJF"))):
+            out.append(i)
+    return out
+
+
+def answers(question, text, same, pronouns=True):
+    """Есть ли в записи что-то похожее на ответ, а не только слова самого вопроса."""
+    # Без словаря не понять; ведём себя как раньше.
+    return not word_forms.available() or bool(found(question, text, same, pronouns))

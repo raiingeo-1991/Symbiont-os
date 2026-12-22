@@ -310,3 +310,26 @@ def test_drill_keeps_the_report_and_journals_its_hash(tmp_path):
     kind, payload = journal.events[-1]
     assert kind == "immune.drill.completed" and payload["report_sha256"] == summary["report_sha256"]
     assert payload["action"] == "NONE" and payload["client_visible_harms"] == ["ATK-06"]
+
+
+def test_known_finding_survives_a_code_update(tmp_path):
+    """22.12.2026, живой телефон: после обновления кода учения падали с ValueError.
+
+    Настоящая иммунная память отказывается переписывать улику, а Memory выше её прощала.
+    """
+    import symbiont_core
+    sym = symbiont_core.Symbiont(root=tmp_path / "sim", show_recovery_phrase=False)
+    try:
+        drill, _, _ = make(tmp_path / "project")
+        drill.immune_memory, drill.sis_integrity = sym.immune_memory, sym.sis_integrity
+        first = drill.run(force=True)
+        (tmp_path / "project" / "core" / "new_code.py").write_text("x = 1\n", encoding="utf-8")
+        drill.schedule.clock.t += DAY
+        second = drill.run(force=True)
+        assert first["ran"] and second["ran"] and second["worse"] == []
+        found = [item for item in sym.immune_memory.list_evidence()
+                 if item["source_event_type"] == "immune.drill.finding.candidate"]
+        assert len(found) == 1 and second["drill"]["evidence"]["registered"] == ["ATK-06"]
+        assert sym.immune_memory.verify() if hasattr(sym.immune_memory, "verify") else True
+    finally:
+        sym.close()

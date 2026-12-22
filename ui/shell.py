@@ -203,6 +203,8 @@ class Shell:
             print(f" LLM: {llm['name']} / {llm.get('model', '?')}")
         else:
             print(" LLM: не подключён (llm on)")
+        meaning = self.sym.meaning_status()
+        print(" Поиск по смыслу: " + ("включён" if meaning["enabled"] else meaning["error"] or "выключен (смысл)"))
         print(f" P2P: {len(self.sym.peers.alive())} пиров")
         print(f" Слушание: {'вкл' if self.sym.listener.is_active() else 'выкл'}"
               f" | Проактивность: {'вкл' if self.sym.mind.proactive else 'выкл'}")

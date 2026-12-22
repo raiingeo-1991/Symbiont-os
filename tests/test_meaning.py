@@ -87,9 +87,40 @@ def test_choice_survives_restart_and_a_lost_file_is_said(tmp_path, words):
         status = third.meaning_status()
         assert not status["enabled"] and "не загрузилась" in status["error"]
         assert third.converse("Кота зовут Пират")["response"]
-        assert third.meaning_disable() and not (root / "meaning.json").exists()
+        third.meaning_disable()
+        assert third.meaning_status()["error"] is None
     finally:
         third.close()
+
+
+def test_map_in_the_usual_place_is_always_on(tmp_path, words, monkeypatch, capsys):
+    """Владелец 22.12.2026: «пусть включённым будет всегда». Выключить может только он сам."""
+    import symbiont_core
+    from ui.shell import Shell
+    usual = tmp_path / "home" / "карта.tar"
+    monkeypatch.setattr(symbiont_core.Symbiont, "MEANING_FILES", (str(usual),))
+    monkeypatch.delenv("SYMBIONT_WORD_MAP")
+    root = tmp_path / "sim"
+
+    def started():
+        sym = symbiont_core.Symbiont(root=root, show_recovery_phrase=False)
+        Shell(sym).banner()
+        sym.close()
+        return capsys.readouterr().out
+
+    assert "Поиск по смыслу: выключен" in started()        # карты ещё нет
+    usual.parent.mkdir()
+    usual.write_bytes(words.read_bytes())
+    assert "Поиск по смыслу: включён" in started()         # нашлась сама
+    # Переезд: прежнего пути на новом устройстве нет, а обычное место есть.
+    (root / "meaning.json").write_text('{"file": "/data/data/com.termux/нет.tar"}', encoding="utf-8")
+    assert "Поиск по смыслу: включён" in started()
+    sym = symbiont_core.Symbiont(root=root, show_recovery_phrase=False)
+    sym.meaning_disable()
+    sym.close()
+    assert "Поиск по смыслу: выключен" in started()        # отказ владельца сильнее
+    (root / "meaning.json").write_text("не json", encoding="utf-8")
+    assert "Поиск по смыслу: включён" in started()
 
 
 def test_only_the_owner_can_switch_it(sym, words):

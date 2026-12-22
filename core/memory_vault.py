@@ -687,6 +687,22 @@ class MemoryVault:
                 (str(since), str(until), int(limit))).fetchall()
         return [self._to_record(row) for row in rows if row["memory_id"] not in excluded]
 
+    def owner_later(self, words, since, limit=80):
+        """Что владелец говорил после этого момента с теми же словами, самое похожее первым."""
+        excluded = self.excluded_memory_ids()
+        query = self._fts_query(" ".join(words))
+        if "*" in excluded or not query:
+            return []
+        if not self.fts_available:
+            return self.owner_lines(since, "9999", limit=limit * 5)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT m.* FROM memory_fts JOIN memories m ON m.memory_id = memory_fts.memory_id "
+                "WHERE memory_fts MATCH ? AND m.created_at > ? AND m.source = 'human' AND m.kind != 'rule' "
+                "ORDER BY bm25(memory_fts, 0.0, 6.0, 2.5, 1.5, 0.5) LIMIT ?",
+                (query, str(since), int(limit))).fetchall()
+        return [self._to_record(row) for row in rows if row["memory_id"] not in excluded]
+
     def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
         kind = str(kind).strip().lower()
         excluded = self.excluded_memory_ids()

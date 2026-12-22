@@ -19,6 +19,8 @@ def _isolate_symbiont_environment(monkeypatch):
     for name in list(os.environ):
         if name.startswith("SYMBIONT_"):
             monkeypatch.delenv(name, raising=False)
+    # Карта слов на телефоне владельца включается сама; тест берёт её, только если просит.
+    monkeypatch.setenv("SYMBIONT_WORD_MAP", "")
 
 
 # Долгие тесты — каждый идёт десятки секунд или минуты (замер --durations, 16.12.2026).

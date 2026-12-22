@@ -62,6 +62,9 @@ A remote model is blocked until the owner allows it with `permission allow exter
   passed off as your memories.
 - **A partial match is called partial.** Without a model it says "I don't remember exactly, the
   closest is…" instead of presenting a similar memory as the answer.
+- **The latest word comes first.** If you later said something new about the same thing, Symbiont
+  answers with it and quotes the older one as past. When it is not clear whether the new replaces
+  the old, it names both. Memory keeps both records.
 - **Only you are answered from your memory.** A task from another Symbiont is done without it, and
   nothing in that task becomes your memory or your rule.
 - **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».

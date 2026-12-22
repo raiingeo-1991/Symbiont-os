@@ -53,8 +53,11 @@ def sloppy(text, rng, keep=()):
     return text
 
 
-def plan(days, seed=1, neat=False):
-    """neat — те же рассказы, но набранные чисто: видно, что ломают именно ошибки."""
+def plan(days, seed=1, neat=False, tales=None):
+    """neat — те же рассказы, но набранные чисто: видно, что ломают именно ошибки.
+
+    tales — другие рассказы вместо обычных: [(вид, реплики, вопросы, пометка)].
+    """
     days = int(days)
     if days < 30:
         raise ValueError("тяжёлая речь на полигоне не короче тридцати дней: планы меняются через недели")
@@ -65,10 +68,11 @@ def plan(days, seed=1, neat=False):
     awake = [day for day in range(1, days + 1) if day not in silent]
     after = lambda day: next((d for d in awake if d >= day), None)
 
-    tales = ([(kind, parts, asks, "") for kind, parts, asks in human_story.EPISODES]
-             + [(kind, parts, asks, " (контроль)") for kind, parts, asks in human_story.CONTROL])
-    for text, needle, questions in life_story.STORY[:12]:
-        tales.append(("одной фразой", [(0, text)], [(questions[0][0], needle)], ""))
+    if tales is None:
+        tales = ([(kind, parts, asks, "") for kind, parts, asks in human_story.EPISODES]
+                 + [(kind, parts, asks, " (контроль)") for kind, parts, asks in human_story.CONTROL])
+        for text, needle, questions in life_story.STORY[:12]:
+            tales.append(("одной фразой", [(0, text)], [(questions[0][0], needle)], ""))
     rng.shuffle(tales)
     early = [day for day in awake if 2 <= day <= days // 2]
 

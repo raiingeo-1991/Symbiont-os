@@ -63,13 +63,13 @@ def test_similar_letters_are_not_the_same_word(first, second):
 
 
 def test_without_a_dictionary_nothing_is_claimed(monkeypatch):
-    word_forms.compare.__globals__["_lemmas"].cache_clear()
+    word_forms.lemmas.cache_clear()
     monkeypatch.setattr(word_forms, "_analyzer", lambda: None)
     try:
         assert word_forms.compare("дети", "ребёнок") is None
         assert word_forms.compare("Кот", "кот") is True
     finally:
-        word_forms._lemmas.cache_clear()
+        word_forms.lemmas.cache_clear()
         word_forms.weight.cache_clear()
 
 

@@ -61,13 +61,14 @@ def same_word(first: str, second: str) -> bool:
 
 
 @lru_cache(maxsize=8192)
-def _lemmas(word: str) -> frozenset:
+def lemmas(word: str) -> frozenset:
     """Начальные формы известного словарю слова («ё» как «е»); пусто, если слово незнакомо."""
     analyzer = _analyzer()
     if analyzer is None or not _RUSSIAN_WORD.fullmatch(word) or not analyzer.word_is_known(word):
         return frozenset()
+    # Имена считаем, даже если словарю они кажутся редкими: «у Кости» — это про Костю, а не про кость.
     return frozenset(parse.normal_form.replace("ё", "е") for parse in analyzer.parse(word)
-                     if parse.score >= MIN_PARSE_SCORE)
+                     if parse.score >= MIN_PARSE_SCORE or "Name" in parse.tag)
 
 
 _ENDING = re.compile(r"(ться|ть|ти|ый|ий|ой|[аеиоуыэюяьй])$")
@@ -106,7 +107,7 @@ def likeness(first: str, second: str):
     second = str(second or "").lower().replace("ё", "е")
     if first == second:
         return 1.0
-    a, b = _lemmas(first), _lemmas(second)
+    a, b = lemmas(first), lemmas(second)
     if a and b:
         return 1.0 if a & b else RELATED if _same_root(first, second) else 0.0
     if (a or b) and first[:5] != second[:5]:
@@ -190,6 +191,7 @@ def content_terms(text: str) -> tuple:
     return tuple(terms)
 
 
+@lru_cache(maxsize=8192)
 def best_tag(word):
     analyzer = _analyzer()
     return analyzer.parse(str(word).lower())[0].tag if analyzer is not None else None
@@ -221,11 +223,16 @@ def is_name(word: str) -> bool:
         "Name" in parse.tag for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
 
 
-def same_case(first: str, second: str) -> bool:
-    """Слова могут стоять в одном падеже: «жена Ольга» — да, «мама Соне» — нет."""
+@lru_cache(maxsize=4096)
+def cases(word: str) -> frozenset:
+    """Падежи, в которых может стоять эта форма: «стол» — именительный и винительный."""
     analyzer = _analyzer()
     if analyzer is None:
-        return False
-    cases = [{str(parse.tag.case) for parse in analyzer.parse(word.lower())
-              if parse.score >= MIN_PARSE_SCORE and parse.tag.case} for word in (first, second)]
-    return bool(cases[0] & cases[1])
+        return frozenset()
+    return frozenset(str(parse.tag.case) for parse in analyzer.parse(str(word).lower())
+                     if parse.score >= MIN_PARSE_SCORE and parse.tag.case)
+
+
+def same_case(first: str, second: str) -> bool:
+    """Слова могут стоять в одном падеже: «жена Ольга» — да, «мама Соне» — нет."""
+    return bool(cases(first) & cases(second))

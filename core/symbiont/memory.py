@@ -147,15 +147,36 @@ class MemoryMixin:
             self.memory.remove_record_listener(index.add)
             index.words.close()
 
+    # Где карта оказывается, если скачать её, как написано в QUICKSTART.
+    MEANING_FILES = ("~/vec/natasha/data/emb/navec_news_v1_1B_250K_300d_100q.tar",
+                     "~/vec/navec_news_v1_1B_250K_300d_100q.tar")
+
     def _restore_meaning(self):
-        """При запуске: карта слов, которую владелец включил раньше. Нет файла — работаем без неё."""
+        """При запуске: карта, которую владелец включил, или та, что лежит на обычном месте.
+
+        Поиск по смыслу включён всегда, пока карта есть и владелец сам его не выключил. После
+        переезда прежний путь не подходит, поэтому обычное место проверяется и тогда.
+        """
         self.meaning_error = None
-        if not self._meaning_config.exists():
-            return
-        try:
-            self._attach_meaning(json.loads(self._meaning_config.read_text(encoding="utf-8"))["file"])
-        except Exception as exc:
-            self.meaning_error = f"карта слов не загрузилась ({exc}); ищу только по словам"
+        chosen = None
+        if self._meaning_config.exists():
+            try:
+                saved = json.loads(self._meaning_config.read_text(encoding="utf-8"))
+                if saved.get("off"):
+                    return
+                chosen = saved["file"]
+            except Exception as exc:
+                self.meaning_error = f"не прочитал, какая карта слов выбрана ({type(exc).__name__})"
+        # SYMBIONT_WORD_MAP — своё место для карты; пустое значение — не искать её самому.
+        place = _core.os.environ.get("SYMBIONT_WORD_MAP")
+        names = self.MEANING_FILES if place is None else [place] if place.strip() else []
+        usual = [path for path in (_core.Path(name).expanduser() for name in names) if path.is_file()]
+        for path in ([chosen] if chosen else []) + usual:
+            try:
+                self._attach_meaning(path)
+                return
+            except Exception as exc:
+                self.meaning_error = f"карта слов не загрузилась ({exc}); ищу только по словам"
 
     def meaning_enable(self, path):
         """Владелец даёт файл карты слов; память при этом никуда не отправляется."""
@@ -168,9 +189,10 @@ class MemoryMixin:
 
     def meaning_disable(self):
         provenance.guard("memory.meaning")
-        was = self.mind.meaning is not None or self._meaning_config.exists()
+        was = self.mind.meaning is not None
         self._detach_meaning()
-        self._meaning_config.unlink(missing_ok=True)
+        # Запоминаем именно отказ: иначе при следующем запуске карта включилась бы сама.
+        _core.atomic_write(self._meaning_config, json.dumps({"off": True}))
         self.meaning_error = None
         if was:
             self.journal.append("memory.meaning.disabled", {})
