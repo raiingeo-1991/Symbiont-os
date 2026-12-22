@@ -35,6 +35,13 @@ SLOW_TESTS = (
     "test_fault_drill.py::test_drill_runs_on_copies_and_never_touches_live_data",
     "test_toggles.py::test_cli",
     "test_toggles.py::test_every_switch_holds_the_laws",
+    # Прожитые жизни: на телефоне каждая идёт по нескольку минут (замер владельца, 22.12.2026).
+    "test_change.py::test_a_life_full_of_changes",
+    "test_habits.py::test_the_polygon",
+    "test_human_talk.py::test_a_month_of_heavy_talk",
+    "test_own_words.py::test_a_life_of_asking_again",
+    "test_shelves.py::test_the_polygon",
+    "test_talk.py::test_a_month_of_living_talk",
 )
 
 

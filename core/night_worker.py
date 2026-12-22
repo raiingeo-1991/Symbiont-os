@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from core import talk
+from core import shelves, talk, word_forms
+
+
+def _is_wish(text):
+    """Незакрытое желание или дело. «Надоело» и «надо же» — не дела; без словаря судим по буквам."""
+    if word_forms.available():
+        return any(reading.shelf in (shelves.GOALS, shelves.TASKS) for reading in shelves.read(text))
+    return any(mark in text.lower() for mark in ("хочу", "надо", "должен", "планирую", "нужно"))
 
 
 class NightWorker:
@@ -41,13 +48,15 @@ class NightWorker:
             )
 
         principles = self.memory.principles(5)
-        open_loops = self.memory.open_loops(8)
+        written = self.memory.open_loops(8)
+        # На полках то же самое, но без сделанного: «корм купил» — и дело ушло.
+        open_loops = self.mind.open_tasks(8) if hasattr(self.mind, "open_tasks") else written
         if not mems and not principles and not open_loops: return "Сегодня я ничего не запомнил."
         told = [m for m in mems if m.kind in ("dialog", "general", "experience") and getattr(m, "text", None)]
         pat_lines = [f"• «{w}» — {c}" for w, c in self.mind.notice_words(limit=30, min_count=2)[:5]]
         emo_lines = [f"• {e} — {c}" for e, c in self.mind.notice_emotions(limit=30)[:5]]
-        wishes = [m for m in told
-                  if any(mk in m.text.lower() for mk in ("хочу", "надо", "должен", "планирую", "нужно"))]
+        still_open = getattr(self.mind, "still_open", lambda record: True)
+        wishes = [m for m in told if _is_wish(m.text) and still_open(m)]
 
         try:
             habits = self.mind.habits
@@ -102,6 +111,6 @@ class NightWorker:
         # Night worker turns explicit unresolved intent into durable open-loop memory.
         for wish in wishes[:5]:
             clean = wish.text[:150].lstrip("• ").strip()
-            if clean and not any(clean.lower() in m.text.lower() for m in open_loops):
+            if clean and not any(clean.lower() in m.text.lower() for m in written):
                 self.memory.remember(clean, kind="open_loop", importance=7, source="night_worker", tags=["night", "open_loop"])
         return text

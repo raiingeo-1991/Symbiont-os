@@ -75,3 +75,10 @@ def test_without_the_dictionary_only_exact_forms_count(monkeypatch):
     word_forms.same_action.cache_clear()
     assert word_forms.same_action("болеет", "заболела") is False
     word_forms.same_action.cache_clear()
+
+
+@needs_words
+def test_a_verb_is_not_a_machines_name():
+    from core.local_reasoning import find_entities, tokens
+    assert [name for *_, name in find_entities(tokens("Холодильник чинил мастер Рустам"))] == ["Рустам"]
+    assert [name for *_, name in find_entities(tokens("насос гамма перегрелся"))] == ["насос гамма"]

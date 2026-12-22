@@ -88,11 +88,19 @@ _ACTION_PAIRS = tuple(frozenset(pair.split()) for pair in (
     "говорить сказать", "ложиться лечь", "садиться сесть", "засыпать заснуть", "просыпаться проснуться",
     "пропадать пропасть", "начинаться начаться", "находиться найтись", "падать упасть", "умирать умереть",
     "вставать встать", "ловить поймать", "класть положить", "расти вырасти", "пить выпить", "есть съесть",
-    "есть поесть", "забывать забыть"))
+    "есть поесть", "забывать забыть", "покупать купить", "возвращать вернуть", "решать решить", "вешать повесить",
+    "сажать посадить", "готовить приготовить", "мыть помыть", "мыть вымыть", "печь испечь", "успевать успеть",
+    "надевать надеть", "варить сварить", "шить сшить"))
+# Перед этими концами приставка должна быть та же: «отдавать» — «отдать», но не «продать».
+_ACTION_TAILS = tuple(tuple(pair.split()) for pair in (
+    "давать дать", "бирать брать", "нимать нять", "крывать крыть", "зывать звать", "сылать слать", "ходить йти",
+    "езжать ехать", "носить нести", "возить везти", "водить вести", "ливать лить", "бивать бить", "мывать мыть",
+    "ставать стать", "кладывать ложить", "писывать писать", "правлять править", "могать мочь", "чинать чать",
+    "летать лететь", "бегать бежать"))
 # С этими глаголами приставка меняет смысл: «приехал» и «уехал», «забить» и «бить».
 _PREFIX_MATTERS = frozenset("""быть дать давать бить брать крыть нести вести везти идти ехать ходить лететь
     бежать плыть стать лить рвать жить думать ставить ложить класть носить водить возить играть
-    читать""".split())
+    читать весить""".split())
 _SOFT_PREFIXES = ("за", "по", "с", "съ", "на", "вы")
 _STEM_ENDS = ("ива", "ыва", "ева", "ва", "а", "я", "и", "е", "ну", "у", "о")
 _SOUNDS = str.maketrans({"о": "а", "д": "ж", "з": "ж", "г": "ж", "т": "ч", "к": "ч", "ц": "ч", "с": "ш", "х": "ш"})
@@ -116,6 +124,16 @@ def _parses(word):
         parse for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE]
 
 
+def is_done(word: str) -> bool:
+    """Законченное действие: «построил», «сходил», но не «строил»."""
+    found = [parse for parse in _parses(word) if parse.tag.tense == "past" or str(parse.tag.POS) == "PRTS"]
+    done = [parse for parse in found if parse.tag.aspect == "perf"]
+    if len({parse.tag.aspect for parse in found}) < 2:
+        return bool(done)
+    # Словарь допускает оба вида. Есть «построить» — значит, просто «строил» ещё не закончено.
+    return bool(done) and not _analyzer().word_is_known("по" + done[0].normal_form)
+
+
 def _one_action(plain, other):
     if plain == other or frozenset((plain, other)) in _ACTION_PAIRS:
         return True
@@ -123,6 +141,11 @@ def _one_action(plain, other):
     if plain.removesuffix("ся") not in _PREFIX_MATTERS and len(a) >= 3 and any(
             b == prefix + a for prefix in _SOFT_PREFIXES):
         return True             # «болеть» — «заболеть», «звонить» — «позвонить»
+    for lasting, once in _ACTION_TAILS:
+        first, second = plain.removesuffix("ся").removesuffix("сь"), other.removesuffix("ся").removesuffix("сь")
+        start = first.removesuffix(lasting)
+        if start != first and len(start) > 0 and second == start + once:
+            return True
     return bool(_stems(a) & _stems(b))
 
 

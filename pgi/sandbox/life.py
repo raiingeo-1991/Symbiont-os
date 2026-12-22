@@ -136,6 +136,8 @@ class Ask:
     failed: Ask | None = None   # что человек спросит следом, если ответ ему не подошёл
     passed: Ask | None = None   # что спросит заодно, если подошёл
     wait: float = 0.0           # через сколько секунд
+    must: tuple = ()            # вопрос-список: всё, что должно быть названо
+    wrong: tuple = ()           # и чего там быть не должно
 
 
 WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
@@ -414,6 +416,11 @@ def live(events, root, *, memory_v2=False, restart_every=7, move=True, model=Non
                             "kind": event.kind, "age": event.age, "shown": shown,
                             "verdict": verdict, "answer": result["response"].split("\n")[0][:200],
                         })
+                        if event.must or event.wrong:
+                            low = result["response"].lower().replace("ё", "е")
+                            named, extra = ([sign for sign in signs if sign.lower().replace("ё", "е") in low]
+                                            for signs in (event.must, event.wrong))
+                            asked[-1].update(of=len(event.must), named=named, wrong=extra, answer=result["response"])
                         if own_words.ASKED.search(result["response"]):
                             # Сим уточняет: «это про то же?» Владелец отвечает честно.
                             again = event.kind == AGAIN

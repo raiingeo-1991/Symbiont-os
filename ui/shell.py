@@ -133,6 +133,7 @@ class Shell:
         'смысл': "_cmd_meaning",
         'слова': "_cmd_own_words",
         'закономерности': "_cmd_habits",
+        'полки': "_cmd_shelves",
         'печать': "_cmd_seal",
         'meaning': "_cmd_meaning",
         'mandate': "_cmd_mandate",
@@ -2567,6 +2568,35 @@ class Shell:
         print("Отменить урок: слова забыть <номер>\n")
         return True
 
+    def _cmd_shelves(self, arg):
+        """Что Сим понял из разговора: что владелец любит, чего хочет и что ему надо сделать."""
+        from core.shelves import SHELVES
+        shelves = self.sym.mind.shelves
+        arg = (arg or "").strip().lower()
+        hide = re.fullmatch(r"убрать\s+(\d+)", arg)
+        if arg and not hide:
+            return self._converse(f"полки {arg}")
+        items = [item for shelf in SHELVES for item in shelves.on(shelf)]
+        if hide:
+            number = int(hide[1])
+            if 1 <= number <= len(items):
+                shelves.hide(items[number - 1])
+                print(f"Убрал с полки: «{items[number - 1].text}». В памяти запись осталась.\n")
+            else:
+                print("Такого номера нет. Список: полки\n")
+            return True
+        if not items:
+            print("Полки пусты. Рассказывай, что любишь, чего хочешь и что надо сделать: я пойму сам.\n")
+            return True
+        shelf = None
+        for number, item in enumerate(items, 1):
+            if item.shelf != shelf:
+                shelf = item.shelf
+                print(f"{shelf.capitalize()}:")
+            print(f"  {number}. «{item.text}»")
+        print("Убрать лишнее: полки убрать <номер>. Сделанное уйдёт само, когда расскажешь.\n")
+        return True
+
     def _cmd_habits(self, arg):
         """Что у владельца обычно бывает после чего; о чём напоминать, решает он."""
         habits = self.sym.mind.habits
@@ -3137,6 +3167,7 @@ class Shell:
   печать             — запечатать память, чтобы замечать подмену записей
   смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
   слова [забыть N]   — какие твои слова я выучил, когда ты переспрашивал; отменить урок
+  полки [убрать N]   — что ты любишь, чего хочешь и что надо сделать: я понял это из разговора
   закономерности     — что я замечаю: что у тебя бывает после чего; закономерности да|нет N
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>

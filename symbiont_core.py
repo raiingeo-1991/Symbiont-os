@@ -942,6 +942,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self._rule_alert_keys = set()
         self.memory.add_record_listener(self._watch_rules)
         self.memory.add_record_listener(self.mind.aliases.add)
+        if self.mind.shelves is not None:
+            self.memory.add_record_listener(self.mind.shelves.add)
         self._restore_meaning()
         self.mind.state = self.state
         self.proactive_worker = ProactiveWorker(self.mind, self.journal)

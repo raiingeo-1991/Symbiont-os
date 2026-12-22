@@ -21,6 +21,7 @@ from core import word_forms
 from core.aliases import Aliases
 from core.habits import Habits
 from core.own_words import OwnWords
+from core.shelves import DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
 from core.constants import CHANGES, GUESSES, MAX_MEMORY_RESULTS, PROMPT_MEMORIES, TALKS
 from core.utils import now_iso
 
@@ -58,6 +59,8 @@ class CognitiveEngine:
         self._taught = {}                   # записи, к которым сейчас привели эти слова: доля вопроса
         # После кофе он плохо спит: закономерности, которых владелец мог не заметить (core/habits.py).
         self.habits = Habits(memory, self.small_talk_kind) if hasattr(memory, "said_after") else None
+        # Что он любит, чего хочет и что ему надо сделать, со слов между делом (core/shelves.py).
+        self.shelves = Shelves(memory) if hasattr(memory, "all_memories") and hasattr(memory, "path") else None
         self.meaning = None                 # поиск по смыслу; включает владелец (команда «смысл»)
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
@@ -214,9 +217,9 @@ class CognitiveEngine:
 
         project = list(semantic["project"])
         goals = list(semantic["goal"])
-        open_loops = self.memory.open_loops(limit=8)
+        open_loops = self.open_tasks(8)
         principles = self.memory.principles(limit=8)
-        preferences = self.memory.preferences(limit=8)
+        preferences = self._unique(self.memory.preferences(limit=8), self._on_shelf(LIKES, DISLIKES, limit=4))[:8]
 
         # Project-bearing memories are already supported by MemoryVault.
         for m in self.memory.by_kind("project", limit=8):
@@ -327,7 +330,8 @@ class CognitiveEngine:
         if not words: return []
         recent = self.memory.important(100); links = []
         for old in recent:
-            if old.memory_id == mem_id: continue
+            if old.memory_id == mem_id or str(old.text).rstrip().endswith("?"):
+                continue            # прежний вопрос — не то, с чем связано новое
             ow = set(self._words(old.text)); common = words & ow
             if not common: continue
             strength = len(common) / max(len(words), len(ow))
@@ -401,7 +405,7 @@ class CognitiveEngine:
         )
 
         # Existing Core memory is the source of continuity.
-        open_loops = self.memory.open_loops(limit=5)
+        open_loops = self.open_tasks(5)
         principles = self.memory.principles(limit=5)
 
         loop_text = " ".join(str(m.text).lower() for m in open_loops)
@@ -579,8 +583,8 @@ class CognitiveEngine:
             proactive = ("Прояви проактивность: если видишь закономерность или важное — "
                          "задай встречный вопрос или предложи следующий шаг. Будь краток.")
         principles = self.memory.principles(limit=5)
-        preferences = self.memory.preferences(limit=5)
-        open_loops = self.memory.open_loops(limit=5)
+        preferences = self._unique(self.memory.preferences(limit=5), self._on_shelf(LIKES, DISLIKES, limit=5))[:10]
+        open_loops = self.open_tasks(8)
         system = (f"Ты — {name}, персональный автономный агент человека. Он — твой владелец. "
                   f"Ты помнишь его историю. Ты попутчик, не слуга. "
                   f"В диалоге твои слова подписаны «Симбионт», его — «Владелец». {talk_engine.WHOSE_WORDS} "
@@ -1102,6 +1106,52 @@ class CognitiveEngine:
             result["model_note"] = model_note
         return result
 
+    SHELF_TITLES = {LIKES: "Что ты любишь, с твоих слов:", DISLIKES: "Чего ты не любишь, с твоих слов:",
+                    GOALS: "Твои цели, с твоих слов:", TASKS: "Что осталось сделать, с твоих слов:"}
+
+    def _on_shelf(self, *names, limit=None):
+        """Записи с полок, свежие первыми; сбой в полках разговор не прерывает."""
+        try:
+            return [item.record for name in names for item in self.shelves.on(name, limit)] if self.shelves else []
+        except Exception as exc:
+            self.journal.append("cognition.shelves.failed", {"error_type": type(exc).__name__})
+            return []
+
+    def _shelf_answer(self, request, limit=12):
+        """Список вместо одной записи. None — вопрос не о полках или на полке такого нет."""
+        found = asked_shelf(request) if self.shelves is not None else None
+        if found is None:
+            return None
+        name, words = found
+        records = self._on_shelf(name)
+        if words:
+            records = [m for m in records if self._overlap(words, m.text)[0] >= 0.99]
+        if not records:
+            return "Незакрытых дел не помню." if name == TASKS and not words and word_forms.available() else None
+        lines = [f"  • «{_one_line(m.text, 200)}» ({local_reasoning_engine.short_time(m.created_at)[:5]})"
+                 for m in records[:limit]]
+        if len(records) > limit:
+            lines.append(f"  и ещё {len(records) - limit}")
+        if name in (GOALS, TASKS):
+            lines.append("Сделаешь или передумаешь — просто скажи об этом.")
+        return "\n".join([self.SHELF_TITLES[name], *lines])
+
+    def open_tasks(self, limit):
+        """Незакрытые дела: со слов владельца и те, что записаны отдельно.
+
+        Ночной разбор когда-то копировал в задачи всё, где встречалось «надо». Копии сделанного и
+        «надоело» больше не показываем: то же самое, но верное, лежит на полках.
+        """
+        told = self._on_shelf(TASKS, GOALS, limit=limit)
+        kept = [m for m in self.memory.open_loops(limit * 3)
+                if (getattr(m, "source", "") or "") != "night_worker" or not word_forms.available()]
+        return self._unique(kept, told)[:limit]
+
+    def still_open(self, record):
+        """Лежит ли это желание на полке до сих пор или уже сделано."""
+        return not word_forms.available() or any(
+            m.memory_id == record.memory_id for m in self._on_shelf(TASKS, GOALS))
+
     def _habit(self, what, *args):
         """Закономерности — добавка к разговору: сбой в них не должен его прерывать."""
         try:
@@ -1125,7 +1175,7 @@ class CognitiveEngine:
             return check
         memories = self.memory.important(5)
         principles = self.memory.principles(3)
-        open_loops = self.memory.open_loops(5)
+        open_loops = self.open_tasks(5)
         patterns = self.notice_words(min_count=3)
         emotions = self.notice_emotions()
         ctx = []
@@ -1250,6 +1300,11 @@ class CognitiveEngine:
         small = self._own_words_reply() or self._small_talk_reply(request)
         if small:
             return small
+
+        # «Какие у меня цели?», «что осталось сделать?» — ждут списка, а не одной записи.
+        shelf = self._shelf_answer(request)
+        if shelf:
+            return shelf
 
         # CD-07: составить текст без модели нельзя — сказать об этом прямо.
         state = self._llm_state()

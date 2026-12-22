@@ -255,6 +255,9 @@ def _plain_name_ok(tok):
         return False
     if len(t) < 2 or not t.isalpha():
         return False
+    # «Холодильник чинил Рустам»: «чинил» — не имя холодильника.
+    if str(getattr(word_forms.best_tag(t), "POS", "")) in ("VERB", "INFN", "PRTS", "GRND", "ADVB", "PREP", "NPRO"):
+        return False
     return not any(t.endswith(e) for e in VERBISH + NOUNISH)
 
 
@@ -385,6 +388,9 @@ COURTESY_CONDITION = re.compile(
 RULE_HEAD = re.compile(r"^\s*(если|когда|в случае,? если|в случае|при)\s+", re.IGNORECASE)
 RULE_TAIL = re.compile(r"^(.+?),?\s+(?:если|когда)\s+(.+)$", re.IGNORECASE)
 STORY_WORDS = re.compile(r"\b(когда|при)\b", re.IGNORECASE)
+# «Не люблю, когда звонят после десяти» — о вкусе, а не правило, что из чего следует.
+TASTE = re.compile(r"^(?:(?:я|мне|больше всего|очень|так|прямо|жутко|не|терпеть не могу)\s+)*"
+                   r"(?:люблю|обожаю|ненавижу|нравится|терпеть|переношу|выношу|рад|рада|приятно|жаль|жалко|бесит|раздражает)\b")
 _PAST_ENDING = re.compile(r"[а-я]{2,}(л|ла|ло|ли)(ся|сь)?$")
 _ACTION_ENDING = re.compile(r"[а-я]{2,}(ть|ти|чь)(ся)?$")
 
@@ -403,7 +409,7 @@ def _is_story(text, consequence):
     Правило говорит, как быть дальше. То, что уже случилось, — воспоминание, а «если бы
     я знал» — сожаление. «Если давление упало, фильтр забился» остаётся правилом-выводом.
     """
-    if " бы " in f" {norm(text)} ":
+    if " бы " in f" {norm(text)} " or TASTE.match(norm(consequence).strip()):
         return True
     if not STORY_WORDS.search(str(text)):
         return False
