@@ -379,7 +379,7 @@ class LLMMixin:
         # CD-08: what is worth remembering. Small talk stays in the conversation
         # log (record_message) but is not a memory; a question fades faster than a fact.
         worth = self.mind.dialog_worth(text) if hasattr(self.mind, "dialog_worth") else "statement"
-        if worth == "skip":
+        if worth == "skip" or getattr(self.mind, "forgetting", lambda text: False)(text):
             mem_id, links, sce_note = None, [], ""
         else:
             mem_id = self.remember(text, kind="dialog", importance=3 if worth == "question" else 5)

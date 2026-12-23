@@ -329,3 +329,50 @@ def cases(word: str) -> frozenset:
 def same_case(first: str, second: str) -> bool:
     """Слова могут стоять в одном падеже: «жена Ольга» — да, «мама Соне» — нет."""
     return bool(cases(first) & cases(second))
+
+
+# ------------------------------------------------------------------ русский латиницей: «zabud pro pasport»
+
+_LATIN = (("shch", "щ"), ("sch", "щ"), ("tsya", "тся"), ("yo", "е"), ("jo", "е"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"),
+          ("ch", "ч"), ("sh", "ш"), ("yu", "ю"), ("ya", "я"), ("ye", "е"),
+          *zip("abvgdezijklmnoprstufhxcwq'`", "абвгдезижклмнопрстуфххцвкьь"))
+_VOWELS = "аеиоуыэюя"
+# «Bila», «mi», «eto»: такие слова тоже есть, но в виду имеют другое, куда более частое.
+_MEANT = ((re.compile(r"^ет(?=(?:о|а|и|у|от|ого|ому|им|ом|ой|их)$)"), "эт"), (re.compile(r"^бил(?=[аои]?$)"), "был"),
+          (re.compile(r"^([мтвб])и$"), r"\1ы"))
+# Что на письме латиницей теряется: мягкий знак, «ы», «ж» («kazetsya»), «щ».
+_LOST = ((r"$", "ь"), ("и", "ы"), ("з", "ж"), ("ш", "щ"), ("тся", "ться"))
+
+
+def _by_sound(word: str) -> str:
+    out = ""
+    while word:
+        if word[0] == "y" and word[:2] not in ("yo", "yu", "ya", "ye"):     # «chay» — «чай», «zabyt» — «забыт»
+            sounds, letter = "y", "й" if out and out[-1] in _VOWELS else "ы"
+        else:
+            sounds, letter = next((pair for pair in _LATIN if word.startswith(pair[0])), (word[0], word[0]))
+        out, word = out + letter, word[len(sounds):]
+    return out
+
+
+@lru_cache(maxsize=4096)
+def _word_from_latin(word: str) -> str:
+    """Из похожих на слух берём слово, которое есть в словаре, и поближе к написанному."""
+    heard = _by_sound(word)
+    for sounds, meant in _MEANT:
+        if sounds.search(heard):
+            return sounds.sub(meant, heard)
+    if not available():
+        return heard
+    near = [heard, _by_sound(re.sub(r"j(?=[au])", "y", word))]
+    for sound, letter in _LOST:
+        near += [re.sub(sound, letter, form) for form in near]
+    return next((form for form in near if lemmas(form) or weight(form) == 0.0), heard)
+
+
+def from_latin(text: str) -> str:
+    """Русские слова, записанные латиницей, — русскими буквами; другой текст возвращается как есть."""
+    text = str(text or "")
+    if re.search(r"[а-яё]", text, re.IGNORECASE) or not re.search(r"[a-z]", text, re.IGNORECASE):
+        return text
+    return re.sub(r"[a-z'`]+", lambda match: _word_from_latin(match[0]), text.lower())

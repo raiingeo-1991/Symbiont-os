@@ -78,6 +78,11 @@ class OwnWords:
         self._near_cache = {}
         self._start_over()
 
+    def start_over(self):
+        """Перечитать уроки: владелец забыл запись, но слово, которому научил, остаётся."""
+        with self._lock:
+            self._start_over()
+
     def _start_over(self):
         self.lessons = []
         self._tags = defaultdict(dict)          # запись -> {слово владельца: вес}
@@ -131,24 +136,30 @@ class OwnWords:
 
     def _lesson(self, own, plain, answer, confirmed=False):
         record = self.vault.find_text(answer)
-        if record is None:
-            return None
-        known = [word for word, *_ in word_forms.content_terms(f"{plain} {record.text}")]
+        told = record.text if record is not None else answer
+        known = [word for word, *_ in word_forms.content_terms(f"{plain} {told}")]
         words = [(lemma, weight) for word, lemma, weight in _terms(own)
                  if not any(word_forms.likeness(other, word) for other in known)]
-        lesson = Lesson(own.rstrip(" ?!."), plain, record.memory_id, record.text, confirmed)
+        if record is not None:
+            lesson = Lesson(own.rstrip(" ?!."), plain, record.memory_id, record.text, confirmed)
+        elif self.vault.forgotten_ids() and not any(key[0] == _key(own) for key in self._forgotten):
+            # Запись владелец забыл, и цитировать её нельзя, а «топливо» по-прежнему значит дрова.
+            lesson = Lesson(own.rstrip(" ?!."), plain, "", plain.rstrip(" ?!."), confirmed)
+        else:
+            return None
         if not words or lesson.key in self._forgotten:
             return None
         self.lessons = [old for old in self.lessons if old.key != lesson.key] + [lesson]
-        for other, tags in self._tags.items():
-            if other != record.memory_id:       # прежний урок об этих словах, выходит, был не о том
-                for lemma, _ in words:
-                    if lemma in tags:
-                        tags[lemma] /= 2
-        self._tags[record.memory_id].update({lemma: 1.0 for lemma, _ in words})
+        if record is not None:
+            for other, tags in self._tags.items():
+                if other != record.memory_id:   # прежний урок об этих словах, выходит, был не о том
+                    for lemma, _ in words:
+                        if lemma in tags:
+                            tags[lemma] /= 2
+            self._tags[record.memory_id].update({lemma: 1.0 for lemma, _ in words})
         # Предмет прямого вопроса, который есть и в записи: «дрова». К нему ведёт ближайшее из
         # своих слов — «топливо», а не «печка». Вторая такая пара — только если слова и правда близки.
-        said = [word for word, *_ in word_forms.content_terms(record.text)]
+        said = [word for word, *_ in word_forms.content_terms(told)]
         targets = [lemma for word, lemma, weight in _terms(plain)
                    if weight >= 1.0 and any(word_forms.likeness(word, other) for other in said)]
         things = [lemma for lemma, weight in words if weight >= 1.0]
@@ -218,7 +229,7 @@ class OwnWords:
             self._read()
             asked = _terms(question)
             hidden = self.vault.excluded_memory_ids()
-            if not self._tags or not asked or "*" in hidden:
+            if not (self._tags or self._links) or not asked or "*" in hidden:
                 return []
             # Сначала слова, которым учил, и только если их нет — похожие на них.
             for general in (False, True):

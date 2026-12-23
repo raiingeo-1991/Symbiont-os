@@ -32,6 +32,9 @@ class MemoryIntegrity:
       microphone) wait for the owner's confirmation.
     * Tampering is an alarm, not a question: a changed, missing or unknown
       record makes the memory INVALID.
+    * The owner may forget a record (Law, art. 8). His decision is a ledger
+      line written before the record leaves the vault; a record that is gone
+      without such a line stays an alarm.
 
     Seal (2026-12-10, Law art. 6 addition: independent evidence via SIS):
 
@@ -380,7 +383,7 @@ class MemoryIntegrity:
                 entry.get("version") != self.LEDGER_VERSION
                 or entry.get("seq") != number
                 or entry.get("prev") != previous
-                or entry.get("decision") not in ("accepted", "pending")
+                or entry.get("decision") not in ("accepted", "pending", "forgotten")
                 or not isinstance(entry.get("memory_id"), str)
                 or not self._is_digest(entry.get("fingerprint"))
                 or entry.get("hash") != self._digest(body)
@@ -405,9 +408,16 @@ class MemoryIntegrity:
             if entry["decision"] == "accepted":
                 accepted[memory_id] = entry["fingerprint"]
                 pending.pop(memory_id, None)
+            elif entry["decision"] == "forgotten":
+                accepted.pop(memory_id, None)
+                pending.pop(memory_id, None)
             else:
                 pending[memory_id] = entry["fingerprint"]
         return accepted, pending
+
+    @staticmethod
+    def _forgotten_in(entries) -> set:
+        return {entry["memory_id"] for entry in entries if entry["decision"] == "forgotten"}
 
     @staticmethod
     def _stat_key(path: Path):
@@ -422,13 +432,7 @@ class MemoryIntegrity:
         key = (self._stat_key(self.manifest_path), self._stat_key(self.ledger_path))
         if self._cache is None or key != self._cache_key:
             entries = self._read_ledger()
-            accepted, pending = {}, {}
-            for entry in entries:
-                if entry["decision"] == "accepted":
-                    accepted[entry["memory_id"]] = entry["fingerprint"]
-                    pending.pop(entry["memory_id"], None)
-                else:
-                    pending[entry["memory_id"]] = entry["fingerprint"]
+            accepted, pending = self._state_from_entries(entries)
             self._cache = {
                 "baseline_ids": set(self.load_snapshot()["records"]),
                 "accepted": accepted,
@@ -466,6 +470,9 @@ class MemoryIntegrity:
                 pass
             if decision == "accepted":
                 state["accepted"][entry["memory_id"]] = fingerprint
+                state["pending"].pop(entry["memory_id"], None)
+            elif decision == "forgotten":
+                state["accepted"].pop(entry["memory_id"], None)
                 state["pending"].pop(entry["memory_id"], None)
             else:
                 state["pending"][entry["memory_id"]] = fingerprint
@@ -511,6 +518,30 @@ class MemoryIntegrity:
                 memory_id, self.fingerprint(record), decision, "auto", record.source,
             )
             return decision
+
+    def forget(self, records) -> None:
+        """The owner decided to forget these records; call before they leave the vault."""
+        if not self.is_enrolled():
+            return
+        with self._ledger_lock:
+            if self._seal_key is None and (self.seal_path.exists() or self._seal_was_made()):
+                # A line without a MAC would look forged, and the owner would get
+                # a false alarm instead of a deletion.
+                raise MemoryIntegrityError("Memory is sealed, but the seal key is unavailable")
+            known = self._forgotten_in(self._read_ledger())
+            for record in records:
+                if record.memory_id not in known:
+                    self._append_ledger(
+                        record.memory_id, self.fingerprint(record), "forgotten", "owner", record.source,
+                    )
+
+    def unfinished_forgetting(self) -> List[str]:
+        """Records the owner forgot that are still stored: the power went out in between."""
+        if not self.is_enrolled():
+            return []
+        with self._ledger_lock:
+            forgotten = self._forgotten_in(self._read_ledger())
+        return sorted(memory_id for memory_id in forgotten if self.vault.get_by_id(memory_id) is not None)
 
     def pending_ids(self) -> List[str]:
         """Return IDs awaiting owner approval, with or without a baseline."""
@@ -852,7 +883,12 @@ class MemoryIntegrity:
         accepted, pending = self._state_from_entries(entries)
         current = self.snapshot()
 
-        trusted_records = dict(expected["records"])
+        forgotten = self._forgotten_in(entries)
+        trusted_records = {
+            memory_id: digest
+            for memory_id, digest in expected["records"].items()
+            if memory_id not in forgotten
+        }
         accepted_after_baseline = 0
         for memory_id, digest in accepted.items():
             if memory_id not in trusted_records:
@@ -894,6 +930,7 @@ class MemoryIntegrity:
             "forged": forged,
             "pending": sorted(pending_records),
             "accepted_after_baseline": accepted_after_baseline,
+            "forgotten": len(forgotten),
             "seal": seal,
             "version": self.VERSION,
         }

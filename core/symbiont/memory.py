@@ -116,6 +116,30 @@ class MemoryMixin:
         self.mind.build_links(memory_id, text)
         return memory_id
 
+    def forget_memories(self, memory_ids):
+        """Владелец сказал «да, удали» (Закон, статья 8). Возвращает удалённые записи.
+
+        Вместе с записью уходят её отголоски: ответ Сима на неё, цитаты и копии ночного разбора.
+        Журнал разговора, понятия и связи SCE остаются: из них Сим учит слова владельца.
+        """
+        provenance.guard("memory.forget")
+        records = self.memory.with_echoes(memory_ids)
+        # Сначала решение владельца, потом удаление: пропажа без такого решения — тревога (ст. 6).
+        if self.memory_integrity is not None:
+            self.memory_integrity.forget(records)
+        gone = self.memory.forget([record.memory_id for record in records])
+        self.memory_integrity_status = self._memory_integrity_status()
+        ids = [record.memory_id for record in gone]
+        self.mind.let_go(ids)
+        if self.sce is not None:
+            self.sce.store.silence(ids)
+        if self.memory_v2 is not None and self.memory_v2.enabled:
+            try:
+                self.memory_v2.rebuild()
+            except Exception as exc:
+                self.memory_v2_error = f"rebuild: {type(exc).__name__}: {exc}"
+        return gone
+
     def _import_external_memory(self, record):
         """A record from another device waits for the owner's confirmation."""
         self._integrity_untrusted.active = True

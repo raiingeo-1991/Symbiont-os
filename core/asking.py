@@ -230,3 +230,57 @@ def _is_verb(word):
     if tag is None:
         return bool(re.search(r"(?:[аеиуюяо]т|[аяеиу]л[аои]?|ешь|ишь|ем|им|ть)(?:ся|сь)?$", word))
     return str(tag.POS) in ("VERB", "INFN", "PRED")
+
+
+# ------------------------------------------------------------------ «забудь про паспорт»
+
+# «Не забудь купить хлеб» — наоборот, дело, а «удали приложение» — вообще не о памяти.
+_TO_FORGET = re.compile(
+    r"^(?:(?:ну|слушай|сим|симбионт|пожалуйста|а|и|так|давай|лучше|все)[\s,]+)*"
+    r"(?:(?:по)?забудь(?:те)?|(?:ты\s+)?(?:можешь|сможешь)\s+(?:ты\s+)?забыть?"
+    r"|(?:удали|сотри|убери)(?:те)?(?=.*\b(?:запис|воспоминан|памят)))(?![а-я])(.*)$", re.DOTALL)
+_NOT_ABOUT = _words("""про о об обо насчет что то это эту этот из в у запись записи записью воспоминание воспоминания
+    память памяти пожалуйста я ты мне меня мой моя мое мою мои моего моей моих навсегда совсем правило факт слова
+    говорил говорила рассказывал рассказывала сказал сказала знаешь помнишь""")
+_THE_LAST = _words("""это то последнее последнюю запись что я только сейчас сказал сказала неважно пошутил пошутила
+    проехали ладно пожалуйста""")
+_EVERYTHING = _words("все всю вообще")
+LAST, EVERYTHING = "последнее", "всё"
+
+
+def to_forget(text):
+    """О чём владелец просит забыть: слова, LAST, EVERYTHING или None, если он просит не об этом."""
+    match = _TO_FORGET.match(" ".join(word_forms.from_latin(text).lower().replace("ё", "е").split()))
+    if not match:
+        return None
+    words = re.findall(r"[а-яa-z0-9]+(?:-[а-яa-z0-9]+)*", match[1])
+    if _THE_LAST.issuperset(words):
+        return LAST
+    return " ".join(word for word in words if word not in _NOT_ABOUT | _EVERYTHING) or EVERYTHING
+
+
+_AGREED = _words("""да ага угу конечно верно точно удаляй удали удалить забудь забыть стирай сотри стереть давай можно
+    ок окей хорошо обе оба все""")
+_REFUSED = _words("нет неа не стой стоп отмена отмени оставь оставить передумал передумала")
+_AROUND = _words("и их ее его это надо нужно пожалуйста только номер номера запись записи сим")
+_BY_ORDER = {word: number for number, forms in enumerate((
+    "первую первый первое первая", "вторую второй второе вторая", "третью третий третье третья",
+    "четвертую четвертый четвертое четвертая", "пятую пятый пятое пятая"), 1) for word in forms.split()}
+
+
+def chosen(text, count):
+    """Ответ на «удалить?»: какие по счёту из count, [] — ничего, None — ответили не на это.
+
+    Удалённого не вернуть, поэтому «да нет», «да, но…» и неизвестный номер согласием не считаются.
+    """
+    words = re.findall(r"[а-яa-z]+|\d+", word_forms.from_latin(text).lower().replace("ё", "е"))
+    numbers = [int(word) if word.isdigit() else _BY_ORDER[word] for word in words
+               if word.isdigit() or word in _BY_ORDER]
+    rest = {word for word in words if not word.isdigit() and word not in _BY_ORDER}
+    if rest & _REFUSED:
+        return [] if rest <= _REFUSED | _AGREED | _AROUND and not numbers else None
+    if not rest <= _AGREED | _AROUND or not (numbers or rest & _AGREED):
+        return None
+    if not numbers:
+        return list(range(count))
+    return sorted({number - 1 for number in numbers}) if all(1 <= number <= count for number in numbers) else None

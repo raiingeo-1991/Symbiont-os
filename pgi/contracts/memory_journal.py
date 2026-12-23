@@ -7,7 +7,9 @@ _flush_journal_outbox):
 * the receipt is delivered to EventJournal as a ``memory.created`` event whose
   payload carries the same ``memory_id`` (correlation key);
 * after delivery the receipt is marked ``delivered = 1`` (acknowledgement);
-* undelivered receipts are retried; reconciliation prevents duplicate events.
+* undelivered receipts are retried; reconciliation prevents duplicate events;
+* a record the owner asked to forget leaves the vault with a ``memory.forgotten``
+  event, so its earlier ``memory.created`` event has no record on purpose.
 
 The probe never writes: it only runs SELECT statements and journal verification.
 It never calls MemoryVault.search() (that method updates recall counters).
@@ -151,6 +153,10 @@ class MemoryJournalProbe:
             }
 
         journal_events = defaultdict(list)
+        forgotten = {
+            str(event["payload"].get(key)) for event in events
+            if event.get("type") == "memory.forgotten" and isinstance(event.get("payload"), dict)
+        }
         for event in events:
             if event.get("type") != expected or not isinstance(event.get("payload"), dict):
                 continue
@@ -170,6 +176,7 @@ class MemoryJournalProbe:
             "receipts": receipts,
             "bad_receipts": bad_receipts,
             "events": journal_events,
+            "forgotten": forgotten,
             "delays": delays,
         }
 
@@ -283,7 +290,7 @@ class MemoryJournalProbe:
                 add(record_id, TransitionStatus.DEVIATION, "DELIVERY_OVERDUE", **extra)
 
         for record_id, found in sorted(events.items()):
-            if record_id not in memories:
+            if record_id not in memories and record_id not in data["forgotten"]:
                 add(record_id, TransitionStatus.SUSPECTED, "EVENT_WITHOUT_RECORD",
                     event_present=True, evidence={"event_ids": [e.get("event_id") for e in found]})
 

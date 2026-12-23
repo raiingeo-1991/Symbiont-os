@@ -84,6 +84,13 @@ class MemoryV2Runtime:
         self.last_reflection = None
         self.last_consolidation = None
 
+    def rebuild(self):
+        """Start the disposable index over: the owner asked to forget a record."""
+        self.associative = AssociativeMemory()
+        self.adapter = MemoryVaultAdapter(self.vault, self.associative)
+        self.graph = ExperienceGraph()
+        return self.refresh()
+
     def refresh(self, limit: int | None = None):
         """
         Build the V2 shadow index from existing MemoryVault data.

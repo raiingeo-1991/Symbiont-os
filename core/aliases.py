@@ -37,15 +37,20 @@ class Aliases:
 
     def __init__(self, vault):
         self.vault = vault
-        self._same = defaultdict(set)
-        self._names = defaultdict(set)      # роль -> имена
-        self._roles = defaultdict(set)      # имя -> роли
         self._lock = threading.RLock()
-        self._loaded = False
-        for group in SAME:
-            words = [word.replace("ё", "е") for word in group]
-            for word in words:
-                self._same[word].update(words)
+        self.start_over()
+
+    def start_over(self):
+        """Прочитать память заново: так бывает, когда владелец что-то забыл."""
+        with self._lock:
+            self._same = defaultdict(set)
+            self._names = defaultdict(set)      # роль -> имена
+            self._roles = defaultdict(set)      # имя -> роли
+            self._loaded = False
+            for group in SAME:
+                words = [word.replace("ё", "е") for word in group]
+                for word in words:
+                    self._same[word].update(words)
 
     def add(self, record):
         """Новая запись. Чужая, пока владелец её не подтвердил, связей не создаёт."""

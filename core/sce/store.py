@@ -540,6 +540,17 @@ class KnowledgeStore:
             }})
             return self.concepts[concept_id]
 
+    def silence(self, source_refs: Iterable[str]) -> None:
+        """Владелец забыл эти записи памяти: их больше не цитируем.
+
+        Понятия, связи и история остаются: на них держится мышление без модели."""
+        gone = {str(ref) for ref in source_refs}
+        with self.lock:
+            for ref in gone:
+                self.texts.pop(ref, None)
+            for concept in self.concepts.values():
+                concept["descriptions"] = [d for d in concept["descriptions"] if d.get("source_ref") not in gone]
+
     def rename_concept(self, concept_id: str, name: str) -> None:
         """Новое имя понятия. Прежние имена остаются в истории."""
         name = (name or "").strip()

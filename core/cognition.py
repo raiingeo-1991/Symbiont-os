@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core import empathy as empathy_engine
-from core import provenance
+from core import asking, provenance
 from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
@@ -71,6 +71,8 @@ class CognitiveEngine:
         self._reasoning_context = None
         self._sce_lines = None
         self.sce = None   # SCE подключает ядро; без него разговор работает как раньше
+        self.forget_records = None          # удаляет записи; тоже подключает ядро
+        self._to_forget = None              # (вопрос «удалить?», что под какими номерами)
         self.tools = None; self.proactive = False
         self.motivations = list(self.DEFAULT_MOTIVATIONS)
 
@@ -597,11 +599,18 @@ class CognitiveEngine:
         about = self._owner_prompt(request)
         if about:
             parts.append("О себе он говорил («чего делать нельзя» — граница, её ты не переходишь):\n" + about)
-        talk = model_talk.turns(self.memory.recent_turns(model_talk.TURNS + 1), request)
+        talk = model_talk.turns(self._recent_turns(), request)
         in_sight = {line for turn in talk if turn["role"] == "user" for line in turn["content"].split("\n")}
         in_sight.update(re.findall(r"«(.+)»", about))
         parts += self._memory_parts(request, memories, guesses, asks, in_sight)
         return [{"role": "system", "content": "\n\n".join(filter(None, parts))}, *talk]
+
+    def _recent_turns(self):
+        """Переписка для модели. Сказанное до «Забыл.» она не видит: иначе вспомнит забытое."""
+        rows = self.memory.recent_turns(model_talk.TURNS + 1)
+        start = max((number for number, (role, text, _) in enumerate(rows, 1)
+                     if role == "symbiont" and str(text).startswith(self.FORGOTTEN)), default=0)
+        return rows[start:]
 
     @staticmethod
     def _asks(request):
@@ -1085,6 +1094,97 @@ class CognitiveEngine:
                             {"request_id": rid, "origin": str(origin)})
         return {"request_id": rid, "response": response, "memories_used": [], "source": source}
 
+    # -------------------------------------------------- «забудь про паспорт» (Закон, статья 8)
+
+    FORGOTTEN = "Забыл."                # с этого слова разговор для модели начинается заново
+    FORGET_LINES = 10
+
+    def forgetting(self, text):
+        """Просьба забыть или ответ на «удалить?»: сама такая реплика воспоминанием не становится."""
+        return asking.to_forget(text) is not None or self._chosen_to_forget(text) is not None
+
+    def _chosen_to_forget(self, text):
+        """Номера записей, [] — ни одной, None — вопроса не было или ответили не на него."""
+        if self._to_forget is None or self.memory.last_answer() != self._to_forget[0]:
+            return None                 # после вопроса Сим успел сказать что-то ещё: «да» уже не об этом
+        return asking.chosen(text, len(self._to_forget[1]))
+
+    def _forget_talk(self, request):
+        """(ответ, приписка). Сначала показать, что нашлось, и удалить только после ясного «да»."""
+        chosen, waiting, self._to_forget = self._chosen_to_forget(request), self._to_forget, None
+        if chosen is not None:
+            return self._forget([record for number in chosen for record in waiting[1][number]]), ""
+        about = asking.to_forget(request)
+        if about is None:
+            return None, "Записи не удалял: ясного «да» не услышал." if waiting else ""
+        if about == asking.EVERYTHING:
+            return "Всё сразу я не удаляю. Скажи, о чём именно забыть, например: «забудь про паспорт».", ""
+        found, exact = self._records_about(about)
+        if not found:
+            return self._nothing_to_forget(about), ""
+        shown = found[:self.FORGET_LINES]
+        when = local_reasoning_engine.short_time
+        title = ("Нашёл запись:" if len(shown) == 1 else "Нашёл записи:") if exact else "Точно такого нет, а похожее есть:"
+        lines = [title] + [
+            f"  {number}. «{_one_line(same[0].text, 200)}» ({when(same[0].created_at)[:5]}"
+            + (f", таких {len(same)}" if len(same) > 1 else "") + ")" for number, same in enumerate(shown, 1)]
+        if len(found) > len(shown):
+            lines.append(f"  и ещё {len(found) - len(shown)}: чтобы дойти до них, назови точнее")
+        lines.append("Удалить из памяти? Вернуть не получится. (да / нет)" if len(shown) == 1 else
+                     "Удалить их из памяти? Вернуть не получится. (да / нет / номера)")
+        question = "\n".join(lines)
+        self._to_forget = (question, shown)
+        return question, ""
+
+    def _records_about(self, about):
+        """([записи с одним текстом], …), свежие первыми, и точно ли они об этом."""
+        if about == asking.LAST:
+            told = [m for m in self._owner_side(self.memory.visible_memories(50))
+                    if not local_reasoning_engine.is_question(m.text)][:1]
+            return [told] if told else [], True
+        words = [word for word, *_ in word_forms.content_terms(about)] or about.split()
+        near = {}
+        # Записанное латиницей поиск по русскому слову не найдёт: такие записи смотрим сами.
+        latin = [m for m in self._owner_side(self.memory.visible_memories())
+                 if word_forms.from_latin(m.text) != m.text and not local_reasoning_engine.is_question(m.text)]
+        for m in latin + self.memory.search(about, limit=200, mark=False, exclude_sources=("symbiont",),
+                                            exclude_questions=True, also=self._other_names(about)):
+            share = self._overlap(words, word_forms.from_latin(m.text))[0]
+            if share >= 0.5:
+                near[m.memory_id] = (share, m)
+        exact = any(share >= 0.99 for share, _ in near.values())
+        same = {}
+        for share, m in sorted(near.values(), key=lambda item: str(item[1].created_at), reverse=True):
+            if share >= 0.99 or not exact:
+                same.setdefault(" ".join(m.text.lower().split()), []).append(m)
+        return list(same.values()), exact
+
+    def _nothing_to_forget(self, about):
+        lines = self.owner.summary_lines() if self.owner else []
+        words = [word for word, *_ in word_forms.content_terms(about)] or about.split()
+        number = next((n for n, _, label, value in lines if self._overlap(words, f"{label} {value}")[0] >= 0.99), None)
+        return "Записей об этом в памяти нет, забывать нечего." + (
+            f" Это ты говорил на знакомстве; убрать: «обо мне забыть {number}»." if number else "")
+
+    def _forget(self, records):
+        if not records:
+            return "Хорошо, оставил всё как было."
+        try:
+            self.forget_records([record.memory_id for record in records])
+        except Exception as exc:
+            self.journal.append("memory.forget.failed", {"error_type": type(exc).__name__})
+            return f"Удалить не вышло ({type(exc).__name__}). Попробуй ещё раз."
+        return f"{self.FORGOTTEN} Больше не вспомню. Сами слова остались в журнале разговора: по нему я учусь."
+
+    def let_go(self, memory_ids):
+        """Записей больше нет: всё, что Сим вывел из них, выводится заново."""
+        self._reasoning_context, self._taught = None, {}
+        for part in (self.aliases, self.shelves, self.own_words):
+            if part is not None:
+                part.start_over()
+        if self.meaning is not None:
+            self.meaning.drop(memory_ids)
+
     MODEL_PROBLEMS = {
         "limit": "не уложилась в лимит ответа; увеличить: llm настройка max_tokens 2048",
         "no_answer": "нет ответа или вышло время",
@@ -1108,6 +1208,14 @@ class CognitiveEngine:
         rid = "req-" + uuid.uuid4().hex
         model_note = ""
         self.memory.record_message("human", request)
+        aside = ""
+        if self.forget_records is not None and not empathy_engine.detect_emergency(request):
+            answer, aside = self._forget_talk(request)
+            if answer is not None:
+                self.memory.record_message("symbiont", answer)
+                self.journal.append("cognition.completed",
+                                    {"request_id": rid, "source": "forget", "proactive": self.proactive})
+                return {"request_id": rid, "response": answer, "memories_used": [], "source": "forget"}
         if self.state: self.state.adapt_from_text(request)
         memories = [m for m in self._retrieve_memories(request)
                     if not self._is_echo(m, request)]
@@ -1207,6 +1315,8 @@ class CognitiveEngine:
             check = self._check_in() or (source != "habits" and self._habit("remark", request, source == "local"))
             if check:
                 response = f"{response}\n\n{check}" if response else check
+        if aside:
+            response = f"{response}\n\n{aside}" if response else aside
         self.memory.record_message("symbiont", response)
         self.journal.append("cognition.completed",
                             {"request_id": rid, "source": source, "proactive": self.proactive})

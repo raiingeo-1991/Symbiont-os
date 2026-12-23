@@ -192,6 +192,14 @@ class MeaningIndex:
         self._entries[record.memory_id] = (vector, lemmas, numbers)
         self._seen_in.update(lemmas)
 
+    def drop(self, memory_ids):
+        """Владелец забыл эти записи."""
+        with self._lock:
+            for memory_id in memory_ids:
+                entry = self._entries.pop(memory_id, None)
+                if entry is not None:
+                    self._seen_in.subtract(entry[1])
+
     def _load(self):
         with self._lock:
             if not self._loaded:

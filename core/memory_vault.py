@@ -22,6 +22,7 @@ class MemoryVault:
     TRUSTED_SOURCES = frozenset({
         "human", "owner", "symbiont", "internal", "reflection", "night_worker",
     })
+    FORGET = "forget-"                  # расписка в journal_outbox: эту запись владелец забыл
 
     def __init__(self, path, journal):
         self.path = path; self.journal = journal; self.lock = threading.RLock()
@@ -260,24 +261,24 @@ class MemoryVault:
             self._outbox_needs_reconcile = False
             return
         try:
-            existing_memory_ids = set()
+            delivered = set()       # (событие, запись): одну запись и создают, и забывают
             if reconcile or self._outbox_needs_reconcile:
                 valid, _ = self.journal.verify()
                 if not valid:
                     raise ValueError("EventJournal integrity check failed")
-                existing_memory_ids = {
-                    str(event.get("payload", {}).get("memory_id"))
+                delivered = {
+                    (event["type"], str(event["payload"].get("memory_id")))
                     for event in self.journal.all_events()
-                    if event.get("type") == "memory.created"
+                    if event.get("type") in ("memory.created", "memory.forgotten")
                     and isinstance(event.get("payload"), dict)
                 }
             with self.lock:
                 for row in pending:
                     payload = json.loads(row["payload"])
-                    memory_id = str(payload.get("memory_id", ""))
-                    if memory_id not in existing_memory_ids:
+                    receipt = (row["event_type"], str(payload.get("memory_id", "")))
+                    if receipt not in delivered:
                         self.journal.append(row["event_type"], payload)
-                        existing_memory_ids.add(memory_id)
+                        delivered.add(receipt)
                     self.db.execute(
                         "UPDATE journal_outbox SET delivered = 1 WHERE outbox_id = ?",
                         (row["outbox_id"],),
@@ -357,7 +358,8 @@ class MemoryVault:
     def import_record(self, record, *, pending=True):
         """Import one canonical memory while preserving its identity and fields.
 
-        Returns ``inserted``, ``already_exists`` or ``conflict``. Recall
+        Returns ``inserted``, ``already_exists``, ``conflict`` or ``forgotten``
+        (the owner asked to forget it: a copy elsewhere does not bring it back). Recall
         counters are local usage statistics and are not part of conflict
         identity; all other persisted memory fields must match on a retry.
         """
@@ -421,6 +423,10 @@ class MemoryVault:
         with self.lock:
             try:
                 self.db.execute("BEGIN")
+                if self.db.execute("SELECT 1 FROM journal_outbox WHERE outbox_id = ?",
+                                   (self.FORGET + memory_id,)).fetchone():
+                    self.db.commit()
+                    return {"status": "forgotten", "memory_id": memory_id}
                 existing = self.db.execute(
                     "SELECT * FROM memories WHERE memory_id = ?", (memory_id,)
                 ).fetchone()
@@ -480,6 +486,67 @@ class MemoryVault:
                 (str(memory_id),),
             ).fetchone()
         return self._to_record(row) if row is not None else None
+
+    def with_echoes(self, memory_ids):
+        """Эти записи и их отголоски: ответ Сима на них, его цитаты и копии ночного разбора."""
+        flat = lambda text: " ".join(str(text or "").split())
+        with self.lock:
+            told = [self._to_record(row) for memory_id in dict.fromkeys(map(str, memory_ids)) for row in
+                    self.db.execute("SELECT * FROM memories WHERE memory_id = ?", (memory_id,)).fetchall()]
+            own = [self._to_record(row) for row in self.db.execute(
+                "SELECT * FROM memories WHERE source IN ('symbiont', 'night_worker')").fetchall()] if told else []
+            replies = {row["to_id"] for record in told for row in self.db.execute(
+                "SELECT to_id FROM links WHERE from_id = ? AND kind = 'reply'", (record.memory_id,)).fetchall()}
+        copies = {flat(record.text[:150].lstrip("• ")) for record in told}
+        quotes = []
+        for record in told:
+            text = flat(record.text).rstrip(" .,!?;:…")
+            # Длинную запись Сим цитирует не целиком, короткую — до закрывающей кавычки.
+            quotes.append(re.escape("«" + text[:100]) + ("" if len(text) > 100 else r"[ .,!?;:…]*»"))
+        quoted = re.compile("|".join(quotes)) if quotes else None
+        echoes = [record for record in own if record.memory_id in replies
+                  or (quoted.search(flat(record.text)) if record.source == "symbiont" else flat(record.text) in copies)]
+        return list({record.memory_id: record for record in told + echoes}.values())
+
+    def forget(self, memory_ids):
+        """Удалить записи; каждое удаление — событие в журнале (Закон, ст. 8). Возвращает удалённое.
+
+        Решает только владелец, поэтому снаружи сюда ведёт Symbiont.forget_memories. Запись не
+        меняется (ст. 5), а уходит целиком: из памяти, поиска и связей. Журнал разговора остаётся:
+        из него Сим учит слова владельца.
+        """
+        gone = []
+        with self.lock:
+            try:
+                self.db.execute("BEGIN")
+                for memory_id in dict.fromkeys(map(str, memory_ids)):
+                    row = self.db.execute("SELECT * FROM memories WHERE memory_id = ?", (memory_id,)).fetchone()
+                    if row is None:
+                        continue
+                    self.db.execute("DELETE FROM memories WHERE memory_id = ?", (memory_id,))
+                    if self.fts_available:
+                        self.db.execute("DELETE FROM memory_fts WHERE memory_id = ?", (memory_id,))
+                    self.db.execute("DELETE FROM links WHERE from_id = ? OR to_id = ?", (memory_id, memory_id))
+                    self.db.execute("DELETE FROM memory_review WHERE memory_id = ?", (memory_id,))
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO journal_outbox (outbox_id, event_type, payload, created_at, delivered) "
+                        "VALUES (?, 'memory.forgotten', ?, ?, 0)",
+                        (self.FORGET + memory_id,
+                         json.dumps({"memory_id": memory_id, "kind": row["kind"]}, ensure_ascii=False), now_iso()))
+                    gone.append(self._to_record(row))
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+        self._flush_journal_outbox()
+        return gone
+
+    def forgotten_ids(self):
+        """Номера записей, которые владелец забыл."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT outbox_id FROM journal_outbox WHERE event_type = 'memory.forgotten'").fetchall()
+        return {row["outbox_id"][len(self.FORGET):] for row in rows}
 
     def mark_recall(self, memory_id):
         with self.lock:

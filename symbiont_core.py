@@ -793,6 +793,11 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             # review/export, but are not eligible for cognitive retrieval.
             # Records changed behind the Symbiont's back are not used either.
             self.memory.set_excluded_memory_ids_provider(self._untrusted_memory_ids)
+            # The owner decided to forget, but the power went out before the deletion.
+            try:
+                self.memory.forget(self.memory_integrity.unfinished_forgetting())
+            except Exception:
+                pass        # a broken ledger is reported by the status below
         self.memory_integrity_status = self._memory_integrity_status()
 
         # Owner's hybrid rule: records written through the Symbiont's own
@@ -937,6 +942,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         )
         self.mind.profile = self.profile
         self.mind.owner = self.owner
+        self.mind.forget_records = self.forget_memories
         # Rule watcher: a new fact or rule is checked against the owner's rules at once.
         self._rule_alerts = []
         self._rule_alert_keys = set()
@@ -986,6 +992,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
                 llm=lambda: getattr(self, "llm_provider", None),
                 journal=self.journal,
             )
+            self.sce.store.silence(self.memory.forgotten_ids())
             self.sce_worker = SCEWorker(self.sce, self.journal)
             self.mind.sce = self.sce
             if self.background_lifecycle is not None:

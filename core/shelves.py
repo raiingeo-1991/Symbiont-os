@@ -336,13 +336,18 @@ class Shelves:
         self.vault = vault
         self.path = Path(vault.path).parent / "shelves.json"
         self._lock = threading.RLock()
-        self._items = []
-        self._about_self = None         # когда владелец последний раз говорил о себе
-        self._loaded = False
+        self.start_over()
         try:
             self._hidden = set(json.loads(self.path.read_text(encoding="utf-8"))["hidden"])
         except (OSError, ValueError, KeyError, TypeError):
             self._hidden = set()
+
+    def start_over(self):
+        """Разложить всё заново: так бывает, когда владелец что-то забыл."""
+        with self._lock:
+            self._items = []
+            self._about_self = None     # когда владелец последний раз говорил о себе
+            self._loaded = False
 
     def add(self, record):
         """Новая запись: на полку, с полки или мимо."""

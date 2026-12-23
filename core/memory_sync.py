@@ -98,7 +98,7 @@ class MemorySyncEngine:
                     status = result.get("status") if isinstance(result, dict) else None
                     if status == "inserted":
                         added += 1
-                    elif status == "already_exists":
+                    elif status in ("already_exists", "forgotten"):     # забытое копия не возвращает
                         skipped += 1
                     elif status == "conflict":
                         conflicts += 1
