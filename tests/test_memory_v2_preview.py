@@ -45,3 +45,12 @@ def test_normal_search_still_marks_recall(tmp_path):
     before = rows(tmp_path / "data" / "memory.sqlite3")
     sym.memory.search("насос Гамма")
     assert rows(tmp_path / "data" / "memory.sqlite3") != before
+
+
+def test_preview_reads_memory_from_old_to_new(tmp_path):
+    with redirect_stdout(io.StringIO()):
+        sym = Symbiont(Path(tmp_path / "data"), show_recovery_phrase=False)
+    for text in ("Мне нравится работать ночью", "Мне нравится работать ночью", "Паспорт в синей папке",
+                 "Теперь мне нравится работать утром", "Мне нравится работать утром"):
+        sym.remember(text)
+    assert sym.memory_v2_preview()["generalizations"] == ["Мне нравится работать утром"]

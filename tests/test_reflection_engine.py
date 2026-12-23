@@ -262,6 +262,54 @@ class ReflectionEngineTests(unittest.TestCase):
 
         self.assertEqual(len(trajectories), 0)
 
+    def test_marker_does_not_tie_unrelated_phrases(self):
+        # Полигон жизни: из-за одного «теперь» подтверждённым знанием становилось «Доброе утро».
+        for day in (
+            ["Паспорт лежит в синей папке", "Дети поехали к бабушке",
+             "Теперь я живу в Варшаве", "Купил молоко"],
+            ["Дедушка воевал под Ржевом", "Пароль от роутера теперь записан в блокноте",
+             "Мама звонила, жаловалась на погоду", "Доброе утро"],
+            ["Иду на работу", "Фильтр забит", "Сейчас обед", "Позвонить маме"],
+        ):
+            with self.subTest(day=day):
+                self.assertEqual(self.engine.reflect(day).candidates, [])
+
+    def test_trajectory_takes_only_phrases_about_the_same_thing(self):
+        about = [
+            "Мне нравится работать ночью.",
+            "Мне нравится работать ночью.",
+            "Теперь мне нравится работать утром.",
+            "Мне нравится работать утром.",
+        ]
+        result = self.engine.reflect([
+            "Паспорт лежит в синей папке", *about[:3], "Купил молоко", about[3], "Дети поехали к бабушке",
+        ])
+
+        self.assertEqual(len(result.candidates), 1)
+        candidate = result.candidates[0]
+
+        self.assertEqual(candidate.metadata["method"], "temporal_trajectory")
+        self.assertEqual(candidate.content, about[-1])
+        self.assertEqual(candidate.evidence, about)
+
+    def test_change_does_not_hide_other_patterns(self):
+        result = self.engine.reflect([
+            "Я люблю чай с лимоном",
+            "Мне нравится работать ночью.",
+            "Мне нравится работать ночью.",
+            "Теперь мне нравится работать утром.",
+            "Я люблю чай с лимоном",
+            "Мне нравится работать утром.",
+        ])
+
+        self.assertEqual(
+            {c.metadata["method"]: c.content for c in result.candidates},
+            {
+                "temporal_trajectory": "Мне нравится работать утром.",
+                "repeated_pattern": "Я люблю чай с лимоном",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,10 @@ class ReflectionEngine:
         "ранее",
     )
 
+    # Phrases sharing at least this part of their words are about one subject.
+    # Patterns, changes and trajectories all use the same threshold.
+    SAME_SUBJECT = 0.35
+
     STOP_WORDS = {
         "я",
         "мне",
@@ -142,7 +146,46 @@ class ReflectionEngine:
 
         return len(a_tokens & b_tokens) / len(union)
 
+    @classmethod
+    def _state(cls, text: str) -> str:
+        """What the phrase says without its temporal markers."""
+        tokens = cls._tokens(text) - set(cls.TEMPORAL_MARKERS)
+
+        return " ".join(sorted(tokens))
+
+    @classmethod
+    def _is_marked(cls, text: str) -> bool:
+        return not cls._tokens(text).isdisjoint(cls.TEMPORAL_MARKERS)
+
     def _temporal_trajectory_candidate(
+        self,
+        clean: list[str],
+    ) -> ReflectionCandidate | None:
+        """
+        Find the latest trajectory: how one and the same thing changed.
+
+        A temporal marker says when, not what about. «Теперь я живу в Варшаве»
+        says nothing about the milk bought on the same day, so the chain is
+        built only from phrases about the same subject as the marked one.
+        """
+        states = [self._state(text) for text in clean]
+
+        for place in range(len(clean) - 1, 0, -1):
+            if not self._is_marked(clean[place]):
+                continue
+
+            candidate = self._trajectory([
+                text
+                for text, state in zip(clean, states)
+                if self._similarity(state, states[place]) >= self.SAME_SUBJECT
+            ])
+
+            if candidate is not None:
+                return candidate
+
+        return None
+
+    def _trajectory(
         self,
         clean: list[str],
     ) -> ReflectionCandidate | None:
@@ -160,17 +203,12 @@ class ReflectionEngine:
         current_signature: str | None = None
 
         for text in clean:
-            tokens = self._tokens(text)
-            tokens -= set(self.TEMPORAL_MARKERS)
+            signature = self._state(text)
 
-            if not tokens:
+            if not signature:
                 continue
 
-            signature = " ".join(sorted(tokens))
-            has_temporal_marker = any(
-                marker in self._tokens(text)
-                for marker in self.TEMPORAL_MARKERS
-            )
+            has_temporal_marker = self._is_marked(text)
 
             if not state_groups:
                 state_groups.append({
@@ -270,7 +308,7 @@ class ReflectionEngine:
             previous_signature,
         )
 
-        if similarity < 0.35:
+        if similarity < self.SAME_SUBJECT:
             return None
 
         return ReflectionCandidate(
@@ -333,7 +371,7 @@ class ReflectionEngine:
                 # Moderate threshold after proper token
                 # normalization. This allows different wording
                 # of the same underlying pattern.
-                if similarity >= 0.35:
+                if similarity >= self.SAME_SUBJECT:
                     group.append(text)
                     placed = True
                     break
@@ -351,8 +389,17 @@ class ReflectionEngine:
         if temporal_candidate is not None:
             candidates.append(temporal_candidate)
 
-        if temporal_trajectory is not None or temporal_candidate is not None:
-            groups = []
+        # A change replaces the pattern about the same thing, not the others.
+        changed = {
+            text
+            for candidate in candidates
+            for text in candidate.evidence
+        }
+        groups = [
+            group
+            for group in groups
+            if changed.isdisjoint(group)
+        ]
 
         for group in groups:
             observations = len(group)

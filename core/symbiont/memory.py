@@ -298,7 +298,8 @@ class MemoryMixin:
             extra = runtime.search_records(question, limit=free * 3, exclude_ids=seen, mark_recall=False)
             out["found"] = [m.text for m in base]
             out["added"] = [m.text for m in extra[:free]]
-        owner_texts = [r.text for r in records if (r.source or "") != "symbiont" and r.text]
+        # all_memories отдаёт сначала новое, а перемены видны только от старого к новому.
+        owner_texts = [r.text for r in reversed(records) if (r.source or "") != "symbiont" and r.text]
         reflection = runtime.reflect(owner_texts)
         consolidated = runtime.consolidate(reflection)
         if consolidated is not None:
