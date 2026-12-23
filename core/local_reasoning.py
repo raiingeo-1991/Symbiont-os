@@ -104,6 +104,12 @@ GENERIC_WORDS = ("провер", "правил", "вывод", "произойд
 STATUS_INTENT = ("что с ", "что со ", "как там", "в порядке", "как дела", "состояни",
                  "статус", "что происходит")
 
+# «Что делать в парнике?», «почему стоит насос?» — о правиле достаточно одного общего слова.
+RULE_INTENT = GENERIC_INTENT + STATUS_INTENT + (
+    "что делать", "как быть", "как поступ", "что нужно", "что надо", "почему", "отчего", "зачем", "можно", "нужно ли",
+    "надо ли", "пора ли", "стоит ли", "должен ли", "должна ли")
+_LOOK = re.compile(r"\b(?:проверь|посмотри|глянь|объясни)\b")
+
 STALE_HOURS_DEFAULT = 24.0
 CONFLICT_SECONDS_DEFAULT = 120.0
 MAX_DEPTH = 4
@@ -374,6 +380,7 @@ COURTESY_CONDITION = re.compile(
     r"не\s+сложно|не\s+трудно|удобно|интересно|есть\s+время|получится|нужно\s+будет)\b",
     re.IGNORECASE)
 RULE_HEAD = re.compile(r"^\s*(если|когда|в случае,? если|в случае|при)\s+", re.IGNORECASE)
+_SENTENCE = re.compile(r"(?<=[^\d\s][.!?…])\s+|\n+")
 RULE_TAIL = re.compile(r"^(.+?),?\s+(?:если|когда)\s+(.+)$", re.IGNORECASE)
 STORY_WORDS = re.compile(r"\b(когда|при)\b", re.IGNORECASE)
 # «Не люблю, когда звонят после десяти» — о вкусе, а не правило, что из чего следует.
@@ -409,13 +416,54 @@ def _is_story(text, consequence):
     return "past" in kinds and "action" not in kinds
 
 
+# «Если честно», «если подумать», «если что» — присказки: проверять в них нечего.
+_ASIDE = re.compile(r"^(?:(?:уж|совсем|быть|очень|ну|бы|так)\s+)*(?:что$|честн|по-честн|откровен|начистоту|коротко|вкратце|короче|"
+                    r"серьезно|грубо|точнее|проще|(?:по|за|в)?думат|разобрат|вспомнит|(?:по|со)?считат|судит|сравни|"
+                    r"(?:по)?верит|говорит|сказат|(?:по)?смотрет|приглядет|присмотрет)")
+_MUST = frozenset("""надо нужно нужен нужна нужны нельзя должен должна должно должны пора следует обязательно
+    обязан обязана обязаны запрещено""".split())
+_THOUGHT = re.compile(r"(?:представ|(?:по|за)?дума|вспомн|помн|(?:у)?зна|(?:по)?вер|пон[иея]|сказа|говор|спр[ао]|каж|наде|хо[чт]|жал|рад|скуч)")
+
+
+def _says_what_follows(condition, consequence):
+    """Правило говорит, что делать («вызвать врача», «открываем») или что станет с вещью («котёл остановится»).
+
+    «Если честно, устал», «когда Диана поёт, Давид подпевает», «страшно представить, если дойдёт до нас» —
+    просто речь: ждать от неё нечего, а сверять с ней каждое слово незачем.
+    """
+    if _ASIDE.match(" ".join(norm(word) for word in condition.split())):
+        return False
+    words = [norm(word) for word in tokens(consequence)]
+    if words[-1:] == ["что"]:
+        return False                    # «Нина говорит, что если…»
+    if _MUST.intersection(words) or not word_forms.available():
+        return True
+    tags = [(word, word_forms.best_tag(word)) for word in words]
+    finite = [(word, tag) for word, tag in tags if str(tag.POS) == "VERB" and "impr" not in tag]
+    orders = [word for word, tag in tags if str(tag.POS) == "INFN" or "impr" in tag]
+    if orders and not finite:
+        return words[0] == orders[0] or not _THOUGHT.match(orders[0])
+    if any("1per" in tag and not _THOUGHT.match(word) for word, tag in finite):
+        return not any("1per" in word_forms.best_tag(norm(word)) for word in tokens(condition))
+    if "нет" in words:
+        return True
+    thing = any(str(parse.tag.POS) == "NOUN" and parse.tag.case == "nomn" and parse.tag.animacy == "inan"
+                for word in words for parse in word_forms._parses(word))
+    return thing and any("3per" in tag or "past" in tag or str(tag.POS) in ("PRTS", "ADJS") for _, tag in tags)
+
+
 def split_rule(text):
-    """(условие, следствие) или None: обычный рассказ о прошлом — не правило."""
+    """(условие, следствие) или None: рассказ о прошлом и обычная речь — не правило."""
     split = _split_rule(text)
-    return None if split is None or _is_story(text, split[1]) else split
+    return None if split is None or _is_story(text, split[1]) or not _says_what_follows(*split) else split
 
 
 def _split_rule(text):
+    """Правило ищется в одном предложении: «Стоял в пробке. Красиво было, если не спешить» — два разных."""
+    return next((split for split in map(_split_sentence, _SENTENCE.split(str(text))) if split), None)
+
+
+def _split_sentence(text):
     raw = str(text).strip().rstrip(".!")
     head = RULE_HEAD.match(raw)
     if head:
@@ -532,14 +580,18 @@ def extract_facts(text, created_at, known, ref=None, derived_from=None, only_num
             for i, t in enumerate(low):
                 if not is_number(t) or i in name_idx:
                     continue
-                unit = unit_of(low[i + 1]) if i + 1 < len(low) else None
+                after = low[i + 1] if i + 1 < len(low) else ""
+                unit = unit_of(after) if after else None
+                # «Гасим в 22», «обошёл 4 раза», «18 тысяч голов» — не градусы и не бары.
+                other = unit is None and (low[max(0, i - 1):i] in (["в"], ["к"]) or after.startswith(COUNTED)
+                                          or str(getattr(word_forms.best_tag(after or "и"), "POS", "")) == "NOUN")
                 qty = [w for k, w in content_words(seg[:i], name_idx)]
                 if not qty and i + 1 < len(low) and low[i + 1].startswith(COUNTED):
                     continue        # «2 дня температура 39»: двойка — это дни
                 if not qty:
                     qty = [w for k, w in content_words(seg, name_idx)
                            if k != i + 1 and not unit_of(w)]
-                measurements.append({"value": to_float(t), "unit": unit, "quantity": qty})
+                measurements.append({"value": to_float(t), "unit": unit, "quantity": qty, "other": other})
             if only_numbers and not measurements:
                 continue
             facts.append({
@@ -636,7 +688,7 @@ def check_numeric(cond, rule, facts):
         if not _in_scope(fact, keys, allow_global):
             continue
         for m in fact["measurements"]:
-            if cond["unit"] and m["unit"] and cond["unit"] != m["unit"]:
+            if cond["unit"] and (m["other"] or m["unit"] and cond["unit"] != m["unit"]):
                 continue
             if cond["quantity"]:
                 if not any(word_match(q, w) for q in cond["quantity"] for w in m["quantity"]):
@@ -869,13 +921,18 @@ class Reasoner:
                 break           # то, что было до условия, правило не опровергает
             results = [(want, _fact_polarity(fact, word)) for word, want in predicates]
             mentioned = [(want, got) for want, got in results if got is not None]
-            if not mentioned:
-                continue
+            if not mentioned or not keys and not self._names_the_thing(predicates, fact):
+                continue            # «отключали газ» не спорит с «включить обогрев»
             if any(got in ("TRUE", "FALSE") and got != want for want, got in mentioned):
                 conclusion["counterexample"] = fact
             elif len(mentioned) == len(results) and all(got == want for want, got in mentioned):
                 conclusion["confirmed_by"] = fact
             return
+
+    @staticmethod
+    def _names_the_thing(predicates, fact):
+        things = [word for word, _ in predicates if word_forms.is_noun(word)]
+        return not things or any(_fact_polarity(fact, word) is not None for word in things)
 
     # ---------------- связь с вопросом ----------------
 
@@ -905,21 +962,47 @@ class Reasoner:
         keys = {rule["subject"]} | {c["entity"] for c in rule["conditions"] if c.get("entity")}
         return {k for k in keys if k}
 
+    def _asks_what_follows(self):
+        low = norm(self.request) + " "
+        return bool(_LOOK.search(low)) or is_question(self.request) and any(phrase in low for phrase in RULE_INTENT)
+
+    def _told_now(self, conclusion):
+        """Вывод следует из слов, которые владелец сказал только что."""
+        said = norm(self.request).strip()
+        if norm(conclusion["rule"]["text"]) == said.rstrip("."):
+            return True
+        for fact in [res.get("fact") for _, res in conclusion["checks"]] + [conclusion.get("counterexample")]:
+            if fact is None:
+                continue
+            if fact.get("derived_from") is not None:
+                if self._told_now(self.conclusions[fact["derived_from"]]):
+                    return True
+            elif norm(fact["source_text"]) == said:
+                return True
+        return False
+
     def relevance(self, rule):
-        """2 — вопрос о следствии/условии, 1 — только об объекте, 0 — не о нём."""
+        """2 — вопрос о следствии/условии, 1 — только об объекте, 0 — не о нём.
+
+        «Сколько птичников у нас работает?» — не о правиле «если в птичнике выше 30…»: одного общего
+        слова мало, если вопрос о другом.
+        """
         req = self._request_words()
         req_keys = {e[2] for e in find_entities(tokens(self.request), self.known)}
         req_keys |= {name_key(w) for w in req}
         names = self._names(rule)
         about_object = bool(names & req_keys)
         about_rule = any(word_match(a, b) for a in req for b in self._rule_words(rule))
+        if about_rule and not self._asks_what_follows():
+            said = [w for _, w in content_words(tokens(rule["text"]))]
+            about_rule = 2 * sum(any(word_match(a, b) for b in said) for a in req) > len(req)
         if about_rule and (about_object or not names):
             return 2
         if about_object and any(p in norm(self.request) + " " for p in STATUS_INTENT):
             return 2
         if about_rule and not req_keys & set(self.known):
             return 2
-        return 1 if about_object else 0
+        return 1 if about_object and self._asks_what_follows() else 0
 
     def _fact_relevance(self, conclusion):
         """CD-11: вывод касается вопроса, если его факт — о том объекте, о котором спросили.
@@ -928,7 +1011,7 @@ class Reasoner:
         относится сюда, если факт «вентиляция в птичнике 2 не работает».
         """
         req_keys = {e[2] for e in find_entities(tokens(self.request), self.known)}
-        if not req_keys:
+        if not req_keys or not self._asks_what_follows():
             return 0
         for _, res in conclusion["checks"]:
             fact = res.get("fact")
@@ -941,6 +1024,10 @@ class Reasoner:
     def answer(self):
         self.run()
         generic = self.generic()
+        if not (generic or is_question(self.request) or self._asks_what_follows()):
+            # Он рассказывает, а не спрашивает: говорим, только если вывод следует из этих самых слов.
+            chosen = [c for c in self.conclusions if self._told_now(c)][-3:][::-1]
+            return {"kind": "conclusion", "text": self._format_conclusions(chosen), "conclusions": chosen} if chosen else None
         used_as_premise = set()
         for c in self.conclusions:
             for _, res in c["checks"]:

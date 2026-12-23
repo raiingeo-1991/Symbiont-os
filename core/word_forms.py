@@ -106,7 +106,7 @@ _STEM_ENDS = ("ива", "ыва", "ева", "ва", "а", "я", "и", "е", "н�
 _SOUNDS = str.maketrans({"о": "а", "д": "ж", "з": "ж", "г": "ж", "т": "ч", "к": "ч", "ц": "ч", "с": "ш", "х": "ш"})
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=65536)
 def same_action(first: str, second: str) -> bool:
     """Одно и то же дело, хотя вид глагола разный: «болеет» и «заболела», «заканчивается» и «закончился».
 
@@ -120,8 +120,12 @@ def same_action(first: str, second: str) -> bool:
 
 def _parses(word):
     analyzer = _analyzer()
-    return [] if analyzer is None else [
-        parse for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE]
+    return () if analyzer is None else _parsed(analyzer, str(word).lower())
+
+
+@lru_cache(maxsize=32768)       # слов в жизни меньше, чем пар слов: разбирать каждое заново незачем
+def _parsed(analyzer, word):
+    return tuple(parse for parse in analyzer.parse(word) if parse.score >= MIN_PARSE_SCORE)
 
 
 def may_be_verb(word: str) -> bool:

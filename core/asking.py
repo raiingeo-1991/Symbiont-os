@@ -64,9 +64,34 @@ def is_question(text) -> bool:
     low = " ".join(str(text or "").lower().replace("ё", "е").split())
     if "?" in low:
         return True
-    if any(phrase in low for phrase in WHAT_IF) or " ли " in f" {low} ":
+    padded = f" {low} ".replace(" что ли ", " ")         # «возраст, что ли» — не вопрос
+    if any(phrase in padded and not _retold(padded, phrase) for phrase in (*WHAT_IF, " ли ")):
         return True
     return _asks(low)
+
+
+_RETELLS = re.compile(r"(?:по|рас)?(?:спр[ао]|посмотр|погляд|увид|узна|зна|дума|сказа|говор|объясн|рассказ|гада|спор|реша|реши|пон[иея]|неизвест)")
+
+
+_FIND_OUT = _words("узнай посмотри погляди реши спроси объясни")
+
+
+def _retold(low, phrase):
+    """«Спросил, спят ли рыбы», «посмотрим, что будет» — рассказ: сейчас он ни о чём не спрашивает."""
+    sentence = re.split(r"[.!;…]", low[:low.index(phrase)])[-1]
+    lead = _TOKEN.findall(sentence.rpartition(",")[0])
+    return any(_RETELLS.match(word) for word in lead) and not any(word in APPEALS | SHOW | _FIND_OUT for word in lead)
+
+
+_GO_ON = ("дальше", "продолж", "следующ", "останов", "нача", "шаг")
+_AROUND_GO_ON = _words("""ну а и так ладно ок окей сим давай хорошо пожалуйста что чего куда как какой нам мне мы у нас будем
+    делать делаем работать работаем работу над проектом проект на чем где с же""")
+
+
+def goes_on(text):
+    """«Дальше», «что дальше?», «где мы остановились» — просьба продолжить, а «живём дальше» — просто слова."""
+    words = [word for word in re.findall(r"[а-я]+", str(text or "").lower().replace("ё", "е")) if word not in _AROUND_GO_ON]
+    return bool(words) and all(word.startswith(_GO_ON) for word in words)
 
 
 @lru_cache(maxsize=8192)

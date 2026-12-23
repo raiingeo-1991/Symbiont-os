@@ -275,18 +275,7 @@ class CognitiveEngine:
         # preserve the strongest existing open loop rather than inventing
         # a new objective.
         if request:
-            low = str(request).lower()
-            continuation = any(
-                word in low
-                for word in (
-                    "продолж",
-                    "дальше",
-                    "следующ",
-                    "где останов",
-                    "с чего начать",
-                )
-            )
-            if continuation and open_loops:
+            if asking.goes_on(request) and open_loops:
                 next_step = open_loops[0].text
 
         # If no explicit project memory exists, derive a lightweight
@@ -1537,18 +1526,19 @@ class CognitiveEngine:
                     "Пока могу найти в памяти, что я об этом знаю: «memory <слово>».")
 
         # Use the restored semantic context for continuation requests.
-        if any(w in low for w in (
-            "дальше", "продолж", "следующ", "где останов",
-            "с чего начать"
-        )):
+        if asking.goes_on(request):
             next_step = context.get("next_step")
             if next_step:
                 return f"Продолжаем: {next_step}"
 
+        # CD-11: вопрос узнаётся так же, как в логике правил («сколько…?», «какой…?» — вопросы).
+        asked = (local_reasoning_engine.is_question(request) if local_reasoning_engine is not None
+                 else any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")))
+        # «Открытые задачи», «мои правила» — просьба показать, а «клеили открытки», «поправил шапку» — рассказ.
+        shows = asked or len(low.split()) <= 3
+
         # Report the currently restored unfinished work.
-        if any(w in low for w in (
-            "что осталось", "незаверш", "открыт", "что не законч"
-        )):
+        if shows and re.search(r"что осталось|незаверш|что не законч|\bоткрыт\w*\s+(?:задач|дел|вопрос)", low):
             open_loops = context.get("open_loops") or []
             if open_loops:
                 return "Открытые задачи:\n" + "\n".join(
@@ -1573,18 +1563,13 @@ class CognitiveEngine:
                 return "\n".join(parts)
 
         # Report restored constraints/principles.
-        if any(w in low for w in (
-            "ограничен", "ограничения", "правил", "принцип"
-        )):
+        if shows and re.search(r"\b(?:ограничен|правил[ао]?м?\b|принцип)", low):
             constraints = context.get("constraints") or []
             if constraints:
                 return "Ограничения:\n" + "\n".join(
                     f"  • {item}" for item in constraints[:5]
                 )
 
-        # CD-11: вопрос узнаётся так же, как в логике правил («сколько…?», «какой…?» — вопросы).
-        asked = (local_reasoning_engine.is_question(request) if local_reasoning_engine is not None
-                 else any(w in low.split() for w in ("что", "как", "почему", "зачем", "где", "когда", "кто")))
         if asked:
             answer = self._answer_from_memory(request, memories, guesses)
             return answer + self._ask_back(answer)
