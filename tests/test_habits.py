@@ -84,6 +84,51 @@ def test_neighbours_by_period_clock_or_weekday_are_not_causes(seed):
         assert habit.weekday or any(first in causes for first, _ in habit.examples), habit
 
 
+# ------------------------------------------------------------------ кто есть кто
+
+def howls(*names):
+    """Шесть плохих ночей после того, как выл пёс. Владелец называет его то так, то этак."""
+    out = past(60, again=0)
+    for number, ago in enumerate(range(56, 2, -9)):
+        day = NOW - datetime.timedelta(days=ago)
+        out += [(day + datetime.timedelta(hours=1), names[number % len(names)]), (day + datetime.timedelta(hours=12), SLEEP)]
+    return sorted(out)
+
+
+@pytest.fixture
+def quiet(tmp_path):
+    import symbiont_core  # noqa: F401
+    sym = life._open(tmp_path / "sim", False)
+    yield sym
+    sym.close()
+
+
+def test_a_dog_and_its_name_are_one(quiet):
+    told(quiet, howls("Рекс выл", "Собака выла"))
+    assert quiet.mind.habits.look() == []                       # по три раза каждый: этого мало
+    ask(quiet, "Собаку зовут Рекс")
+    found, = quiet.mind.habits.look()
+    assert found.cause.startswith("пес") and found.times == 6
+    assert {quiet.memory.said_text(cause) for cause, _ in found.examples} == {"Рекс выл", "Собака выла"}
+
+
+def test_a_namesake_stays_apart(quiet):
+    told(quiet, howls("Сосед Рекс выл", "Собака выла"))
+    ask(quiet, "Собаку зовут Рекс")
+    assert quiet.mind.habits.look() == []
+
+
+def test_learning_the_name_does_not_bring_the_question_back(quiet):
+    told(quiet, howls("Рекс выл"))
+    habit, = quiet.mind.habits.look()
+    assert habit.cause.startswith("рекс")
+    quiet.mind.habits.decide(1, remind=False)
+    ask(quiet, "Собаку зовут Рекс")
+    assert quiet.mind.habits.look() == [] and list(quiet.mind.habits.answers.values()) == ["нет"]
+    habit, = quiet.mind.habits.found
+    assert habit.cause.startswith("пес")
+
+
 # ------------------------------------------------------------------ разговор об этом
 
 def test_asks_at_the_right_moment_and_reminds_after_yes(sym):

@@ -63,6 +63,17 @@ def test_a_word_leads_to_another_record_about_the_same_thing(sym):
 
 
 @needs_words
+def test_rules_understand_a_learned_word(sym):
+    sym.converse("Если дрова кончились, то звонить Михалычу")
+    assert "Вывод" not in ask(sym, "Топливо кончилось")
+    for text in ("кто привезёт топливо для печки?", "у кого заказал дрова?", "да"):
+        ask(sym, text)
+    assert "Вывод: звонить Михалычу" in ask(sym, "Топливо опять кончилось")
+    sym.mind.own_words.forget(1)                                # забыл урок — забыли и правила
+    assert "Вывод" not in ask(sym, "Топливо снова кончилось")
+
+
+@needs_words
 def test_a_plain_statement_wins_over_a_learned_word(sym):
     for text in ("кто привезёт топливо для печки?", "у кого заказал дрова?", "да"):
         ask(sym, text)

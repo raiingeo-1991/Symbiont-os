@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from core import word_forms
@@ -811,8 +812,32 @@ def _rec(record, name, default=""):
     return getattr(record, name, default)
 
 
+DOCUMENT = 1000         # знаков: длиннее — это уже документ, а не рассказ о случившемся
+_JOINT = re.compile(r"([,.;:!?\n]+|\s[—–-]\s|\b(?:и|а|но|что|чтобы|когда|пока|если|потому|котор\w+)\b)", re.IGNORECASE)
+
+
+def _clauses(text):
+    """Части фразы, у каждой своё подлежащее: «Ольга говорит, что | Диана заболела», «Марк плачет и | Соня смеётся».
+    «Ольга, кажется, заболела» и «Ольга и Диана заболели» остаются целыми."""
+    pieces = _JOINT.split(text)
+    clauses, before = [pieces[0]], pieces[0].split()
+    for joint, piece in zip(pieces[1::2], pieces[2::2]):
+        words = piece.split()
+        own = any(word_forms.is_noun(word) and word_forms.can_be(word, "nomn") for word in words)
+        kinds = sorted({str(word_forms.best_tag(word).POS) for word in before} | {"ADJF"})
+        listed = kinds == ["ADJF", "NOUN"] and sum(map(word_forms.is_noun, before)) == 1
+        if re.search(r"[.;!?\n]|котор", joint.lower()) or own and not listed:
+            clauses.append(piece)
+        else:
+            clauses[-1] += joint + piece
+        before = words or before
+    return clauses
+
+
 class Reasoner:
-    def __init__(self, records, request="", now=None):
+    def __init__(self, records, request="", now=None, meant=None):
+        """meant(фраза) — {слово: {как ещё называют того же}}: «Ольга» -> {«жена»}. Знают это aliases и own_words."""
+        self.meant = meant
         self.request = str(request or "")
         self.now = now or datetime.now(timezone.utc)
         self.known = {}
@@ -853,21 +878,50 @@ class Reasoner:
                               ref={"memory_id": _rec(r, "memory_id"), "created_at": _rec(r, "created_at")})
             if rule:
                 self.rules.append(rule)
+        self.asked_about = defaultdict(set)     # начальная форма -> как это сказано в условиях правил
+        for rule in self.rules if self.meant is not None else ():
+            for condition in rule["conditions"]:
+                for word in re.findall(r"[а-яёА-ЯЁ]+", condition["text"]):
+                    self.asked_about[word_forms.lemma(word)].add(word)
+        # «Что делать с Ольгой?» — о правиле про жену. А «что купила Ольга?» и «как Ольга?» — не о правилах.
+        meant_here = self.asked_about and self._asks_what_follows() and self.meant(self.request) or {}
+        self.called = {norm(word): others for word, others in meant_here.items()}
         rule_texts = {id(r) for r in candidates}
         for r in unique:
             if id(r) in rule_texts or split_rule(str(_rec(r, "text"))):
                 continue
             if str(_rec(r, "kind", "general")).lower() not in FACT_KINDS:
                 continue
-            self.facts.extend(extract_facts(
-                _rec(r, "text"), _rec(r, "created_at"), self.known,
-                ref={"memory_id": _rec(r, "memory_id")}))
+            for text in self._in_words_of_rules(str(_rec(r, "text"))):
+                for fact in extract_facts(text, _rec(r, "created_at"), self.known, ref={"memory_id": _rec(r, "memory_id")}):
+                    fact["source_text"] = str(_rec(r, "text")).strip()     # показываем сказанное, а не замену
+                    self.facts.append(fact)
         if self.request and is_question(self.request):
             # «если температура 90 — что будет?»: значение из вопроса — гипотеза, не факт.
             now_iso = self.now.isoformat()
             for fact in extract_facts(self.request, now_iso, self.known, only_numbers=True):
                 fact["from_request"] = True
                 self.facts.append(fact)
+
+    def _in_words_of_rules(self, text):
+        """Фраза и, если речь о том же, она же словами правил: «Ольга заболела» — «жена заболела».
+
+        Слово меняется только в той же форме и только в своей части фразы: «подруга Ольги заболела» и
+        «Ольга говорит, что Диана заболела» — не о жене. Из «жена Степана заболела» чужая жена убирается.
+        """
+        if not (self.asked_about and len(text) <= DOCUMENT and self.meant(text)):
+            return [text]
+        told, own = [], text
+        for part in _clauses(text):
+            for word, others in (self.meant(part) or {}).items():
+                if others:
+                    told += [re.sub(rf"\b{word}\b", form, part) for other in sorted(others & self.asked_about.keys())
+                             for form in sorted(self.asked_about[other]) if word_forms.same_form(word, form)]
+                elif word_forms.lemma(word) in self.asked_about:
+                    whose = re.search(rf"\b{word}\s+(\w+)", part)[1]
+                    if word_forms.lemma(whose) not in self.asked_about:
+                        own = re.sub(rf"\b{word}\s+(?={whose}\b)", "", own)
+        return list(dict.fromkeys(told)) + [own]
 
     def run(self):
         fired = set()
@@ -981,6 +1035,10 @@ class Reasoner:
                 return True
         return False
 
+    def _alike(self, asked, said):
+        """«Что делать с Ольгой?» — и о правиле про жену."""
+        return word_match(asked, said) or word_forms.lemma(said) in self.called.get(asked, ())
+
     def relevance(self, rule):
         """2 — вопрос о следствии/условии, 1 — только об объекте, 0 — не о нём.
 
@@ -992,10 +1050,10 @@ class Reasoner:
         req_keys |= {name_key(w) for w in req}
         names = self._names(rule)
         about_object = bool(names & req_keys)
-        about_rule = any(word_match(a, b) for a in req for b in self._rule_words(rule))
+        about_rule = any(self._alike(a, b) for a in req for b in self._rule_words(rule))
         if about_rule and not self._asks_what_follows():
             said = [w for _, w in content_words(tokens(rule["text"]))]
-            about_rule = 2 * sum(any(word_match(a, b) for b in said) for a in req) > len(req)
+            about_rule = 2 * sum(any(self._alike(a, b) for b in said) for a in req) > len(req)
         if about_rule and (about_object or not names):
             return 2
         if about_object and any(p in norm(self.request) + " " for p in STATUS_INTENT):
@@ -1206,10 +1264,10 @@ def journal_payload(request, result):
     }
 
 
-def reason(request, records, now=None):
+def reason(request, records, now=None, meant=None):
     """Главная точка входа: dict(kind, text, ...) или None."""
     try:
-        return Reasoner(records, request=request, now=now).answer()
+        return Reasoner(records, request=request, now=now, meant=meant).answer()
     except Exception:
         return None
 
@@ -1241,13 +1299,13 @@ def alert_text(alert):
     return f"По правилу «{alert['rule'].rstrip('.')}»: {alert['consequence']}. Статус: {alert['status']}."
 
 
-def alerts_for_record(records, memory_id, now=None):
+def alerts_for_record(records, memory_id, now=None, meant=None):
     """Что нового следует из только что записанного факта или правила (сторож правил).
 
     Только сообщает: ничего не делает в мире и ничего не меняет в памяти.
     """
     try:
-        reasoner = Reasoner(records, now=now)
+        reasoner = Reasoner(records, now=now, meant=meant)
         reasoner.run()
     except Exception:
         return []
@@ -1270,10 +1328,10 @@ def alerts_for_record(records, memory_id, now=None):
     return alerts
 
 
-def context_lines(records, request="", limit=3, now=None):
+def context_lines(records, request="", limit=3, now=None, meant=None):
     """Короткий список выводов по правилам владельца — для подсказки LLM."""
     try:
-        reasoner = Reasoner(records, request=request, now=now)
+        reasoner = Reasoner(records, request=request, now=now, meant=meant)
         reasoner.run()
     except Exception:
         return []

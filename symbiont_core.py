@@ -934,6 +934,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
     def _init_mind(self):
         """Шаг 7 из 13. Мышление, сторож правил, фоновые работники (созданы, не запущены), SCE, ночной работник."""
         self.context = ContextBus()
+        self.context.on_fault = lambda topic, module, exc: self.journal.append(
+            "context.exchange_failed", {"topic": topic, "module": module, "error_type": type(exc).__name__})
         self.mind = CognitiveEngine(
             self.memory,
             self.context,
@@ -1417,7 +1419,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         if kind not in self.RULE_WATCH_KINDS or str(getattr(record, "source", "")).lower() == "symbiont":
             return  # dialog is answered in the reply itself by think()
         alerts = local_reasoning_engine.alerts_for_record(
-            self.mind._reasoning_records(), getattr(record, "memory_id", None))
+            self.mind._reasoning_records(), getattr(record, "memory_id", None),
+            meant=self.mind.told_by_modules("meant"))
         for alert in alerts:
             if alert["key"] in self._rule_alert_keys:
                 continue

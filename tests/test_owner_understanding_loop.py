@@ -17,6 +17,9 @@ from core.sce.store import KnowledgeStore
 
 needs_words = pytest.mark.skipif(not word_forms.available(), reason="нужен pymorphy3")
 PUMP = "Насос Гамма перегрелся, фильтр Дельта забит"
+WIFE = ("Мою жену зовут Ольга", "Если жена заболела, то купить мандарины")
+SON = ("Моего сына зовут Давид", "Если сын кашляет, то дать сироп")
+SONS = ("Моего сына зовут Давид", "Моего сына зовут Марк")
 
 
 def _open(root):
@@ -52,10 +55,68 @@ def test_two_words_for_one_thing_are_one_thing_for_memory(sym):         # OUL-U-
 
 
 @needs_words
-@pytest.mark.xfail(strict=True, reason="правила ещё не знают, кто есть кто")
-def test_two_words_for_one_thing_are_one_thing_for_rules(sym):          # OUL-U-01
-    say(sym, "Мою жену зовут Ольга", "Если жена заболела, то купить мандарины")
-    assert "мандарин" in say(sym, "Ольга заболела")
+@pytest.mark.parametrize("known, said", [                               # OUL-U-01
+    (WIFE, "Ольга заболела"),
+    (WIFE, "ольга опять заболела"),
+    (WIFE, "Ольга и Диана заболели"),
+    (WIFE, "Ольга сказала, что заболела"),
+    (WIFE, "Ольга Петровна из школы здорова, а Ольга заболела"),
+    (SON, "Давид пришёл из школы, кашляет"),
+    ((*SONS, SON[1]), "Марк кашляет"),
+    (("Мою тёщу зовут Нина Петровна", "Если тёща приехала, то убрать кота"), "Нина Петровна приехала"),
+    (("Собаку зовут Рекс", "Если собака не ест, то звонить Ренате"), "Рекс не ест"),
+    (("Топливо — это дрова", "Если дрова кончились, то звонить Павлу"), "Топливо кончилось"),
+    (("Мою жену зовут Ольга", "Если Ольга заболела, то купить мандарины"), "Жена заболела")])
+def test_two_words_for_one_thing_are_one_thing_for_rules(sym, known, said):
+    answer = say(sym, *known, said)
+    assert "Вывод: " in answer and f"«{said}»" in answer                # показано сказанное, а не замена
+
+
+@needs_words
+@pytest.mark.parametrize("known, said", [
+    (WIFE, "Соседка Ольга заболела"),
+    (WIFE, "Ольга Петровна из школы заболела"),
+    (WIFE, "ольга петровна заболела"),
+    (WIFE, "Подруга Ольги заболела"),
+    (WIFE, "Ольга говорит, что Диана заболела"),
+    (WIFE, "Ольга уехала, кот заболел"),
+    (WIFE, "Жена Степана заболела"),
+    (SON, "Сын соседа кашляет"),
+    (SON, "Давид в школе, Соня кашляет"),
+    (("Мою маму зовут Ольга", *WIFE), "Ольга заболела"),
+    ((*SONS, "Если Марк кашляет, то дать сироп"), "Давид кашляет"),
+    (("Мою бабушку зовут Анна Ивановна", "Если бабушка звонила, то перезвонить"), "Соседка Анна Ивановна звонила"),
+    (("Тачка — это машина", "Если машина не заводится, то проверить свечи"), "Тачка соседа не заводится")])
+def test_rules_do_not_take_one_person_for_another(sym, known, said):
+    assert "Вывод: " not in say(sym, *known, said)
+
+
+@needs_words
+def test_a_name_leads_to_a_rule_only_when_asked_what_to_do(sym):
+    say(sym, *WIFE, "Ольга купила хлеб", "Ольга заболела")
+    assert "Вывод: купить мандарины" in say(sym, "что делать с Ольгой?")
+    assert "«Ольга купила хлеб»" in say(sym, "что купила Ольга?").split("\n")[0]
+    assert "«Ольга заболела»" in say(sym, "как Ольга?").split("\n")[0]
+
+
+@needs_words
+def test_rule_watch_knows_who_is_who(sym):
+    say(sym, *WIFE)
+    sym.remember("Ольга заболела", kind="fact")
+    assert [alert["consequence"] for alert in sym._rule_alerts] == ["купить мандарины"]
+
+
+@needs_words
+def test_a_broken_module_does_not_silence_the_rules(sym, monkeypatch):
+    """Имена не ответили — правила работают как без них, а о сбое один раз сказано в журнале."""
+    say(sym, *WIFE)
+
+    def broken(text):
+        raise ValueError("сломалось")
+    monkeypatch.setattr(sym.mind.aliases, "meant", broken)
+    assert "Вывод" not in say(sym, "Ольга заболела") and "Вывод: купить мандарины" in say(sym, "Жена заболела")
+    told = [event["payload"] for event in sym.journal.all_events() if event["type"] == "context.exchange_failed"]
+    assert told == [{"topic": "meant", "module": "aliases", "error_type": "ValueError"}]
 
 
 @needs_words

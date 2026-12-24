@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from functools import partial
 
 
 class ContextBus:
@@ -26,6 +27,10 @@ class ContextBus:
 
     This allows a fresh Symbiont process to reconstruct meaning from
     persistent memory without requiring an LLM.
+
+    Ещё шина соединяет модули мышления, которые друг о друге не знают: один говорит, о чём его
+    можно спросить (offer), другой спрашивает (ask). Знания остаются у того, кто понял, шина их
+    не хранит. Сбой одного модуля остальным не мешает, но и не прячется: о нём узнаёт on_fault.
     """
 
     GROUPS = (
@@ -44,6 +49,33 @@ class ContextBus:
     def __init__(self):
         self.lock = threading.RLock()
         self.data = {}
+        self._offers = {}               # о чём -> {кто: функция}
+        self._broken = set()            # о каких сбоях уже сообщили
+        self.on_fault = None            # куда сообщить о сбое: (о чём, кто, исключение)
+
+    def offer(self, topic, source, answer):
+        with self.lock:
+            self._offers.setdefault(topic, {})[source] = answer
+
+    def ask(self, topic, *args):
+        """{кто: что ответил}. Молчащих и сломавшихся здесь нет."""
+        with self.lock:
+            offers = list(self._offers.get(topic, {}).items())
+        answers = {source: self._answer(topic, source, answer, *args) for source, answer in offers}
+        return {source: known for source, known in answers.items() if known}
+
+    def _answer(self, topic, source, answer, *args):
+        """Что ответил модуль; None, если сломался. Ответ-функция защищена так же, как и он сам."""
+        try:
+            known = answer(*args)
+        except Exception as exc:
+            with self.lock:
+                told = (topic, source, type(exc)) in self._broken
+                self._broken.add((topic, source, type(exc)))
+            if self.on_fault is not None and not told:      # один раз, а не на каждом слове
+                self.on_fault(topic, source, exc)
+            return None
+        return partial(self._answer, topic, source, known) if callable(known) else known
 
     def update(self, **kwargs):
         with self.lock:

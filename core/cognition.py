@@ -75,6 +75,41 @@ class CognitiveEngine:
         self._to_forget = None              # (вопрос «удалить?», что под какими номерами)
         self.tools = None; self.proactive = False
         self.motivations = list(self.DEFAULT_MOTIVATIONS)
+        if hasattr(context, "offer"):           # кто есть кто, знают два модуля, а нужно это всем
+            context.offer("meant", "aliases", self._who_is_meant)
+            context.offer("one_name", "aliases", self._one_name)
+            if self.habits is not None:
+                self.habits.bus = context
+
+    def _who_is_meant(self):
+        """meant(фраза) — {слово: {как ещё называют то же самое}}: имена знает aliases, «свои» слова — own_words."""
+        learned = self.own_words.learned() if self.own_words is not None else {}
+
+        def meant(text):
+            found = self.aliases.meant(text)
+            for word in re.findall(r"[а-яёА-ЯЁ]+", str(text)) if learned else ():
+                plain = learned.get(word_forms.lemma(word))
+                if plain:
+                    found[word] = found.get(word, set()) | plain
+            return found
+        return meant
+
+    def _one_name(self):
+        """one(слово) — одно имя на одно и то же: «ольга» — «жена», «топливо» — «дрова»."""
+        learned = self.own_words.learned() if self.own_words is not None else {}
+        known = {}
+
+        def one(word):
+            if word not in known:
+                plain = learned.get(word, ())
+                known[word] = self.aliases.one(next(iter(plain)) if len(plain) == 1 else word)
+            return known[word]
+        return one
+
+    def told_by_modules(self, topic):
+        """Чем поделились другие модули, или None. Шины может не быть: тогда всё работает как раньше."""
+        bus = getattr(self, "context", None)
+        return next(iter(bus.ask(topic).values()), None) if hasattr(bus, "ask") else None
 
     def _sce_dialogue(self, setting):
         """Диалоговый слой SCE, если он есть и включён настройкой; иначе None."""
@@ -1433,10 +1468,11 @@ class CognitiveEngine:
         records = self._reasoning_records(memories)
         if not records:
             return None
-        result = local_reasoning_engine.reason(request, records)
+        meant = self.told_by_modules("meant")
+        result = local_reasoning_engine.reason(request, records, meant=meant)
         if not result:
             # Nothing relevant to say ourselves: what the rules imply still helps the LLM.
-            self._reasoning_context = local_reasoning_engine.context_lines(records, request)
+            self._reasoning_context = local_reasoning_engine.context_lines(records, request, meant=meant)
             return None
         event = ("cognition.local_reasoning" if result["kind"] == "conclusion"
                  else "cognition.local_reasoning_gap")

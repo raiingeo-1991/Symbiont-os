@@ -221,6 +221,12 @@ class OwnWords:
             self._read()
             return self._reply
 
+    def learned(self):
+        """Чему владелец научил: {«топливо»: {«дрова»}}. Только уверенные уроки."""
+        with self._lock:
+            self._read()
+            return {own: {target for target, sure in links.items() if sure >= ENOUGH} for own, links in self._links.items()}
+
     # -------------------------------------------------------------- поиск
 
     def find(self, question, limit=3):

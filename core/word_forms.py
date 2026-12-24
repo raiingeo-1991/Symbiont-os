@@ -301,9 +301,7 @@ def can_be(word: str, case: str) -> bool:
 
 
 def is_name(word: str) -> bool:
-    analyzer = _analyzer()
-    return analyzer is not None and any(
-        "Name" in parse.tag for parse in analyzer.parse(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
+    return any("Name" in parse.tag for parse in _parses(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
 
 
 def may_be_name(word: str) -> bool:
@@ -333,6 +331,17 @@ def cases(word: str) -> frozenset:
 def same_case(first: str, second: str) -> bool:
     """Слова могут стоять в одном падеже: «жена Ольга» — да, «мама Соне» — нет."""
     return bool(cases(first) & cases(second))
+
+
+def same_form(first: str, second: str) -> bool:
+    """Одна форма: «Ольга» и «жена», «Ольге» и «жене». «Ольги» и «жена» — уже о разном: «подруга Ольги».
+
+    О вещах число не важно: «топливо кончилось» — то же, что «дрова кончились»."""
+    one, other = ({(str(parse.tag.case), str(parse.tag.number)) for parse in _parses(str(word).lower())
+                   if parse.score >= MIN_PARSE_SCORE and parse.tag.case} for word in (first, second))
+    if is_person(first) or is_name(first):
+        return bool(one & other)
+    return bool({case for case, _ in one} & {case for case, _ in other})
 
 
 def names_it(role: str, name: str) -> bool:

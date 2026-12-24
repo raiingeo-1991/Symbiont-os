@@ -16,6 +16,7 @@ import threading
 from collections import defaultdict
 
 from core import word_forms
+from core.about_owner import KIN
 
 # Одно и то же лицо, как его ни назови.
 SAME = (
@@ -24,6 +25,8 @@ SAME = (
     ("дедушка", "дед"), ("брат", "братишка"), ("сестра", "сестрёнка"), ("пёс", "собака"),
     ("начальник", "руководитель", "шеф"), ("машина", "автомобиль", "авто"),
 )
+ORDER = {word.replace("ё", "е"): place for place, word in enumerate(word for group in SAME for word in group)}
+SPOUSE = frozenset(("супруг", "супруга"))             # «супруга» — и жена, и «нет супруга»
 TITLES = frozenset(("пан", "пани", "господин", "госпожа", "товарищ", "человек"))      # это обращение, а не кто он
 _NAME = r"([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)?)"
 _CALLED = re.compile(r"((?:[а-яё]+\s+){1,4})зовут\s+" + _NAME, re.IGNORECASE)
@@ -47,6 +50,7 @@ class Aliases:
             self._same = defaultdict(set)
             self._names = defaultdict(set)      # роль -> имена
             self._roles = defaultdict(set)      # имя -> роли
+            self._persons = defaultdict(set)    # роль -> как названы люди: {{"ольга", "ковальчик"}}
             self._loaded = False
             for group in SAME:
                 words = [word.replace("ё", "е") for word in group]
@@ -75,6 +79,10 @@ class Aliases:
         for role, name in links:
             self._names[role].add(name)
             self._roles[name].add(role)
+        for role in {role for role, _ in links}:
+            names = frozenset(name for other, name in links if other == role)
+            first = {frozenset((name,)) for name in names if word_forms.is_name(name)}
+            self._persons[role] |= first if len(first) > 1 else {names}
         # «Костя — мой брат» связывает роль с именем, а не делает слова одинаковыми:
         # иначе два брата стали бы одним человеком.
         for first, second in () if links else self.synonyms_in(record.text):
@@ -118,6 +126,105 @@ class Aliases:
             return []
         first, second = (word_forms.lemma(word) for word in match.groups())
         return [(first, second)] if first != second else []
+
+    def meant(self, text):
+        """{слово фразы: {как ещё называют того же}} — только там, где речь точно о нём.
+
+        «Ольга заболела» — жена. «Соседка Ольга» и «Ольга Петровна из школы» — другие Ольги, их здесь
+        нет. «Жена Степана», «сын соседа» — чужие: у таких слов ответ пустой.
+        """
+        self._load()
+        text, out = str(text), {}
+        words = list(_WORD.finditer(text))
+
+        def beside(i, step):
+            """Соседнее слово, если между ними только пробел: «Ольга, жена Степана» — о разных."""
+            first, second = sorted((i, i + step))
+            near = 0 <= first and second < len(words) and text[words[first].end():words[second].start()].isspace()
+            return words[i + step].group() if near else ""
+
+        with self._lock:
+            for i, found in enumerate(words):
+                word, lemma = found.group(), word_forms.lemma(found.group())
+                after = beside(i, 1)
+                if lemma in self._roles:
+                    first = i                                   # «соседка Анна Ивановна»: чья она, сказано перед именем
+                    while self._roles.get(word_forms.lemma(beside(first, -1)), set()) & self._roles[lemma]:
+                        first -= 1
+                    others = self._same_person(words[first].group(), word, beside(first, -1), after)
+                elif word_forms.is_person(word) and not word_forms.is_name(word):
+                    if after and self._whose(word, after):
+                        out[word] = set()
+                        continue
+                    others = self.of(lemma) - {lemma}
+                    if self._people(lemma) > 1:
+                        others -= self._names_of(lemma)         # сыновей двое: о ком речь, не сказано
+                else:
+                    others = self.of(lemma) - {lemma}
+                    if others and after and self._whose(word, after):
+                        continue                                # «тачка соседа» — не своя
+                if others:
+                    out[word] = others
+        return out
+
+    def _same_person(self, name, word, before, after):
+        """Кто это для владельца: name — первое слово имени, word — это. Пусто, если речь о его тёзке."""
+        lemma = word_forms.lemma(word)
+        roles = self._whom(lemma)
+        if not name[0].isupper() and not word_forms.is_name(name) or len(roles & KIN) > 1:
+            return set()                                    # «гремел гром» — гроза, а не пёс; и мама, и жена — Ольги
+        if before and word_forms.is_person(before) and not word_forms.is_name(before):
+            role = word_forms.lemma(before)
+            if word_forms.names_it(before, name):
+                return set(self._same.get(role) or {role})  # «соседка Ольга» — о соседке, а не о жене
+            if self._whose(before, name):
+                return set()                                # «у брата Игоря» — о брате, а не об Игоре
+        known = set().union(*(self._names_of(role) for role in roles))
+        if (after and (after[0].isupper() or word_forms.is_person(after)) and word_forms.same_form(word, after)
+                and word_forms.lemma(after) not in known):
+            return set()                                    # «Ольга Петровна», «Ольга Ковальчик»
+        return {other for role in roles for other in self._same.get(role) or {role}}
+
+    def _whom(self, name):
+        """Кого так зовут. Родня важнее: «Ольга» без слова «соседка» — жена."""
+        roles = {self._main(role) for role in self._roles.get(name, ())}
+        roles = roles - SPOUSE or roles
+        return roles & KIN or roles
+
+    def _whose(self, role, after):
+        """«Жена Степана», «сын соседа»: дальше сказано, чьи они. Но «сына Давида» — его самого, если так зовут сына."""
+        if word_forms.lemma(after) in self._names_of(word_forms.lemma(role)):
+            return False
+        return ((word_forms.is_name(after) or word_forms.is_person(after)) and "gent" in word_forms.cases(after)
+                and not word_forms.names_it(role, after))
+
+    def _names_of(self, role):
+        return {name for word in self._same.get(role) or {role} for name in self._names.get(word, ())}
+
+    def _people(self, role):
+        """Сколько людей владелец так называет: «Ольга» и «Ольга Ковальчик» — одна, коты Вася и Барсик — двое."""
+        people = []
+        for names in {names for word in self._same.get(role) or {role} for names in self._persons.get(word, ())}:
+            same = [person for person in people if person & names]
+            people = [person for person in people if person not in same] + [names.union(*same)]
+        return len(people)
+
+    def one(self, lemma):
+        """Одно слово на одно лицо: «ольга» и «дочка» — «жена» и «дочь». Имена двух сыновей остаются разными."""
+        self._load()
+        with self._lock:
+            roles = self._whom(lemma)
+            if len(roles) == 1:
+                role = roles.pop()
+                if self._people(role) == 1:
+                    return role
+            return self._main(lemma)
+
+    def _main(self, word):
+        """Главное из слов, которые значат одно и то же."""
+        if word in SPOUSE:
+            return word
+        return min(self._same.get(word) or {word}, key=lambda item: (ORDER.get(item, len(ORDER)), item))
 
     def of(self, lemma):
         """Все слова, которыми владелец называет то же самое, включая само слово."""

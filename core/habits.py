@@ -299,6 +299,7 @@ class Habits:
         self._counting = threading.Lock()       # долгий подсчёт: ответы его не ждут
         self._thread = None
         self._row, self._said = 0, []           # [(когда, номер реплики, понятия)]
+        self.bus = None                         # шина: «ольга» и «жена», «топливо» и «дрова» — одно и то же
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
             known = Habit.__dataclass_fields__
@@ -336,9 +337,16 @@ class Habits:
     def look(self):
         """Пересчитать по всему разговору. Возвращает то, о чём с владельцем ещё не говорили."""
         with self._counting:
-            life = Life(self._read())
+            one, meant = self._ask("one_name"), self._ask("meant")
+            said, called = [], {}
+            for at, number, names in self._read():
+                now = self._called(names, lambda: self.vault.said_text(number), one, meant)
+                said.append((at, number, set(now.values())))
+                called.update({name: new for name, new in now.items() if new != name})
+            life = Life(said)
             found = life.habits()
         with self._lock:
+            self._rename(called)
             # То же самое, даже если теперь названо другим словом, второй раз не спрашиваем. А о чём уже
             # говорили, остаётся, даже если в последнее время совпадений меньше.
             told = [habit for habit in self.found if habit.key in self.answers]
@@ -351,6 +359,33 @@ class Habits:
             self.found, self.answers, self.looked = found + kept, answers, time.time()
             self._save()
             return [habit for habit in found if habit.key not in answers and not habit.weekday]
+
+    def _ask(self, topic):
+        return next(iter(self.bus.ask(topic).values()), None) if self.bus is not None else None
+
+    @staticmethod
+    def _called(names, text, one, meant):
+        """{дело: оно же, где каждый назван одним словом}: «ольга: заболеть» — «жена: заболеть».
+
+        Слово меняется, только если речь точно о том же лице: «соседка Ольга» остаётся Ольгой.
+        text — функция: сама фраза нужна редко."""
+        if one is None or all(_renamed(name, one) == name for name in names):
+            return {name: name for name in names}
+        sure = {word_forms.lemma(word): others for word, others in (meant and meant(text() or "") or {}).items()}
+        return {name: _renamed(name, lambda word: one(word) if one(word) in sure.get(word, ()) else word) for name in names}
+
+    def _rename(self, called):
+        """Замеченное раньше называем так же, как новое, чтобы не спросить о нём второй раз."""
+        for habit in self.found if called else ():
+            old = habit.key
+            habit.cause, habit.effect = called.get(habit.cause, habit.cause), called.get(habit.effect, habit.effect)
+            habit.also = [called.get(name, name) for name in habit.also]
+            if old in self.answers:
+                self.answers[habit.key] = self.answers.pop(old)
+        self.found = list({habit.key: habit for habit in self.found}.values())
+
+    def _concepts(self, text):
+        return set(self._called(concepts(text), lambda: text, self._ask("one_name"), self._ask("meant")).values())
 
     def wake(self):
         """Если давно не считали, посчитать в стороне, чтобы ответ не ждал."""
@@ -433,7 +468,7 @@ class Habits:
         with self._lock:
             if self.small_talk(text) or not self.found:
                 return ""
-            names = concepts(text)
+            names = self._concepts(text)
             silent = {key for key, answer in self.answers.items() if answer == "нет"}
             known = [habit for habit in self.found if habit.key not in silent and not habit.weekday]
             if is_question(text):
@@ -460,16 +495,22 @@ class Habits:
         """Было ли первое незадолго до этой минуты: тогда вопрос к месту."""
         now = time.time()
         since = datetime.fromtimestamp(now - habit.hours * 3600, timezone.utc).isoformat()
-        return any(_speaks(self._names(text), habit.cause) for text, at in self.vault.said_since(since)
+        return any(self._names(text) and _speaks(self._concepts(text), habit.cause) for text, at in self.vault.said_since(since)
                    if now - parse_iso(at).timestamp() > SAME_TALK)
 
     def about(self, text, limit=3):
         """Закономерности, которые касаются сообщения, — для модели."""
         with self._lock:
-            names = concepts(text) if self.found else ()
+            names = self._concepts(text) if self.found else ()
             return [self.line(habit) for habit in self.found
                     if self.answers.get(habit.key) != "нет" and not habit.weekday
                     and _speaks(names, habit.cause, habit.effect, *habit.also)][:limit]
+
+
+def _renamed(name, one):
+    """«ольга: заболеть (плохо)» -> «жена: заболеть (плохо)»."""
+    who, _, deed = name.removesuffix(ILL).rpartition(": ")
+    return (f"{one(who) or who}: " if who else "") + (one(deed) or deed) + (ILL if name.endswith(ILL) else "")
 
 
 def _speaks(names, *concepts):
