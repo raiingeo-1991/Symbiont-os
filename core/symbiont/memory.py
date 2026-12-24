@@ -5,7 +5,9 @@ Symbiont наследует MemoryMixin, поэтому self здесь — эт
 """
 from __future__ import annotations
 
+import json
 
+from core import provenance
 from core.symbiont import _core
 
 
@@ -89,7 +91,9 @@ class MemoryMixin:
         if integrity is None:
             return {"status": "UNAVAILABLE", "valid": None}
         try:
-            return integrity.baseline_status()
+            status = integrity.baseline_status()
+            self._tampered_ids = frozenset(status.get("changed") or ())
+            return status
         except Exception as exc:
             return {
                 "status": "ERROR",
@@ -98,6 +102,20 @@ class MemoryMixin:
                 "error": str(exc),
             }
 
+    # Записи, чей текст сменили в обход Сима: в ответы не идут, но не стираются (Закон, ст. 6).
+    _tampered_ids = frozenset()
+
+    def _untrusted_memory_ids(self):
+        return set(self.memory_integrity.pending_ids()) | self._tampered_ids
+
+    def remember_heard(self, text):
+        """Владелец сказал «да, запомни»: чужие слова становятся воспоминанием, но не его речью."""
+        provenance.guard("memory.heard")
+        memory_id = self.memory.remember(text, kind="ambient", importance=4, source="mic")
+        self.confirm_memory(memory_id)
+        self.mind.build_links(memory_id, text)
+        return memory_id
+
     def _import_external_memory(self, record):
         """A record from another device waits for the owner's confirmation."""
         self._integrity_untrusted.active = True
@@ -105,6 +123,89 @@ class MemoryMixin:
             return self.memory.import_record(record, pending=True)
         finally:
             self._integrity_untrusted.active = False
+
+    # ------------------------------------------------ поиск по смыслу (карта слов)
+
+    @property
+    def _meaning_config(self):
+        return self.root / "meaning.json"
+
+    def _attach_meaning(self, path):
+        from core.meaning import MeaningIndex, WordMap
+        words = WordMap(path)
+        self._detach_meaning()
+        index = MeaningIndex(words, self.memory, self.mind.aliases)
+        self.memory.add_record_listener(index.add)
+        self.mind.meaning = index
+        self.meaning_error = None
+        return index
+
+    def _detach_meaning(self):
+        index = getattr(self.mind, "meaning", None)
+        self.mind.meaning = None
+        if index is not None:
+            self.memory.remove_record_listener(index.add)
+            index.words.close()
+
+    # Где карта оказывается, если скачать её, как написано в QUICKSTART.
+    MEANING_FILES = ("~/vec/natasha/data/emb/navec_news_v1_1B_250K_300d_100q.tar",
+                     "~/vec/navec_news_v1_1B_250K_300d_100q.tar")
+
+    def _restore_meaning(self):
+        """При запуске: карта, которую владелец включил, или та, что лежит на обычном месте.
+
+        Поиск по смыслу включён всегда, пока карта есть и владелец сам его не выключил. После
+        переезда прежний путь не подходит, поэтому обычное место проверяется и тогда.
+        """
+        self.meaning_error = None
+        chosen = None
+        if self._meaning_config.exists():
+            try:
+                saved = json.loads(self._meaning_config.read_text(encoding="utf-8"))
+                if saved.get("off"):
+                    return
+                chosen = saved["file"]
+            except Exception as exc:
+                self.meaning_error = f"не прочитал, какая карта слов выбрана ({type(exc).__name__})"
+        # SYMBIONT_WORD_MAP — своё место для карты; пустое значение — не искать её самому.
+        place = _core.os.environ.get("SYMBIONT_WORD_MAP")
+        names = self.MEANING_FILES if place is None else [place] if place.strip() else []
+        usual = [path for path in (_core.Path(name).expanduser() for name in names) if path.is_file()]
+        for path in ([chosen] if chosen else []) + usual:
+            try:
+                self._attach_meaning(path)
+                return
+            except Exception as exc:
+                self.meaning_error = f"карта слов не загрузилась ({exc}); ищу только по словам"
+
+    def meaning_enable(self, path):
+        """Владелец даёт файл карты слов; память при этом никуда не отправляется."""
+        provenance.guard("memory.meaning")
+        path = _core.Path(path).expanduser().resolve()
+        index = self._attach_meaning(path)
+        _core.atomic_write(self._meaning_config, json.dumps({"file": str(path)}, ensure_ascii=False))
+        self.journal.append("memory.meaning.enabled", {"map": index.words.name, "words": len(index.words)})
+        return self.meaning_status()
+
+    def meaning_disable(self):
+        provenance.guard("memory.meaning")
+        was = self.mind.meaning is not None
+        self._detach_meaning()
+        # Запоминаем именно отказ: иначе при следующем запуске карта включилась бы сама.
+        _core.atomic_write(self._meaning_config, json.dumps({"off": True}))
+        self.meaning_error = None
+        if was:
+            self.journal.append("memory.meaning.disabled", {})
+        return was
+
+    def meaning_status(self):
+        status = {"enabled": self.mind.meaning is not None, "error": self.meaning_error,
+                  "map": None, "words": 0, "file": None, "indexed": 0}
+        index = self.mind.meaning
+        if index is not None:       # не «if index»: пустой, ещё не прочитанный указатель — тоже включён
+            status.update(map=index.words.name, words=len(index.words), file=str(index.words.path),
+                          indexed=len(index))
+        return status
 
     def memory_integrity_pending(self):
         integrity = getattr(self, "memory_integrity", None)
@@ -120,6 +221,8 @@ class MemoryMixin:
         record = self.memory.get_by_id(str(memory_id))
         status = integrity.confirm_pending(memory_id)
         self.memory_integrity_status = status
+        if record is not None:
+            self.mind.aliases.add(record)
         # A pending record was deliberately excluded from the disposable V2
         # index. Add it only after the owner has confirmed the canonical record.
         memory_v2 = getattr(self, "memory_v2", None)

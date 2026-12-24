@@ -1,11 +1,15 @@
-"""AmbientListener (extracted from symbiont_core.py without behaviour changes)."""
+"""AmbientListener: слушание вокруг. Ничего не запоминает без «да» владельца."""
 
 from __future__ import annotations
 
 import threading
+from collections import deque
 
 from core.constants import LISTEN_DEBOUNCE_SEC, LISTEN_MIN_LENGTH
 from core.provenance import SENSOR, acting_as
+
+HEARD_LIMIT = 20        # старое вытесняется новым; после выключения забывается всё
+MARKERS = ("хочу", "надо", "устал", "работа", "вода", "проблем", "помощь", "план")
 
 
 class AmbientListener:
@@ -16,6 +20,8 @@ class AmbientListener:
         self.active = False
         self.lock = threading.Lock()
         self.queue = []
+        self._heard = deque(maxlen=HEARD_LIMIT)
+        self._number = 0
         self._stop_event = threading.Event()
         self._thread = None
 
@@ -41,6 +47,7 @@ class AmbientListener:
             was_active = self.active
             self.active = False
             self.queue.clear()
+            self._heard.clear()
             self._stop_event.set()
             worker = self._thread
 
@@ -81,20 +88,36 @@ class AmbientListener:
                 self._process(text)
 
     def _process(self, text):
-        self.memory.log_ambient(text)
-        markers = [
-            "хочу", "надо", "устал", "работа",
-            "вода", "проблем", "помощь", "план",
-        ]
-        if any(marker in text.lower() for marker in markers):
-            mem_id = self.memory.remember(
-                text,
-                kind="ambient",
-                importance=4,
-                source="mic",
-            )
-            self.mind.build_links(mem_id, text)
-            self.journal.append(
-                "ambient.captured",
-                {"text": text[:200]},
-            )
+        """Услышанное остаётся в оперативной памяти (Закон, статья 9).
+
+        Голоса Сим пока не различает, поэтому считает чужим всё. На диск, в память и в
+        журнал слова попадают только после «да» владельца: «listen запомнить <номер>».
+        """
+        if not any(marker in text.lower() for marker in MARKERS):
+            return
+        with self.lock:
+            self._number += 1
+            self._heard.append((self._number, text))
+        # Число, а не слова: журнал нельзя стереть.
+        self.journal.append("ambient.noticed", {"length": len(text)})
+
+    def heard(self):
+        """[(номер, фраза)] — важное на слух, ждёт решения владельца."""
+        with self.lock:
+            return list(self._heard)
+
+    def forget(self, number=None):
+        """Забыть одну фразу или все. Возвращает, сколько забыто."""
+        with self.lock:
+            kept = [] if number is None else [item for item in self._heard if item[0] != number]
+            gone = len(self._heard) - len(kept)
+            self._heard = deque(kept, maxlen=HEARD_LIMIT)
+            return gone
+
+    def take(self, number):
+        """Забрать фразу, чтобы запомнить её по слову владельца; None — такой уже нет."""
+        with self.lock:
+            text = next((phrase for n, phrase in self._heard if n == number), None)
+        if text is not None:
+            self.forget(number)
+        return text

@@ -250,7 +250,7 @@ from core.utils import (  # noqa: E402,F401
 from core.event_journal import EventJournal, JournalIntegrityError  # noqa: E402,F401
 from core.context_bus import ContextBus  # noqa: E402,F401
 from core.permission_gate import PermissionGate  # noqa: E402,F401
-from core.body_registry import Bodies  # noqa: E402,F401
+from core.body_registry import Bodies, this_device  # noqa: E402,F401
 import core.body_registry as _body_registry  # noqa: E402
 _body_registry.set_hardware_body_getter(lambda: BODY)  # late-bound: reads this module's BODY
 from core.agent_profile import AgentProfile  # noqa: E402,F401
@@ -437,6 +437,10 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
     def _init_foundation(self, root):
         """Шаг 1 из 13. Папка данных, флаги остановки, журнал событий."""
         self.root = Path(root); self.root.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.root, 0o700)      # память и ключи — не для других пользователей компьютера
+        except OSError:
+            pass
         self._shutdown_lock = threading.RLock()
         self._shutdown_complete = False
         self._shutdown_event_written = False
@@ -681,7 +685,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         # Keep the authoritative Core capability transitions auditable even
         # when the optional SMSA compatibility facade is disabled.
         self.permissions.add_listener(self._record_security_capability_change)
-        self.bodies = Bodies(self.root / "bodies.json")
+        self.bodies = Bodies(self.root / "bodies.json", default_body=this_device())
         self.bodies.set_lifecycle_authorizer(
             self.permissions.authorize_body_operation
         )
@@ -787,9 +791,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             )
             # Unconfirmed external records remain in the canonical Vault for
             # review/export, but are not eligible for cognitive retrieval.
-            self.memory.set_excluded_memory_ids_provider(
-                self.memory_integrity.pending_ids
-            )
+            # Records changed behind the Symbiont's back are not used either.
+            self.memory.set_excluded_memory_ids_provider(self._untrusted_memory_ids)
         self.memory_integrity_status = self._memory_integrity_status()
 
         # Owner's hybrid rule: records written through the Symbiont's own
@@ -938,6 +941,10 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self._rule_alerts = []
         self._rule_alert_keys = set()
         self.memory.add_record_listener(self._watch_rules)
+        self.memory.add_record_listener(self.mind.aliases.add)
+        if self.mind.shelves is not None:
+            self.memory.add_record_listener(self.mind.shelves.add)
+        self._restore_meaning()
         self.mind.state = self.state
         self.proactive_worker = ProactiveWorker(self.mind, self.journal)
         self.background_lifecycle = (
@@ -947,6 +954,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             self.background_lifecycle.register(
                 "proactive_worker", self.proactive_worker.stop
             )
+            if self.mind.habits is not None:
+                self.background_lifecycle.register("habits", self.mind.habits.stop)
         self.mind._proactive_controller = (
             lambda enabled: self.proactive_worker.start()
             if enabled else self.proactive_worker.stop()
@@ -1595,10 +1604,39 @@ def startup_failure_message(exc, root):
         "  чтобы история и личность не подменились пустыми.",
         f"  Папка данных: {root}",
         f"  Подробности: {text[:300]}",
-        "  Что делать: восстанови папку данных из резервной копии,",
-        "  а повреждённую сохрани отдельно — она может понадобиться для разбора.",
+        "  Что делать: восстанови Сима из копии (файл sim_kopiya_….symtr):",
+        "    python symbiont_core.py --restore-copy <файл>",
+        "  Нынешняя папка при этом не сотрётся, а отодвинется в сторону.",
         "",
     ])
+
+
+def restore_copy(archive, root):
+    """--restore-copy: вернуть Сима из копии, даже если нынешний не запускается."""
+    import getpass
+    from core.utils import terminal_safe
+    try:
+        if root.exists() and any(root.iterdir()):
+            print(f"В {root} уже есть данные. Они не сотрутся: папка будет переименована,")
+            print("а на её место встанет Сим из копии. Всё, что рассказано после копии, останется")
+            print("только в переименованной папке. Сначала закрой Сима, если он запущен.")
+            if input("Продолжить? (да / нет): ").strip().lower() not in ("да", "д", "yes"):
+                print("Отменено, ничего не изменилось.")
+                return
+        passphrase = getpass.getpass("Пароль копии: ")
+        print("Проверяю копию пробным запуском…")
+        manifest, aside = transfer_module.restore_backup(Path(archive).expanduser(), root, passphrase)
+    except (transfer_module.TransferError, OSError) as exc:
+        print(f"[копия] {exc}")
+        print("Нынешняя папка данных не изменена.")
+        raise SystemExit(2)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raise SystemExit(1)
+    print(f"Сим восстановлен из копии от {terminal_safe(str(manifest.get('created_at', '')))[:16]} (UTC).")
+    if aside is not None:
+        print(f"Прежняя папка: {aside}. Не запускай Сима из неё: их станет двое.")
+    print("Запусти: python symbiont_core.py")
 
 
 def main():
@@ -1615,7 +1653,13 @@ def main():
                         help="порт для --web (по умолчанию 8765)")
     parser.add_argument("--import-transfer", default=None,
                         help="загрузить Сима из файла переноса (.symtr) в пустую папку данных")
+    parser.add_argument("--restore-copy", default=None, metavar="ФАЙЛ",
+                        help="восстановить Сима из копии, сделанной командой «копия»")
     args = parser.parse_args()
+
+    if args.restore_copy:
+        restore_copy(args.restore_copy, Path(args.root))
+        return
 
     if args.import_transfer:
         import getpass

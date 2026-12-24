@@ -7,6 +7,7 @@
 
 import pytest
 
+from core.model_talk import FOUND
 from core import empathy as e
 from symbiont_core import Symbiont
 
@@ -35,10 +36,7 @@ class FakeLLM:
 
 
 def related_block(messages):
-    user = messages[1]["content"]
-    if "— Связанные воспоминания —" not in user:
-        return ""
-    return user.split("— Связанные воспоминания —", 1)[1].split("— Новое сообщение —", 1)[0]
+    return messages[0]["content"].partition(f"\n\n{FOUND}")[2]
 
 
 def test_model_never_gets_symbionts_own_replies_as_memories(sym):

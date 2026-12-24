@@ -35,7 +35,8 @@ python3 symbiont_core.py
 
 On the first start it shows a **recovery phrase once**. Write it down on paper and share it with
 no one. Your memory and keys are stored in `symbiont_data/` inside the folder you start it from:
-back it up and never publish it.
+back it up
+with the `копия` command (one encrypted file, checked by a trial start) and never publish it.
 
 Type `help` for commands and `exit` to leave. More in [QUICKSTART.md](QUICKSTART.md).
 
@@ -53,10 +54,35 @@ A remote model is blocked until the owner allows it with `permission allow exter
 ## How memory works
 
 - **The best match comes first.** Results are ranked against the strongest match of the search.
+  Asking questions never makes an unrelated memory heavier.
 - **Old memories fade but do not vanish.** Newer ones come first; a memory that matches your
   question can be found at any age. Principles, preferences and rules do not fade.
-- **The model sees dates.** Up to eight related memories go into the prompt, each with its day,
-  so "yesterday" keeps its meaning. Symbiont's own replies are never passed off as your memories.
+- **The model sees what matched and what is merely nearby.** Up to eight memories go into the
+  prompt, each with its day, so "yesterday" keeps its meaning. Symbiont's own replies are never
+  passed off as your memories.
+- **A partial match is called partial.** Without a model it says "I don't remember exactly, the
+  closest is…" instead of presenting a similar memory as the answer.
+- **The latest word comes first.** If you later said something new about the same thing, Symbiont
+  answers with it and quotes the older one as past. When it is not clear whether the new replaces
+  the old, it names both. Memory keeps both records.
+- **Asking again teaches it.** If it did not understand «топливо» and you ask about «дрова» right
+  after, it checks with you that both mean the same thing and remembers. `слова` lists these lessons
+  and cancels them.
+- **You introduce yourself by talking.** "I'm Marina", "I'm 41", "moved to Gdańsk": later "how old am I",
+  "where do I work" and "what do you know about me" are answered in your own words. A colleague's age or a
+  neighbour's wife never answers for you.
+- **A question needs no question mark.** "where are my keys" is a question, "when my head aches I take a
+  pill" is a story.
+- **It knows who it is.** "Who are you?" is answered by the core, not by the model, so changing the model
+  does not change Symbiont.
+- **It knows what you like, want and still have to do.** You never file anything: "I dream of seeing
+  Lake Baikal" is a goal, "I have to pick up the parcel" is an errand, and "picked it up" takes it off
+  the list (`полки`).
+- **It notices what tends to follow what.** Coffee in the evening, a bad night after it: two separate
+  messages that only time connects. Symbiont compares them with the neighbouring days, says it may be a
+  coincidence, asks once whether to remind you, and obeys the answer (`закономерности`).
+- **Only you are answered from your memory.** A task from another Symbiont is done without it, and
+  nothing in that task becomes your memory or your rule.
 - **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».
 
 ## The idea
@@ -86,7 +112,8 @@ Symbiont is an experiment, built by one person and under active development.
 
 **Known gaps**
 
-- Search does not know synonyms: «собака» will not find «пёс». Search by meaning is next.
+- Search by meaning is new and optional: it needs a word map on disk and still misses many questions
+  asked in other words.
 - A single memory cannot be deleted by command yet, although the Law requires it.
 - The cryptography has not been reviewed by an independent specialist. Do not trust it with real
   money or other people's data.

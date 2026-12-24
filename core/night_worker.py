@@ -4,6 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from core import shelves, talk, word_forms
+
+
+def _is_wish(text):
+    """Незакрытое желание или дело. «Надоело» и «надо же» — не дела; без словаря судим по буквам."""
+    if word_forms.available():
+        return any(reading.shelf in (shelves.GOALS, shelves.TASKS) for reading in shelves.read(text))
+    return any(mark in text.lower() for mark in ("хочу", "надо", "должен", "планирую", "нужно"))
+
 
 class NightWorker:
     def __init__(self, memory, mind, journal, memory_v2=None):
@@ -39,36 +48,36 @@ class NightWorker:
             )
 
         principles = self.memory.principles(5)
-        open_loops = self.memory.open_loops(8)
+        written = self.memory.open_loops(8)
+        # На полках то же самое, но без сделанного: «корм купил» — и дело ушло.
+        open_loops = self.mind.open_tasks(8) if hasattr(self.mind, "open_tasks") else written
         if not mems and not principles and not open_loops: return "Сегодня я ничего не запомнил."
-        diary = [
-            f"• {m.text[:150]}"
-            for m in mems
-            if m.kind in ("dialog", "general", "experience")
-            and getattr(m, "text", None)
-        ]
-        pat = self.mind.notice_words(limit=30, min_count=2)
-        pat_lines = [f"• «{w}» — {c}" for w, c in pat[:5]]
-        emo = self.mind.notice_emotions(limit=30)
-        emo_lines = [f"• {e} — {c}" for e, c in emo[:5]]
-        goals = []
-        for m in mems:
-            if m.kind not in ("dialog", "general", "experience"):
-                continue
-            if not getattr(m, "text", None):
-                continue
-            if any(mk in m.text.lower() for mk in ("хочу", "надо", "должен", "планирую", "нужно")):
-                goals.append(f"• {m.text[:150]}")
-        parts = [f"Разбор дня {today}:", f"\nЗаписей: {len(mems)}"]
-        if principles:
-            parts.append("\nПринципы:"); parts.extend(f"• {m.text[:150]}" for m in principles)
-        if open_loops:
-            parts.append("\nОткрытые задачи:"); parts.extend(f"• {m.text[:150]}" for m in open_loops)
-        if diary: parts.append("\nЧто было:"); parts.extend(diary[:10])
-        if pat_lines: parts.append("\nПовторялось:"); parts.extend(pat_lines)
-        if emo_lines: parts.append("\nЭмоции:"); parts.extend(emo_lines)
-        if goals: parts.append("\nНезавершённое из сегодняшних записей:"); parts.extend(goals[:5])
+        told = [m for m in mems if m.kind in ("dialog", "general", "experience") and getattr(m, "text", None)]
+        pat_lines = [f"• «{w}» — {c}" for w, c in self.mind.notice_words(limit=30, min_count=2)[:5]]
+        emo_lines = [f"• {e} — {c}" for e, c in self.mind.notice_emotions(limit=30)[:5]]
+        still_open = getattr(self.mind, "still_open", lambda record: True)
+        wishes = [m for m in told if _is_wish(m.text) and still_open(m)]
 
+        try:
+            habits = self.mind.habits
+            noticed = [f"• {habits.line(habit)}" for habit in habits.look()[:3]]
+        except Exception:
+            noticed = []            # без закономерностей разбор дня всё равно нужен
+
+        def pages(line):
+            """Разбор дня; line — как показать запись: владельцу просто текст, модели — с подписью, чьи слова."""
+            parts = [f"Разбор дня {today}:", f"\nЗаписей: {len(mems)}"]
+            for title, lines in (("Принципы", [f"• {m.text[:150]}" for m in principles]),
+                                 ("Открытые задачи", [f"• {line(m)}" for m in open_loops]),
+                                 ("Что было", [f"• {line(m)}" for m in told[:10]]),
+                                 ("Повторялось", pat_lines), ("Эмоции", emo_lines),
+                                 ("Замечаю (может быть, совпадение)", noticed),
+                                 ("Незавершённое из сегодняшних записей", [f"• {line(m)}" for m in wishes[:5]])):
+                if lines:
+                    parts += [f"\n{title}:", *lines]
+            return parts
+
+        parts = pages(lambda m: m.text[:150])
         if reflection_result is not None:
             candidate_count = len(reflection_result.candidates)
             accepted_count = (
@@ -89,16 +98,19 @@ class NightWorker:
 
         llm = self.mind.llm
         if llm is not None and llm.is_available():
-            prompt = ("Ты — Symbiont. Разбор дня. Учитывай принципы и открытые задачи. "
+            # Выжимку прочтут потом, без разговора вокруг: «я» и «ты» в ней уже не понять.
+            prompt = (f"Ты — Симбионт и пишешь разбор дня своего владельца. {talk.WHOSE_WORDS} "
+                      "В разборе всегда называй, кто сказал или сделал: «владелец», имя, «врач». "
+                      "Не пиши «я», «ты», «мой», «твой». Учитывай принципы и открытые задачи. "
                       "Выдели важное, повторяющееся и следующий безопасный шаг. 5-7 предложений. "
-                      "Не выдавай предположение за факт.\n\n" + "\n".join(parts))
+                      "Не выдавай предположение за факт.\n\n" + "\n".join(pages(lambda m: talk.signed(m, 150))))
             ans = llm.chat([{"role": "user", "content": prompt}], timeout=120.0)
             if ans: parts.append("\nРазмышление:"); parts.append(ans.strip())
         text = "\n".join(parts)
         self.memory.save_night_report(today, text)
         # Night worker turns explicit unresolved intent into durable open-loop memory.
-        for goal in goals[:5]:
-            clean = goal.lstrip("• ").strip()
-            if clean and not any(clean.lower() in m.text.lower() for m in open_loops):
+        for wish in wishes[:5]:
+            clean = wish.text[:150].lstrip("• ").strip()
+            if clean and not any(clean.lower() in m.text.lower() for m in written):
                 self.memory.remember(clean, kind="open_loop", importance=7, source="night_worker", tags=["night", "open_loop"])
         return text

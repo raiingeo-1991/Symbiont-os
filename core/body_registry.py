@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 
 from core.utils import atomic_write, clamp, now_iso
@@ -21,6 +22,11 @@ def set_hardware_body_getter(getter):
 
 def get_hardware_body():
     return _hardware_body_getter()
+
+def this_device():
+    """Чем стать новому Симу: телефоном — только в Termux, иначе компьютером."""
+    return "phone" if "com.termux" in os.environ.get("PREFIX", "") else "computer"
+
 
 class Bodies:
     def __init__(self, path, default_body="phone"):

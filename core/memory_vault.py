@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
 
 from core import word_forms
-from core.constants import DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST
+from core.asking import is_question
+from core.constants import (
+    DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST, RECALL_LIMIT,
+)
 from core.memory_record import MemoryRecord
 from core.utils import human_ago, now_iso, seconds_ago
 
@@ -296,7 +300,9 @@ class MemoryVault:
     NO_DECAY_KINDS = frozenset({"rule", "principle", "preference"})
 
     def _decay(self, row):
-        try: imp = float(row["importance"]); rc = float(row["recall_count"] or 0) * RECALL_BOOST
+        # Вспоминания прибавляют вес, но не без конца: иначе через месяц разговоров
+        # несколько частых записей перевесили бы любое точное совпадение.
+        try: imp = float(row["importance"]); rc = min(float(row["recall_count"] or 0) * RECALL_BOOST, RECALL_LIMIT)
         except Exception: imp = float(row["importance"]); rc = 0.0
         try:
             if str(row["kind"]).lower() in self.NO_DECAY_KINDS:
@@ -509,7 +515,6 @@ class MemoryVault:
     def _fts_query(self, query):
         # FTS5 MATCH is deliberately built from simple prefix tokens so normal
         # conversational text does not accidentally become FTS syntax.
-        import re
         tokens = re.findall(r"[\w\u0400-\u04ff]{2,}", str(query).lower(), flags=re.UNICODE)
         terms = []
         for token in tokens[:12]:
@@ -517,9 +522,9 @@ class MemoryVault:
             spellings = dict.fromkeys((token, token.replace("ё", "е")))
             stems = [self._search_stem(spelling) for spelling in spellings]
             terms.extend(f'"{stem}"*' for stem in stems)
-            # Формы, которых не находит основа: «ребенок» → «дети», «пес» → «псом».
-            terms.extend(f'"{form}"' for form in word_forms.forms_of(token)
-                         if not form.startswith(tuple(stems)))
+            # Формы того же слова ищем и целиком. Основа «работ» находит и «работаю», и
+            # «на работе», а точная форма поднимает нужное; «ребенок» находит «дети».
+            terms.extend(f'"{form}"' for form in (*spellings, *word_forms.forms_of(token)))
         return " OR ".join(dict.fromkeys(terms))
 
     @staticmethod
@@ -542,19 +547,31 @@ class MemoryVault:
             boost += 5.0
         # A recently recalled memory is more useful, but this stays below the
         # semantic-kind boosts so identity/open-loop memories remain visible.
-        boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, 3.0)
+        boost += min(float(row["recall_count"] or 0) * RECALL_BOOST, RECALL_LIMIT)
         return boost
 
     def search(self, query, limit=MAX_MEMORY_RESULTS, min_weight=DECAY_MIN_WEIGHT, mark=True,
-               exclude_sources=()):
+               exclude_sources=(), exclude_questions=False, also=()):
         """Поиск. mark=False — только чтение: без отметки «вспоминалось» (для предпросмотров).
 
         Угасание меняет только порядок: запись, совпавшая со словами запроса, находится
         всегда, сколько бы ей ни было лет. min_weight отсекает лишь важные записи,
         добавленные без совпадения. exclude_sources — источники, которые не нужны.
+        exclude_questions — без прежних вопросов владельца: «когда отпуск?» похоже на новый
+        вопрос больше, чем сам ответ, и за год такие записи занимают все места.
+        also — ещё слова для поиска: «Ольга», когда спросили про жену.
+
+        Записи, которые подошли к вопросу хотя бы вполовину так же хорошо, как лучшая,
+        идут раньше остальных, и только они отмечаются как вспомненные. Важная, но
+        посторонняя запись может попасть в конец списка, но тяжелее от этого не станет.
         """
         skip_sources = {str(source) for source in exclude_sources}
-        fts_query = self._fts_query(query)
+
+        def unwanted(row):
+            return ((skip_sources and str(row["source"] or "") in skip_sources)
+                    or (exclude_questions and is_question(row["text"])))
+
+        fts_query = self._fts_query(" ".join((str(query), *also)))
         excluded = self.excluded_memory_ids()
         excluded_count = len(excluded)
 
@@ -577,6 +594,7 @@ class MemoryVault:
 
         if self.fts_available and fts_query:
             # FTS remains the primary lexical retrieval path.
+            rows = [row for row in rows if not unwanted(row)]
             candidate_rows = {row["memory_id"]: row for row in rows}
 
             # Persistent fallback candidates are added even when FTS returned
@@ -600,7 +618,7 @@ class MemoryVault:
             for row in candidate_rows.values():
                 if "*" in excluded or row["memory_id"] in excluded:
                     continue
-                if skip_sources and str(row["source"] or "") in skip_sources:
+                if unwanted(row):
                     continue
                 w = self._decay(row)
                 matched = "fts_score" in row.keys()
@@ -616,13 +634,13 @@ class MemoryVault:
                     fts_score = max(0.0, 10.0 * (-raw_bm25) / best_bm25)
 
                 score = fts_score + w + self._ranking_boost(row, query)
-                scored.append((score, row))
+                scored.append((matched and fts_score >= 5.0, score, row))
 
         else:
             for row in rows:
                 if "*" in excluded or row["memory_id"] in excluded:
                     continue
-                if skip_sources and str(row["source"] or "") in skip_sources:
+                if unwanted(row):
                     continue
                 w = self._decay(row)
 
@@ -643,20 +661,48 @@ class MemoryVault:
                     continue
 
                 score = fts_score + w + self._ranking_boost(row, query)
-                scored.append((score, row))
+                scored.append((True, score, row))
 
         scored.sort(
-            key=lambda x: (x[0], x[1]["updated_at"]),
+            key=lambda x: (x[0], x[1], x[2]["updated_at"]),
             reverse=True,
         )
 
         out = []
-        for _, row in scored[:limit]:
-            if mark:
+        for fits, _, row in scored[:limit]:
+            if mark and fits:
                 self.mark_recall(row["memory_id"])
             out.append(self._to_record(row))
 
         return out
+
+    def owner_lines(self, since, until, limit=400):
+        """Что владелец говорил между двумя моментами, по порядку. Правила — не разговор."""
+        excluded = self.excluded_memory_ids()
+        if "*" in excluded:
+            return []
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM memories WHERE created_at >= ? AND created_at <= ? "
+                "AND source = 'human' AND kind != 'rule' ORDER BY created_at, rowid LIMIT ?",
+                (str(since), str(until), int(limit))).fetchall()
+        return [self._to_record(row) for row in rows if row["memory_id"] not in excluded]
+
+    def owner_later(self, words, since, limit=80):
+        """Что владелец говорил после этого момента с теми же словами, самое похожее первым."""
+        excluded = self.excluded_memory_ids()
+        query = self._fts_query(" ".join(words))
+        if "*" in excluded or not query:
+            return []
+        if not self.fts_available:
+            return self.owner_lines(since, "9999", limit=limit * 5)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT m.* FROM memory_fts JOIN memories m ON m.memory_id = memory_fts.memory_id "
+                "WHERE memory_fts MATCH ? AND m.created_at > ? AND m.source = 'human' AND m.kind != 'rule' "
+                "ORDER BY bm25(memory_fts, 0.0, 6.0, 2.5, 1.5, 0.5) LIMIT ?",
+                (query, str(since), int(limit))).fetchall()
+        return [self._to_record(row) for row in rows if row["memory_id"] not in excluded]
 
     def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
         kind = str(kind).strip().lower()
@@ -779,14 +825,66 @@ class MemoryVault:
                             (uuid.uuid4().hex, role, text, now_iso()))
             self.db.commit()
 
+    def conversation_after(self, row):
+        """Разговор с этого места: [(номер строки, кто, текст, когда)]."""
+        with self.lock:
+            return [tuple(found) for found in self.db.execute(
+                "SELECT rowid, role, text, created_at FROM conversations WHERE rowid > ? ORDER BY rowid",
+                (int(row),)).fetchall()]
+
+    def said_after(self, row):
+        """Реплики владельца с этого места: [(номер строки, номер реплики, текст, когда)]."""
+        with self.lock:
+            return [tuple(found) for found in self.db.execute(
+                "SELECT rowid, message_id, text, created_at FROM conversations "
+                "WHERE rowid > ? AND role = 'human' ORDER BY rowid", (int(row),)).fetchall()]
+
+    def said_since(self, moment):
+        """Реплики владельца с этого времени (ISO, UTC): [(текст, когда)]."""
+        with self.lock:
+            return [tuple(found) for found in self.db.execute(
+                "SELECT text, created_at FROM conversations WHERE role = 'human' AND created_at >= ? ORDER BY rowid",
+                (str(moment),)).fetchall()]
+
+    def said_text(self, message_id):
+        """Текст реплики по её номеру или None."""
+        with self.lock:
+            row = self.db.execute("SELECT text FROM conversations WHERE message_id = ?", (str(message_id),)).fetchone()
+        return row[0] if row else None
+
+    def last_answer(self):
+        """Последнее, что сказал Сим."""
+        with self.lock:
+            row = self.db.execute(
+                "SELECT text FROM conversations WHERE role = 'symbiont' ORDER BY rowid DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def find_text(self, text):
+        """Последняя запись владельца с этими словами. Многоточие в конце — текст был обрезан."""
+        text = str(text or "").strip()
+        same, value = ("text LIKE ? ESCAPE '\\'", re.sub(r"([%_\\])", r"\\\1", text[:-1]) + "%") if text.endswith("…") \
+            else ("text = ?", text)
+        with self.lock:
+            row = self.db.execute(
+                f"SELECT * FROM memories WHERE {same} AND source = 'human' ORDER BY created_at DESC LIMIT 1",
+                (value,)).fetchone() if text else None
+        return self._to_record(row) if row is not None else None
+
     def recent_dialogue(self, limit=10):
         with self.lock:
             rows = self.db.execute("SELECT role, text, created_at FROM conversations ORDER BY rowid DESC LIMIT ?", (limit * 2,)).fetchall()
         rows = list(reversed(rows)); lines = []
         for r in rows:
-            if r["role"] == "human": lines.append(f"Оператор: {r['text'][:300]}")
+            if r["role"] == "human": lines.append(f"Владелец: {r['text'][:300]}")
             elif r["role"] == "symbiont": lines.append(f"Симбионт: {r['text'][:300]}")
         return "\n".join(lines)
+
+    def recent_turns(self, limit=12):
+        """Последние реплики разговора по порядку: [(human | symbiont, текст, когда)]."""
+        with self.lock:
+            rows = self.db.execute("SELECT role, text, created_at FROM conversations ORDER BY rowid DESC LIMIT ?",
+                                   (int(limit),)).fetchall()
+        return [(row["role"], row["text"], row["created_at"]) for row in reversed(rows)]
 
     def owner_messages(self, since=None, limit=2000):
         """CD-09: слова владельца из журнала разговора — [(created_at, text)] по времени.

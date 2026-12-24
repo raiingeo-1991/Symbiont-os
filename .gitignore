@@ -1,5 +1,8 @@
 # Symbiont — личные данные. НИКОГДА не коммитить.
 symbiont_data/
+symbiont_data_*/
+*.symtr
+*.symtr.tmp
 data/
 *.sqlite3
 *.log

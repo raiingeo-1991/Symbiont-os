@@ -22,11 +22,15 @@ CORE_VERSION = "11.0"
 ROOT_DIR = Path("symbiont_data")
 MAX_MEMORY_RESULTS = 12
 PROMPT_MEMORIES = 8  # сколько найденных воспоминаний видит модель
+ON_STORY = 3         # а когда владелец рассказывает, а не спрашивает, — столько записей о том же
 DEFAULT_FOOD_BUDGET = 10.0
 CURRENCY = "SYM"
 DECAY_PER_DAY = 0.15
 DECAY_MIN_WEIGHT = 1.5
 RECALL_BOOST = 0.3
+GUESSES = 5  # сколько догадок поиска по смыслу видит модель
+ABOUT_LINES = 12     # «что ты обо мне знаешь?»: столько фраз владельца о себе показать
+RECALL_LIMIT = 3.0  # больше этого частые вспоминания к весу не прибавляют
 DEFAULT_LLM_URL = "http://localhost:11434"
 DEFAULT_LLM_MODEL = "llama3.2"
 LISTEN_MIN_LENGTH = 4
@@ -36,3 +40,9 @@ P2P_TCP_PORT = 51000
 P2P_BROADCAST_INTERVAL = 5.0
 P2P_PEER_TIMEOUT = 30.0
 BATTERY_MIN = 15.0
+
+# Скольким найденным записям показать разговор вокруг них (core/talk.py).
+TALKS = 5
+
+# Сколько перемен подряд проследить: Михаил → Семён → Рустам (core/change.py).
+CHANGES = 3

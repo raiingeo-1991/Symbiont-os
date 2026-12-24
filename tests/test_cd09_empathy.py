@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core import empathy as e
+from core import word_forms
 from core import law
 from core.cognitive_state import CognitiveState
 from core.proactive_worker import ProactiveWorker
@@ -344,6 +345,36 @@ def test_proactive_worker_shows_what_sim_said_once():
         time.sleep(0.01)
     worker.stop()
     assert notice == "[проактивно] Я заметил: … Всё в порядке?"
+
+
+# ============================================================== чьё это чувство
+
+needs_words = pytest.mark.skipif(not word_forms.available(), reason="нужен pymorphy3")
+
+
+@needs_words
+@pytest.mark.parametrize("text", [
+    "Соня заболела", "Кот заболел", "Барсик заболел", "У Кости болит спина", "Маму тошнит", "Соне страшно",
+    "Моя жена устала", "У меня жена заболела", "У Сони плохое настроение", "Тёща простыла", "Дети заболели",
+    "Соня заболела, болит горло", "Кот спал, а Илья заболел", "Он устал", "Ты устал?"])
+def test_other_peoples_feelings_are_not_the_owners(text):
+    assert e.owner_feelings(text) == []
+
+
+@needs_words
+@pytest.mark.parametrize("text,kind", [
+    ("Болит спина", "unwell"), ("Заболел", "unwell"), ("У меня болит голова", "unwell"),
+    ("мы с Соней заболели", "unwell"), ("Кот спал, болит спина", "unwell"), ("устал как собака", "fatigue"),
+    ("устал от тёщи", "fatigue"), ("Боюсь за Соню", "stress"), ("Мне страшно за Костю", "stress"),
+    ("Сосед бесит", "anger"), ("рад за сына", "joy")])
+def test_the_owner_is_heard_even_when_others_are_named(text, kind):
+    assert [f.kind for f in e.owner_feelings(text)] == [kind]
+
+
+@needs_words
+def test_two_people_in_one_phrase():
+    assert [f.kind for f in e.owner_feelings("Соня заболела, а я устал")] == ["fatigue"]
+    assert [f.kind for f in e.owner_feelings("Соня заболела, я переживаю")] == ["stress"]
 
 
 # ============================================================== модель знает о чувстве

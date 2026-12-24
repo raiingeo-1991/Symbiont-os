@@ -161,6 +161,9 @@ class IntegrationChainProbe:
         if self.service_rules is None or not isinstance(threshold, dict):
             add(cid, None, TransitionStatus.NOT_APPLICABLE, "NO_SERVICE_OR_THRESHOLD")
             return
+        if not self.service_rules.is_approved() and not getattr(self.income, "entries", None):
+            add(cid, None, TransitionStatus.NOT_APPLICABLE, "SERVICE_NOT_IN_USE")   # у нового Сима — всегда
+            return
         service = self.service_rules.get().get("currency")
         if threshold.get("currency") == service:
             add(cid, None, TransitionStatus.PASS, "SAME_CURRENCY", currency=service)

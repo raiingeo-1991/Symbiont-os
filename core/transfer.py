@@ -10,6 +10,13 @@
     проверка пароля и целостности → распаковка в пустую папку данных →
     новое устройство становится главным, старое записано как переданное.
 
+Резервная копия — тот же файл, но Сим продолжает работать здесь:
+    создание    export_symbiont(..., purpose="backup") под замками памяти и журнала
+    проверка    check_backup: файл расшифровывается, и Сим из него по-настоящему
+                запускается во временной папке отдельным процессом
+    восстановление  python symbiont_core.py --restore-copy <файл>
+                прежняя папка не стирается, а отодвигается в сторону
+
 Шифрование — только стандартная библиотека Python (на телефоне и ноутбуке
 нет общих криптобиблиотек):
     ключи      PBKDF2-HMAC-SHA256(пароль, соль), 300 000 итераций → 64 байта
@@ -20,6 +27,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import io
@@ -28,8 +36,11 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import uuid
 from pathlib import Path, PurePosixPath
 
@@ -46,6 +57,9 @@ MAX_ARCHIVE_BYTES = 2_000_000_000
 # Не переносятся: блокировки, временные файлы, старые выгрузки, сами маркеры.
 SKIP_SUFFIXES = (".lock", ".tmp")
 SKIP_NAMES = {MARKER_OUT, MARKER_IN, "sync_export.json"}
+LAST_BACKUP = "last_backup.json"
+TRANSFER, BACKUP = "transfer", "backup"
+CHECK_SECONDS = 600
 
 
 class TransferError(RuntimeError):
@@ -83,9 +97,9 @@ def encrypt(plaintext: bytes, passphrase: str, iterations: int = PBKDF2_ITERATIO
 
 
 def decrypt(blob: bytes, passphrase: str) -> bytes:
-    bad = TransferError("Неверный пароль или файл переноса повреждён")
+    bad = TransferError("Неверный пароль или файл повреждён")
     if not blob.startswith(MAGIC) or len(blob) < len(MAGIC) + 40:
-        raise TransferError("Это не файл переноса симбионта")
+        raise TransferError("Это не файл переноса симбионта и не его копия")
     rest = blob[len(MAGIC):]
     nl = rest.find(b"\n")
     if nl < 0 or nl > 1000:
@@ -108,7 +122,7 @@ def decrypt(blob: bytes, passphrase: str) -> bytes:
 
 def check_passphrase(passphrase):
     if not isinstance(passphrase, str) or len(passphrase) < MIN_PASSPHRASE:
-        raise TransferError(f"Пароль переноса — не короче {MIN_PASSPHRASE} символов")
+        raise TransferError(f"Пароль — не короче {MIN_PASSPHRASE} символов")
 
 
 # ------------------------------------------------------------------ export
@@ -157,8 +171,12 @@ def _snapshot_dir(root: Path, staging: Path):
     return files
 
 
-def export_symbiont(root, out_path, passphrase, *, symbiont_id="", device_id=""):
-    """Выгрузить папку данных в зашифрованный файл. Возвращает манифест."""
+def export_symbiont(root, out_path, passphrase, *, symbiont_id="", device_id="",
+                    purpose=TRANSFER, locked=None):
+    """Выгрузить папку данных в зашифрованный файл. Возвращает манифест.
+
+    locked — замок, под которым снимается копия: чтобы между файлами ничего не дописали.
+    """
     check_passphrase(passphrase)
     root, out_path = Path(root), Path(out_path)
     if not root.is_dir():
@@ -170,10 +188,11 @@ def export_symbiont(root, out_path, passphrase, *, symbiont_id="", device_id="")
     with tempfile.TemporaryDirectory() as tmp:
         staging = Path(tmp) / "data"
         staging.mkdir()
-        files = _snapshot_dir(root, staging)
+        with locked or contextlib.nullcontext():
+            files = _snapshot_dir(root, staging)
         manifest = {
             "format": FORMAT_VERSION, "symbiont_id": symbiont_id, "source_device": device_id,
-            "created_at": now_iso(), "files": files,
+            "created_at": now_iso(), "files": files, "purpose": purpose,
         }
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -186,8 +205,16 @@ def export_symbiont(root, out_path, passphrase, *, symbiont_id="", device_id="")
         blob = encrypt(buf.getvalue(), passphrase)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
-    tmp_out.write_bytes(blob)
-    os.replace(tmp_out, out_path)
+    try:
+        fd = os.open(tmp_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(blob)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_out, out_path)
+    except OSError as exc:
+        tmp_out.unlink(missing_ok=True)
+        raise TransferError(f"Файл не записан: {exc}") from exc
     manifest["archive_sha256"] = hashlib.sha256(blob).hexdigest()
     manifest["archive"] = str(out_path)
     return manifest
@@ -234,59 +261,158 @@ def _root_is_empty(root: Path) -> bool:
 
 def import_symbiont(archive, root, passphrase):
     """Распаковать перенос в ПУСТУЮ папку данных. Возвращает манифест."""
-    archive, root = Path(archive), Path(root)
-    if not archive.is_file():
-        raise TransferError(f"Файл переноса не найден: {archive}")
-    if archive.stat().st_size > MAX_ARCHIVE_BYTES:
-        raise TransferError("Файл переноса слишком большой")
+    root = Path(root)
     if not _root_is_empty(root):
         raise TransferError(
             f"Папка данных {root} не пустая — здесь уже есть симбионт. "
             f"Переименуй её (например, в {root.name}_old) и повтори.")
-    plain = decrypt(archive.read_bytes(), passphrase)
-
     with tempfile.TemporaryDirectory(dir=str(root.parent if root.parent.exists() else ".")) as tmp:
         staging = Path(tmp) / "data"
-        staging.mkdir()
-        try:
-            tar = tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz")
-        except tarfile.TarError as exc:
-            raise TransferError("Архив внутри файла повреждён") from exc
-        with tar:
-            manifest = None
-            for member in tar.getmembers():
-                path = _safe_member(member.name)
-                if not (member.isfile() or member.isdir()):
-                    raise TransferError(f"В архиве недопустимый объект: {member.name}")
-                if member.name == MANIFEST:
-                    manifest = json.loads(tar.extractfile(member).read().decode("utf-8"))
-                    continue
-                if path.parts[0] != "data" or member.isdir():
-                    continue
-                dst = staging.joinpath(*path.parts[1:])
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                with tar.extractfile(member) as src, dst.open("wb") as out:
-                    shutil.copyfileobj(src, out)
-        if not isinstance(manifest, dict) or manifest.get("format") != FORMAT_VERSION:
-            raise TransferError("В архиве нет описания переноса")
-        expected = {f["path"]: f for f in manifest.get("files", [])}
-        found = {p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file()}
-        if found != set(expected):
-            raise TransferError("Состав архива не совпадает с описанием — перенос остановлен")
-        for rel, item in expected.items():
-            if _sha256_file(staging / rel) != item["sha256"]:
-                raise TransferError(f"Файл {rel} повреждён — перенос остановлен")
-
-        _take_over_primary(staging, manifest)
-        atomic_write(staging / MARKER_IN, json.dumps({
-            "at": now_iso(), "from_device": manifest.get("source_device", ""),
-            "exported_at": manifest.get("created_at", ""), "files": len(expected),
-            "journaled": False,
-        }, ensure_ascii=False, indent=2))
+        manifest = _unpack(archive, passphrase, staging)
+        _settle(staging, manifest)
         if root.exists():
             root.rmdir()
         shutil.move(str(staging), str(root))
     return manifest
+
+
+def _unpack(archive, passphrase, staging: Path):
+    """Расшифровать файл и сверить каждый файл внутри с описанием. Возвращает манифест."""
+    archive = Path(archive)
+    if not archive.is_file():
+        raise TransferError(f"Файл не найден: {archive}")
+    if archive.stat().st_size > MAX_ARCHIVE_BYTES:
+        raise TransferError("Файл переноса слишком большой")
+    plain = decrypt(archive.read_bytes(), passphrase)
+    staging.mkdir()
+    try:
+        tar = tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz")
+    except tarfile.TarError as exc:
+        raise TransferError("Архив внутри файла повреждён") from exc
+    with tar:
+        manifest = None
+        for member in tar.getmembers():
+            path = _safe_member(member.name)
+            if not (member.isfile() or member.isdir()):
+                raise TransferError(f"В архиве недопустимый объект: {member.name}")
+            if member.name == MANIFEST:
+                manifest = json.loads(tar.extractfile(member).read().decode("utf-8"))
+                continue
+            if path.parts[0] != "data" or member.isdir():
+                continue
+            dst = staging.joinpath(*path.parts[1:])
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with tar.extractfile(member) as src, dst.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    if not isinstance(manifest, dict) or manifest.get("format") != FORMAT_VERSION:
+        raise TransferError("В архиве нет описания переноса")
+    expected = {f["path"]: f for f in manifest.get("files", [])}
+    found = {p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_file()}
+    if found != set(expected):
+        raise TransferError("Состав архива не совпадает с описанием — остановлено")
+    for rel, item in expected.items():
+        if _sha256_file(staging / rel) != item["sha256"]:
+            raise TransferError(f"Файл {rel} повреждён — остановлено")
+    return manifest
+
+
+def _settle(staging: Path, manifest):
+    """Распакованный Сим становится главным на этом устройстве."""
+    _take_over_primary(staging, manifest)
+    atomic_write(staging / MARKER_IN, json.dumps({
+        "at": now_iso(), "from_device": manifest.get("source_device", ""),
+        "exported_at": manifest.get("created_at", ""), "files": len(manifest["files"]),
+        "purpose": manifest.get("purpose", TRANSFER), "journaled": False,
+    }, ensure_ascii=False, indent=2))
+
+
+# ------------------------------------------------------------------ резервная копия
+
+# Отдельный процесс: проверка не должна задеть работающего Сима.
+_START = """
+import contextlib, io, json, sys
+sys.path.insert(0, sys.argv[1])
+import symbiont_core as core
+with contextlib.redirect_stdout(io.StringIO()):
+    sym = core.Symbiont(root=core.Path(sys.argv[2]), show_recovery_phrase=False)
+try:
+    valid, events = sym.journal.verify()
+    print(json.dumps({"symbiont_id": sym.identity.id(), "memories": sym.memory.count(),
+                      "journal": bool(valid), "events": events, "faults": sym.startup_faults()}))
+finally:
+    sym.close()
+"""
+
+
+def _start_once(root: Path):
+    """Запустить Сима из папки и сразу остановить: что он помнит и цел ли."""
+    project = Path(__file__).resolve().parents[1]
+    try:
+        done = subprocess.run([sys.executable, "-c", _START, str(project), str(root)], cwd=str(project),
+                              capture_output=True, text=True, encoding="utf-8", timeout=CHECK_SECONDS)
+        found = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        raise TransferError(f"Пробный запуск не удался: {type(exc).__name__}") from exc
+    if found is None:
+        reason = (done.stderr.strip().splitlines() or ["причина неизвестна"])[-1]
+        raise TransferError(f"Сим из этого файла не запускается: {reason[:300]}")
+    if not found["journal"]:
+        raise TransferError("В этом файле нарушен журнал событий")
+    return found
+
+
+def check_backup(archive, passphrase):
+    """Доказать, что из файла можно восстановиться. Ничего не меняет.
+
+    Возвращает {created_at, purpose, files, symbiont_id, memories, events, faults}."""
+    with tempfile.TemporaryDirectory() as tmp:
+        staging = Path(tmp) / "data"
+        manifest = _unpack(archive, passphrase, staging)
+        found = _start_once(staging)
+    if manifest.get("symbiont_id") and manifest["symbiont_id"] != found["symbiont_id"]:
+        raise TransferError("Личность в файле не совпадает с описанием")
+    return {"created_at": manifest.get("created_at", ""), "files": len(manifest["files"]),
+            "purpose": manifest.get("purpose", TRANSFER), **found}
+
+
+def restore_backup(archive, root, passphrase):
+    """Поставить Сима из файла на место root. Возвращает (манифест, куда отодвинута прежняя папка).
+
+    Прежняя папка не стирается и трогается последней: пока файл не расшифрован и Сим
+    из него не запустился, всё остаётся как было."""
+    root = Path(root).absolute()
+    parent = root.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    check_backup(archive, passphrase)
+    aside = None
+    with tempfile.TemporaryDirectory(dir=str(parent)) as tmp:
+        staging = Path(tmp) / "data"
+        manifest = _unpack(archive, passphrase, staging)
+        _settle(staging, manifest)
+        if not _root_is_empty(root):
+            stamp, number = time.strftime("%Y%m%d_%H%M%S"), 0
+            aside = parent / f"{root.name}_prezhnyaya_{stamp}"
+            while aside.exists():
+                number += 1
+                aside = parent / f"{root.name}_prezhnyaya_{stamp}_{number}"
+            os.rename(root, aside)
+        elif root.exists():
+            root.rmdir()
+        try:
+            os.rename(staging, root)
+        except OSError as exc:
+            if aside is not None:
+                os.rename(aside, root)
+            raise TransferError(f"Не удалось поставить копию на место: {exc}") from exc
+    return manifest, aside
+
+
+def last_backup(root):
+    try:
+        data = json.loads((Path(root) / LAST_BACKUP).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
 def _take_over_primary(staging: Path, manifest):
@@ -299,10 +425,12 @@ def _take_over_primary(staging: Path, manifest):
     old = data.get("this_device_id") or manifest.get("source_device") or "?"
     new = uuid.uuid4().hex[:10]
     devices = data.setdefault("devices", {})
+    backup = manifest.get("purpose") == BACKUP
     if old in devices:
-        devices[old]["label"] = f"{devices[old].get('label', old)} (передан)"
+        devices[old]["label"] = (f"{devices[old].get('label', old)} "
+                                 f"({'до восстановления' if backup else 'передан'})")
         devices[old]["transferred_at"] = now_iso()
-    devices[new] = {"label": "получен переносом", "first_seen": now_iso(), "last_seen": now_iso()}
+    devices[new] = {"label": "восстановлен из копии" if backup else "получен переносом", "first_seen": now_iso(), "last_seen": now_iso()}
     data["this_device_id"] = new
     data["primary_device_id"] = new
     atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))

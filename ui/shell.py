@@ -12,8 +12,10 @@ set_hardware_body_getter в core/body_registry.py.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -29,11 +31,12 @@ from core.constants import (
 )
 from core.draft_tool import DraftError, translate_draft
 from core.income_ledger import IncomeLedgerError, format_amount, parse_amount
+from core.local_reasoning import short_time
 from core.mandates import MandateError
 from core.onboarding import Onboarding, extract_name, style_for
 from core.service_rules import ServiceRulesError
 from core.utils import (
-    atomic_write, clean_input, human_ago, seconds_ago, terminal_safe, unix_time,
+    atomic_write, clean_input, erase_whole_letters, human_ago, seconds_ago, terminal_safe, unix_time, whole_text,
 )
 from core.work import STATUS_RU as WORK_STATUS_RU, WorkError
 
@@ -128,9 +131,17 @@ class Shell:
         'свидетель': "_cmd_witness",
         'witness': "_cmd_witness",
         'memory2': "_cmd_memory_v2",
+        'смысл': "_cmd_meaning",
+        'слова': "_cmd_own_words",
+        'закономерности': "_cmd_habits",
+        'полки': "_cmd_shelves",
+        'печать': "_cmd_seal",
+        'meaning': "_cmd_meaning",
         'mandate': "_cmd_mandate",
         'service': "_cmd_service",
         'перенос': "_cmd_transfer",
+        'копия': "_cmd_backup",
+        'backup': "_cmd_backup",
         'transfer': "_cmd_transfer",
         'work': "_cmd_work",
         'threshold': "_cmd_threshold",
@@ -194,9 +205,14 @@ class Shell:
         print(f" Тело: {self.sym.bodies.active()} | Батарея: {battery_text}")
         llm = self.sym.llm_status()
         if llm.get("enabled") and llm.get("available"):
-            print(f" LLM: {llm['name']} / {llm.get('model', '?')}")
+            from urllib.parse import urlparse
+            local = self.sym._llm_is_local_url(llm.get("url", ""))
+            print(f" LLM: {llm.get('model', '?')}, " + ("местная: разговоры не покидают устройство" if local
+                                                         else f"удалённая ({urlparse(llm.get('url', '')).hostname})"))
         else:
             print(" LLM: не подключён (llm on)")
+        meaning = self.sym.meaning_status()
+        print(" Поиск по смыслу: " + ("включён" if meaning["enabled"] else meaning["error"] or "выключен (смысл)"))
         print(f" P2P: {len(self.sym.peers.alive())} пиров")
         print(f" Слушание: {'вкл' if self.sym.listener.is_active() else 'выкл'}"
               f" | Проактивность: {'вкл' if self.sym.mind.proactive else 'выкл'}")
@@ -210,6 +226,7 @@ class Shell:
         return False
 
     def run(self):
+        erase_whole_letters()
         try:
             self.banner()
             for fault in self.sym.startup_faults():
@@ -252,18 +269,23 @@ class Shell:
             if not last and self.sym.memory.count() > 3:
                 print("  [Напиши 'night' — разберу накопленное.]\n")
         except Exception: pass
+        if self.sym.memory_integrity_status.get("status") == "BASELINE_MISSING" and self.sym.memory.count() > 3:
+            print("[память] без печати: подмену записей я не замечу. Поставить: печать")
+
+    _carried = ""       # сказано вместо ответа «да / позже»: разобрать как обычную реплику
 
     def _input_loop(self):
         while True:
-            try: raw = input("> ").strip()
+            try: raw = self._carried or input("> ").strip()
             except (EOFError, KeyboardInterrupt): print(); break
+            self._carried = ""
             cleaned = clean_input(raw)
             if not cleaned: continue
-            if self.sym.listener.is_active(): self.sym.listener.feed(cleaned)
             self._show_immunity_alerts()
             try:
                 if not self.execute(cleaned): break
                 self._show_rule_alerts()
+                self._show_heard()
             except Exception as exc:
                 print(f"[error] {exc}")
 
@@ -369,10 +391,13 @@ class Shell:
 
     def _ask_owner(self, question):
         try:
-            return input(f"{self.sym.profile.name()}: {question}\n> ")
+            return whole_text(input(f"{self.sym.profile.name()}: {question}\n> "))
         except (EOFError, KeyboardInterrupt):
             print()
             return "стоп"
+
+    NOT_NOW = frozenset({"", "позже", "потом", "нет", "не", "н", "не сейчас", "пропустить", "пропуск",
+                         "стоп", "хватит", "no", "skip", "stop", "later"})
 
     def _offer_onboarding(self):
         """При первой встрече предложить знакомство один раз, без давления (Закон, ст. 4)."""
@@ -390,6 +415,9 @@ class Shell:
             self._cmd_onboarding("")
         else:
             self._say_as_sim("Хорошо. Когда захочешь — напиши «знакомство».")
+            said = str(answer).strip()
+            if said.lower().strip(" .!") not in self.NOT_NOW:
+                self._carried = said
 
     def _offer_name_fix(self, interactive=None):
         """Имя, сохранённое целой фразой («меня зовут Мамед») до появления
@@ -583,6 +611,18 @@ class Shell:
             return self._cmd_pgi_joint_map(module="pgi.sandbox.fuzz", title="перебор сбоев по стыкам")
         if sub in ("attacks", "атаки"):
             return self._cmd_pgi_joint_map(module="pgi.sandbox.attacks", title="полигон атак")
+        if sub.split(" ", 1)[0] in ("life", "жизнь"):
+            days = sub.partition(" ")[2].strip() or "30"
+            if not days.isdigit() or int(days) < 3:
+                print("Usage: pgi жизнь [дней, не меньше 3]"); return True
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.life", title="полигон жизни",
+                                           args=("--days", days))
+        if sub.split(" ", 1)[0] in ("talk", "речь"):
+            days = sub.partition(" ")[2].strip() or "30"
+            if not days.isdigit() or int(days) < 14:
+                print("Usage: pgi речь [дней, не меньше 14]"); return True
+            return self._cmd_pgi_joint_map(module="pgi.sandbox.talk", title="полигон живой речи",
+                                           args=("--days", days))
         if sub.split(" ", 1)[0] in ("drill", "учения", "risk", "риск"):
             return self._cmd_pgi_drill((arg or "").strip())
         if sub in ("all", "всё", "все"):
@@ -591,7 +631,7 @@ class Shell:
             return self._cmd_pgi_validate((arg or "").strip().split(" ", 1)[1:] or [""])
         if sub:
             print("Usage: pgi | pgi transition | pgi forecast | pgi learning | "
-                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi атаки | pgi учения [стоп|старт] | pgi риск принять|отозвать <ID> [причина] | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
+                  "pgi immune | pgi continuity | pgi permissions | pgi стыки | pgi полигон | pgi карта | pgi перебор | pgi атаки | pgi жизнь [дней] | pgi речь [дней] | pgi учения [стоп|старт] | pgi риск принять|отозвать <ID> [причина] | pgi режимы | pgi переключатели | pgi all | pgi validate <proposal.json>")
             return True
         if _core.SymbiontPGIAdapter is None:
             print("[PGI] Адаптер недоступен. Проверь PYTHONPATH.")
@@ -1093,12 +1133,12 @@ class Shell:
             print("  Журнал ушёл вперёд, пока свидетель был выключен. Принять: свидетель принять")
         return True
 
-    def _cmd_pgi_joint_map(self, module="pgi.sandbox.joints", title="карта стыков"):
+    def _cmd_pgi_joint_map(self, module="pgi.sandbox.joints", title="карта стыков", args=()):
         """Карта стыков / перебор сбоев — в отдельном процессе (подмена файловых вызовов)."""
         import subprocess
         print(f"[PGI] {title.capitalize()}: работаю в отдельном процессе…")
         try:
-            done = subprocess.run([sys.executable, "-m", module],
+            done = subprocess.run([sys.executable, "-m", module, *args],
                                   cwd=str(Path(_core.__file__).resolve().parent),
                                   capture_output=True, text=True, timeout=900)
         except Exception as exc:
@@ -1260,6 +1300,25 @@ class Shell:
               " | memory-integrity seal [confirm] | memory-integrity upgrade confirm")
         return True
 
+    def _cmd_seal(self, arg):
+        """Одно слово вместо двух команд memory-integrity: эталон и печать."""
+        if (arg or "").strip():
+            return self._converse(f"печать {arg}")      # «печать стоит в паспорте» — разговор
+        state = self.sym._memory_integrity_status()
+        if state.get("status") != "BASELINE_MISSING":
+            sealed = (state.get("seal") or {}).get("status")
+            return self._cmd_memory_seal(confirm=sealed == "UNSEALED")
+        print("Печать запоминает отпечаток каждой записи. Если кто-то поменяет память в обход меня,")
+        print("я скажу об этом при запуске и не буду отвечать по изменённым записям.")
+        answer = self._ask_owner("Запечатать память такой, какая она сейчас? (да / нет)")
+        if str(answer).strip().lower() not in ("да", "д", "yes"):
+            print("Не запечатано. Ничего не изменено."); return True
+        try:
+            self.sym.create_memory_integrity_baseline()
+        except Exception as exc:
+            print(f"Не удалось: {type(exc).__name__}: {exc}"); return True
+        return self._cmd_memory_seal(confirm=True)
+
     def _cmd_memory_seal(self, confirm):
         state = self.sym._memory_integrity_status()
         seal = state.get("seal") or {}
@@ -1304,6 +1363,17 @@ class Shell:
         print("Подделку отпечатков без ключа Сим теперь заметит. Статус: "
               + str(self.sym.memory_integrity_status.get("status")))
         return True
+
+    _heard_shown = 0
+
+    def _show_heard(self):
+        """Сказать о новом услышанном один раз; решает владелец."""
+        listener = getattr(self.sym, "listener", None)
+        heard = listener.heard() if hasattr(listener, "heard") else []
+        fresh = [item for item in heard if item[0] > self._heard_shown]
+        if fresh:
+            self._heard_shown = fresh[-1][0]
+            print(f"[слушание] похоже на важное: {len(fresh)}. Посмотреть: listen услышанное")
 
     def _show_rule_alerts(self):
         pop = getattr(self.sym, "pop_rule_alerts", None)
@@ -1640,6 +1710,7 @@ class Shell:
             top = links[0]
             print(f"\n  [связь: «{top['with'].text[:50]}», "
                   f"общее: {', '.join(top['common'][:3])}]")
+        if result.get("model_note"): print(f"\n  [{result['model_note']}]")
         print(f"\n  [источник: {result['source']}]"); print(); return True
 
     def _cmd_remember(self, arg):
@@ -1774,13 +1845,30 @@ class Shell:
 
     def _cmd_listen_ambient(self, arg):
         a = arg.strip().lower()
+        word, _, rest = a.partition(" ")
+        if word in ("услышанное", "heard"):
+            heard = self.sym.listener.heard()
+            for number, text in heard:
+                print(f"  {number}. {terminal_safe(text)}")
+            print("Запомнить: listen запомнить <номер>. Забыть: listen забыть [номер].\n" if heard
+                  else "Ничего не жду.\n")
+            return True
+        if word in ("запомнить", "remember", "забыть", "forget") and (rest.isdigit() or not rest):
+            if word in ("забыть", "forget"):
+                print(f"Забыто: {self.sym.listener.forget(int(rest) if rest else None)}.\n"); return True
+            text = self.sym.listener.take(int(rest)) if rest else None
+            if text is None:
+                print("Нет фразы с таким номером: listen услышанное.\n"); return True
+            self.sym.remember_heard(text)
+            print("Запомнил как услышанное, не как твои слова.\n"); return True
         if a in ("on", ""):
-            self.sym.listener.start(); self.sym.permissions.allow("ambient_listen")
-            print("Слушание включено.\n"); return True
+            self.sym.permissions.allow("ambient_listen"); self.sym.listener.start()
+            print("Слушание включено. Услышанное держу только в оперативной памяти; запомню, если скажешь.")
+            print("Настоящий микрофон к слушанию пока не подключён; разово: «услышь».\n"); return True
         if a == "off":
             self.sym.listener.stop(); self.sym.permissions.deny("ambient_listen")
             print("Слушание выключено.\n"); return True
-        print("listen on | listen off"); return True
+        print("listen on | off | услышанное | запомнить <номер> | забыть [номер]"); return True
 
     def _cmd_llm(self, arg):
         a = arg.strip().lower()
@@ -1803,10 +1891,13 @@ class Shell:
                 if self.sym.llm_provider is None:
                     print("LLM не подключён."); return True
                 print(json.dumps(self.sym._llm_settings(), ensure_ascii=False, indent=2)); return True
-            if len(parts) != 3 or parts[1].lower() not in ("max_tokens", "temperature"):
-                print("llm настройка [max_tokens <число> | temperature <число>]"); return True
+            if len(parts) != 3 or parts[1].lower() not in ("max_tokens", "temperature", "думать"):
+                print("llm настройка [max_tokens <число> | temperature <число> | думать да/нет]"); return True
             try:
-                if parts[1].lower() == "max_tokens":
+                if parts[1].lower() == "думать":
+                    if parts[2].lower() not in ("да", "нет"): raise ValueError("думать да или думать нет")
+                    settings = self.sym.llm_configure(thinking=parts[2].lower() == "да")
+                elif parts[1].lower() == "max_tokens":
                     settings = self.sym.llm_configure(max_tokens=int(parts[2]))
                 else:
                     settings = self.sym.llm_configure(temperature=float(parts[2].replace(",", ".")))
@@ -1818,7 +1909,8 @@ class Shell:
             if self.sym.llm_provider is None: print("LLM не подключён."); return True
             m = self.sym.llm_provider.list_models(); print("Модели:", m if m else "(нет)"); return True
         print("llm [status | on <url> <model> [ключ=ПЕРЕМЕННАЯ] | off | models | "
-              "настройка [max_tokens N | temperature T]]"); return True
+              "настройка [max_tokens N | temperature T | думать да/нет]]\n"
+              "Подумать дольше над одним вопросом: начни его со слова «Подумай»."); return True
 
     def _cmd_name(self, arg):
         if not arg: print(f"Имя: {self.sym.profile.name()}"); return True
@@ -2436,6 +2528,104 @@ class Shell:
 Как платить клиенту, пиши сам здесь, в Термуксе (не в чате с ИИ):
   сервис настроить payment_instructions BLIK на номер …"""
 
+    def _cmd_meaning(self, arg):
+        """Поиск по смыслу: владелец даёт файл карты слов, память никуда не уходит."""
+        arg = (arg or "").strip()
+        if arg.lower() in ("выкл", "off"):
+            print("Поиск по смыслу выключен.\n" if self.sym.meaning_disable() else "Он и не был включён.\n")
+            return True
+        if arg and not (arg.lower().endswith(".tar") or "/" in arg or "\\" in arg):
+            return self._converse(f"смысл {arg}")       # «смысл жизни в чём?» — разговор, а не файл
+        if arg:
+            try:
+                self.sym.meaning_enable(arg)
+            except (OSError, ValueError) as exc:
+                print(f"Не вышло: {exc}\n"); return True
+        status = self.sym.meaning_status()
+        if status["enabled"]:
+            print(f"Поиск по смыслу включён: {status['map']}, слов {status['words']}. "
+                  "Найденное так — догадка.\n")
+        else:
+            print((status["error"] or "Поиск по смыслу выключен.") + "\n"
+                  "Включить: смысл <файл карты слов>. Где взять — в QUICKSTART.md.\n")
+        return True
+
+    def _cmd_own_words(self, arg):
+        """Чему владелец научил, переспрашивая: «топливо» — это дрова. Любой урок можно отменить."""
+        arg = (arg or "").strip()
+        words = self.sym.mind.own_words
+        cancel = re.fullmatch(r"забы(?:ть|дь)\s+(\d+)", arg.lower())
+        if arg and not cancel:
+            return self._converse(f"слова {arg}")       # «слова песни помнишь?» — разговор
+        if cancel:
+            lesson = words.forget(int(cancel[1]))
+            print(f"Забыл: «{lesson.own}» больше не ведёт к «{lesson.text}».\n" if lesson
+                  else "Такого номера нет. Список: слова\n")
+            return True
+        lessons = words.taught()
+        if not lessons:
+            print("Пока ничему не научил. Если я не понял вопрос, спроси то же проще: я запомню, "
+                  "что это одно и то же.\n")
+            return True
+        print("Твои слова, которые я выучил:")
+        for number, lesson in enumerate(lessons, 1):
+            print(f"  {number}. «{lesson.own}» — это про «{lesson.text}»" + ("" if lesson.confirmed else " (догадался сам)"))
+        print("Отменить урок: слова забыть <номер>\n")
+        return True
+
+    def _cmd_shelves(self, arg):
+        """Что Сим понял из разговора: кто владелец, что любит, чего хочет и что ему надо сделать."""
+        from core.shelves import SHELVES
+        shelves = self.sym.mind.shelves
+        arg = (arg or "").strip().lower()
+        hide = re.fullmatch(r"убрать\s+(\d+)", arg)
+        if arg and not hide:
+            return self._converse(f"полки {arg}")
+        # «Двое детей, сын и дочка» — одна фраза, хотя сказано в ней о троих.
+        items = list({(shelf, item.record.memory_id): item for shelf in SHELVES for item in shelves.on(shelf)}.values())
+        if hide:
+            number = int(hide[1])
+            if 1 <= number <= len(items):
+                shelves.hide(items[number - 1])
+                print(f"Убрал с полки: «{items[number - 1].text}». В памяти запись осталась.\n")
+            else:
+                print("Такого номера нет. Список: полки\n")
+            return True
+        if not items:
+            print("Полки пусты. Рассказывай о себе, что любишь, чего хочешь и что надо сделать: я пойму сам.\n")
+            return True
+        shelf = None
+        for number, item in enumerate(items, 1):
+            if item.shelf != shelf:
+                shelf = item.shelf
+                print(f"{shelf.capitalize()}:")
+            print(f"  {number}. «{item.text}»")
+        print("Убрать лишнее: полки убрать <номер>. Сделанное уйдёт само, когда расскажешь.\n")
+        return True
+
+    def _cmd_habits(self, arg):
+        """Что у владельца обычно бывает после чего; о чём напоминать, решает он."""
+        habits = self.sym.mind.habits
+        choice = re.fullmatch(r"(да|нет)\s+(\d+)", (arg or "").strip().lower())
+        if arg and not choice:
+            return self._converse(f"закономерности {arg}")
+        if choice:
+            habit = habits.decide(int(choice[2]), remind=choice[1] == "да")
+            print("Такого номера нет. Список: закономерности\n" if habit is None
+                  else "Хорошо, напомню.\n" if choice[1] == "да" else "Понял, больше об этом не заговорю.\n")
+            return True
+        habits.look()
+        listed = habits.listed()
+        if not listed:
+            print("Пока ничего не заметил. Чтобы судить, нужно хотя бы четыре похожих случая в разные дни.\n")
+            return True
+        said = {"да": " (напоминаю)", "нет": " (молчу)"}
+        print("Что я замечаю по твоим рассказам. Это может быть и совпадение:")
+        for number, (habit, answer) in enumerate(listed, 1):
+            print(f"  {number}. {habits.line(habit)}{said.get(answer, '')}")
+        print("Напоминать: закономерности да <номер>. Больше не говорить: закономерности нет <номер>\n")
+        return True
+
     def _cmd_memory_v2(self, arg):
         """Предпросмотр Memory V2 на настоящей памяти. Ничего не записывает."""
         try:
@@ -2772,11 +2962,11 @@ class Shell:
             print()
             return ""
 
-    def _default_transfer_path(self):
+    def _default_transfer_path(self, name="sim_transfer"):
         stamp = time.strftime("%Y%m%d_%H%M")
         downloads = Path(os.path.expanduser("~/storage/downloads"))
         base = downloads if downloads.is_dir() else Path.cwd()
-        return base / f"sim_transfer_{stamp}.symtr"
+        return base / f"{name}_{stamp}.symtr"
 
     def _cmd_transfer(self, arg):
         sub, _, rest = (arg or "").strip().partition(" ")
@@ -2828,6 +3018,59 @@ class Shell:
             return True
         print(self.TRANSFER_USAGE); return True
 
+    BACKUP_USAGE = """  копия                    — сохранить всего Сима в один зашифрованный файл; он работает дальше
+  копия проверить <файл>   — запустится ли Сим из этого файла (ничего не меняет)
+Восстановить, даже если Сим не запускается:
+  python symbiont_core.py --restore-copy <файл>"""
+
+    def _cmd_backup(self, arg):
+        arg = (arg or "").strip()
+        sub, _, rest = arg.partition(" ")
+        if sub.lower() in ("проверить", "check") and rest.strip():
+            return self._check_backup(self._user_path(rest))
+        if arg.lower() in ("помощь", "help", "проверить", "check"):
+            print(self.BACKUP_USAGE); return True
+        if arg and not (arg.lower().endswith(".symtr") or "/" in arg or "\\" in arg):
+            return self._converse(f"копия {arg}")       # «копия паспорта у Кости» — разговор
+        if not self.require_primary():
+            return True
+        last = transfer_module.last_backup(self.sym.root)
+        if last:
+            print(f"Прошлая копия: {short_time(last.get('at'))}, записей {last.get('memories', '?')}, "
+                  f"файл {last.get('file', '?')}")
+        else:
+            print("Копий ещё не было.")
+        out = self._user_path(arg) if arg else self._default_transfer_path("sim_kopiya")
+        print("В файле будет вся память и ключи под твоим паролем. Без пароля его не открыть никому,")
+        print("и тебе тоже: запиши пароль на бумагу. Никому его не показывай.")
+        if str(self._ask_owner(f"Сохранить копию в {out}? (да / нет)")).strip().lower() not in ("да", "д", "yes"):
+            print("Отменено."); return True
+        first = self._read_secret("Пароль копии, не короче 8 знаков (не виден при вводе): ")
+        if first != self._read_secret("Повтори пароль: "):
+            print("[копия] Пароли не совпали. Ничего не сохранено."); return True
+        print("Сохраняю и проверяю пробным запуском…")
+        try:
+            found = self.sym.backup_create(out, first)
+        except (transfer_module.TransferError, OSError) as exc:
+            print(f"[копия] {exc}"); return True
+        print(f"Готово и проверено: из файла Сим запускается, записей в памяти {found['memories']}.")
+        print(f"Файл: {out}")
+        print("Положи его ещё куда-нибудь, кроме этого устройства: иначе от потери телефона он не спасёт.")
+        return True
+
+    def _check_backup(self, path):
+        passphrase = self._read_secret("Пароль копии: ")
+        try:
+            found = transfer_module.check_backup(path, passphrase)
+        except (transfer_module.TransferError, OSError) as exc:
+            print(f"[копия] {exc}"); return True
+        whose = "" if found["symbiont_id"] == self.sym.identity.id() else " ВНИМАНИЕ: это другой Симбионт."
+        print(f"Копия годная: от {short_time(found['created_at'])}, записей {found['memories']}, "
+              f"журнал цел.{whose}")
+        for fault in found["faults"]:
+            print(f"  Замечание: {terminal_safe(fault)}")
+        return True
+
     def _cmd_verify(self, arg):
         valid, count = self.sym.journal.verify()
         print(f"Journal {'OK' if valid else 'FAILED'}: {count} events"); return True
@@ -2844,9 +3087,14 @@ class Shell:
         if _core.BODY is None: print("Тело не подключено."); return True
         text = _core.BODY.listen()
         if text:
-            print(f"Услышано: {text}")
-            self.sym.remember(text, kind="dialog", importance=5)
-            self.sym.mind.think(text)
+            # Дверь: микрофон слышит и телевизор, и гостей. Пока владелец не признал слова
+            # своими, это не его речь: ни памяти, ни правила, ни строки на диске.
+            text = clean_input(text)
+            print(f"Услышано: {terminal_safe(text)}")
+            answer = str(self._ask_owner("Это твои слова? (да / нет)")).strip().lower()
+            if answer in ("да", "д", "yes"):
+                return self._converse(text)
+            print("Не запоминаю.")
         else: print("Тишина.")
         return True
 
@@ -2880,14 +3128,34 @@ class Shell:
         else: print(json.dumps(_core.BODY.info(), ensure_ascii=False, indent=2))
         return True
 
+    @contextlib.contextmanager
+    def _typing(self):
+        """«Сим печатает…», пока отвечает модель: иначе кажется, что он не услышал, и фразу шлют ещё раз."""
+        shown = getattr(self.sym, "llm_provider", None) is not None and sys.stdout.isatty()
+        line = f"{self.sym.profile.name()} печатает…" if shown else ""
+        if shown:
+            print(line, end="", flush=True)
+        try:
+            yield
+        finally:
+            if shown:
+                print("\r" + " " * len(line) + "\r", end="", flush=True)
+
     def _converse(self, raw):
         # Если не команда — как разговор
-        result = self.sym.converse(raw)
+        with self._typing():
+            result = self.sym.converse(raw)
         links = result["links"]
         print(); print(result["response"])
-        if links and links[0]["strength"] >= 0.5:
+        llm = getattr(self.sym, "llm_provider", None)
+        if links and links[0]["strength"] >= 0.5 and (llm is None or result.get("source") != llm.name):
             print(f"\n  [связь: «{links[0]['with'].text[:50]}»]")
-        print(); return True
+        if result.get("model_note"): print(f"\n  [{result['model_note']}]")
+        print()
+        habits = getattr(self.sym.mind, "habits", None)
+        if habits is not None:
+            habits.wake()                       # раз в день, в стороне: владелец не ждёт
+        return True
 
     def help(self):
         print("""
@@ -2916,6 +3184,12 @@ class Shell:
   body [register|battery] <...>
   сеть [старт|стоп]   — P2P: состояние, запустить после разрешений, остановить
   мандат [настроить|утвердить|отозвать|стоп|старт] — автономия по Закону, статья 18
+  копия [файл]       — сохранить всего Сима в зашифрованный файл; копия проверить <файл>
+  печать             — запечатать память, чтобы замечать подмену записей
+  смысл [файл|выкл]  — искать не только по словам, но и по смыслу (карта слов на диске)
+  слова [забыть N]   — какие твои слова я выучил, когда ты переспрашивал; отменить урок
+  полки [убрать N]   — кто ты, что любишь, чего хочешь и что надо сделать: я понял это из разговора
+  закономерности     — что я замечаю: что у тебя бывает после чего; закономерности да|нет N
   память2 [вопрос]   — что сделал бы Memory V2 с твоей памятью (только чтение)
   peers / quest <t>|<d>|<r>|<peer>|<rank>
   tools / tool <name> / decide <s>|<o1>|<o2>

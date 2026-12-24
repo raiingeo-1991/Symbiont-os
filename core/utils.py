@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import socket
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,8 +54,27 @@ def atomic_write(path: Path, data: str):
         if directory_fd is not None:
             os.close(directory_fd)
 
+def whole_text(text) -> str:
+    """Без обломков букв. Терминал мог стереть от «й» один байт из двух: на экране его нет, а записать нельзя."""
+    return str(text).encode("utf-8", "ignore").decode("utf-8")
+
+
+def erase_whole_letters(stream=None):
+    """Чтобы Backspace стирал русскую букву целиком: Ubuntu внутри Windows запускается без этого признака."""
+    try:
+        import termios
+        place = (stream or sys.stdin).fileno()
+        mode = termios.tcgetattr(place)
+        whole = getattr(termios, "IUTF8", 0o40000 if sys.platform.startswith(("linux", "android")) else 0)
+        if whole and not mode[0] & whole:
+            mode[0] |= whole
+            termios.tcsetattr(place, termios.TCSANOW, mode)
+    except Exception:
+        pass                # не терминал или другая система: обломки всё равно уберёт whole_text
+
+
 def clean_input(raw: str) -> str:
-    raw = raw.strip()
+    raw = whole_text(raw).strip()
     while raw.startswith(">"): raw = raw[1:].strip()
     low = raw.lower()
     if low.startswith("sym>"): raw = raw[4:].strip()

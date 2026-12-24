@@ -6,6 +6,11 @@ Symbiont наследует LifecycleMixin, поэтому self здесь — �
 from __future__ import annotations
 
 
+import contextlib
+import json
+import time
+
+from core import provenance
 from core.symbiont import _core
 
 
@@ -18,7 +23,8 @@ class LifecycleMixin:
             info = _core.json.loads(path.read_text(encoding="utf-8"))
             if info.get("journaled"):
                 return
-            self.journal.append("continuity.transfer.imported", {
+            restored = info.get("purpose") == _core.transfer_module.BACKUP
+            self.journal.append("continuity.backup.restored" if restored else "continuity.transfer.imported", {
                 "from_device": info.get("from_device", ""),
                 "to_device": self.devices.this_device(),
                 "exported_at": info.get("exported_at", ""), "files": info.get("files", 0),
@@ -45,6 +51,48 @@ class LifecycleMixin:
         except Exception:
             pass
         return manifest
+
+    @contextlib.contextmanager
+    def _writing_paused(self):
+        """Память и журнал на миг замирают, чтобы копия не застала их на полуслове."""
+        until = time.monotonic() + 30
+        while True:
+            if self.memory.lock.acquire(timeout=1):
+                if self.journal.lock.acquire(timeout=1):
+                    break
+                self.memory.lock.release()      # журнал занят тем, кому нужна память: уступить
+            if time.monotonic() > until:
+                raise _core.transfer_module.TransferError("Память занята, попробуй ещё раз")
+        try:
+            with self.journal._process_lock(exclusive=True):
+                yield
+        finally:
+            self.journal.lock.release()
+            self.memory.lock.release()
+
+    def backup_create(self, out_path, passphrase):
+        """Зашифрованная копия всего Сима. Он продолжает работать здесь.
+
+        Успех — только если из готового файла Сим действительно запустился."""
+        provenance.guard("continuity.backup")
+        transfer = _core.transfer_module
+        if not self.devices.is_primary():
+            raise transfer.TransferError("Копию делает главное устройство")
+        manifest = transfer.export_symbiont(
+            self.root, out_path, passphrase, symbiont_id=self.identity.id(),
+            device_id=self.devices.this_device(), purpose=transfer.BACKUP, locked=self._writing_paused())
+        try:
+            found = transfer.check_backup(out_path, passphrase)
+        except transfer.TransferError as exc:
+            _core.Path(out_path).unlink(missing_ok=True)      # негодная копия хуже никакой
+            raise transfer.TransferError(f"Копия не прошла проверку и удалена. {exc}") from exc
+        _core.atomic_write(self.root / transfer.LAST_BACKUP, json.dumps({
+            "at": manifest["created_at"], "file": str(out_path), "memories": found["memories"],
+            "sha256": manifest["archive_sha256"]}, ensure_ascii=False))
+        self.journal.append("continuity.backup.created", {
+            "archive_sha256": manifest["archive_sha256"], "files": len(manifest["files"]),
+            "memories": found["memories"]})
+        return found
 
     def transfer_cancel(self):
         if not _core.transfer_module.cancel_transfer(self.root):
@@ -86,6 +134,8 @@ class LifecycleMixin:
                            + ")")
                 if problems:
                     message += ". Печать: " + "; ".join(problems)
+                if integrity.get("changed"):
+                    message += ". Изменённые записи в ответы не беру"
                 faults.append(message + ". Закон, ст. 6. Подробности: memory-integrity status")
             elif integrity.get("status") == "SEAL_UNAVAILABLE":
                 faults.append("печать памяти не проверена: SIS недоступен")
@@ -590,6 +640,10 @@ class LifecycleMixin:
                 remove_record = getattr(self.memory, "remove_record_listener", None)
                 if callable(remove_record):
                     remove_record(self._watch_rules)
+                    for name in ("aliases", "shelves"):
+                        if getattr(self.mind, name, None) is not None:
+                            remove_record(getattr(self.mind, name).add)
+                    self._detach_meaning()
                 self._shutdown_listeners_removed = True
                 self._journal_subscriptions = []
 

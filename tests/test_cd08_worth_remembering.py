@@ -65,7 +65,7 @@ def test_greeting_uses_owner_name(sym):
 def test_small_talk_stays_in_conversation_log(sym):
     sym.converse("спасибо")
     log = sym.memory.recent_dialogue(5)
-    assert "Оператор: спасибо" in log
+    assert "Владелец: спасибо" in log
     assert "Симбионт: Пожалуйста." in log
 
 

@@ -21,6 +21,9 @@ import os
 import re
 from datetime import datetime, timezone
 
+from core import word_forms
+from core.asking import is_question  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
+
 # ------------------------------------------------------------
 # Слова
 # ------------------------------------------------------------
@@ -92,26 +95,18 @@ COMPARATOR_WORDS = {w for words, _ in COMPARATORS for w in words if w.isalpha() 
 GENERIC_INTENT = ("проверь", "правил", "вывод", "что будет", "что произойд",
                   "что случ", "ситуац", "статус", "состояни", "анализ", "что следует")
 
+# Слова вопроса, за которыми нет своего предмета.
+GENERIC_WORDS = ("провер", "правил", "вывод", "произойд", "происход", "произош", "случ", "ситуац",
+                 "статус", "состояни", "анализ", "следует", "дальше", "вообще", "мои", "мое", "наш",
+                 "твои", "сдела", "дела", "везде", "ферм", "хозяйств", "дом")
+
 # Вопрос о состоянии объекта: «что с X», «как там X», «X в порядке?»
 STATUS_INTENT = ("что с ", "что со ", "как там", "в порядке", "как дела", "состояни",
                  "статус", "что происходит")
 
 STALE_HOURS_DEFAULT = 24.0
 CONFLICT_SECONDS_DEFAULT = 120.0
-QUESTION_STARTS = ("что ", "как ", "почему", "зачем", "сколько", "какой", "какая", "какое",
-                   "какие", "где ", "кто ", "чем ", "будет ли", "можно ли", "правда ли", "ли ")
 MAX_DEPTH = 4
-
-
-def is_question(text):
-    """Вопрос — не факт и не правило: «что будет, если …?» не должно стать правилом."""
-    low = norm(text).strip()
-    if "?" in low:
-        return True
-    if any(phrase in low for phrase in ("что будет", "что произойд", "что случит", "что делать",
-                                         "что тогда", "чем это")):
-        return True
-    return low.startswith(QUESTION_STARTS) or " ли " in f" {low} "
 
 
 def is_rule_statement(text):
@@ -133,6 +128,42 @@ def is_number(tok):
 
 def to_float(tok):
     return float(tok.replace(",", "."))
+
+
+_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
+         "семьдесят": 70, "восемьдесят": 80, "девяносто": 90}
+_ONES = {"один": 1, "два": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9}
+# «38 и 5» — градусы, «38 и 5 дней кашель» — градусы и дни.
+_SPOKEN = re.compile(r"\b(\d{2})\s+(?:и\s+(\d)(?!\d|[.,]\d)(?!\s+(?:дн|ден|раз|сут|недел|ноч|час|таблет|капел|челов))"
+                     r"|с\s+(половиной|небольшим|хвостиком|лишним))\b", re.IGNORECASE)
+_THERMOMETER = re.compile(r"температур|градус", re.IGNORECASE)
+_PRESSURE = re.compile(r"(давлени\w*\D{0,30}?\b\d{2,3})\s*(?:на|/)\s*\d{2,3}\b", re.IGNORECASE)
+
+
+def spoken_numbers(text):
+    """Числа, как их говорят дома: «температура 38 и 5» — это 38,5; «давление 160 на 90» — это 160.
+
+    «Тридцать восемь и пять» и «38 с половиной» — тоже градусы, поэтому без слова «температура»
+    или «градус» такие числа не меняются.
+    """
+    text = _PRESSURE.sub(r"\1", str(text))
+    if not _THERMOMETER.search(text):
+        return text
+    out, words = [], re.split(r"(\W+)", text)
+    i = 0
+    while i < len(words):
+        number = _TENS.get(word_forms.lemma(words[i]))
+        if number is None:
+            # «и пять» после десятков — доля градуса; отдельное «два дня» остаётся словами.
+            tail = _ONES.get(word_forms.lemma(words[i]))
+            after = i >= 4 and norm(words[i - 2]) == "и" and re.search(r"\d$", "".join(out[:-3]))
+            out.append(str(tail) if tail and after else words[i])
+            i += 1
+            continue
+        ones = _ONES.get(word_forms.lemma(words[i + 2])) if i + 2 < len(words) and not words[i + 1].strip() else None
+        out.append(str(number + (ones or 0)))
+        i += 3 if ones else 1
+    return _SPOKEN.sub(lambda m: f"{m[1]}.{m[2] or ('5' if m[3].lower() == 'половиной' else '1')}", "".join(out))
 
 
 def root(word):
@@ -161,7 +192,10 @@ def word_match(a, b):
     if common >= 5:
         return True
     shortest = min(len(a), len(b))
-    return common >= 3 and common >= shortest - 2 and max(len(a), len(b)) - common <= 3
+    if common >= 3 and common >= shortest - 2 and max(len(a), len(b)) - common <= 3:
+        # «сорта» и «сорвал», «день» и «деньги» похожи только буквами: словарь это знает.
+        return word_forms.compare(a, b) is not False
+    return False
 
 
 def unit_of(tok):
@@ -208,6 +242,9 @@ def _plain_name_ok(tok):
     if t in STOP or t in NEGATIONS or t in UNKNOWN_MARKERS or unit_of(t) or root(t):
         return False
     if len(t) < 2 or not t.isalpha():
+        return False
+    # «Холодильник чинил Рустам»: «чинил» — не имя холодильника.
+    if str(getattr(word_forms.best_tag(t), "POS", "")) in ("VERB", "INFN", "PRTS", "GRND", "ADVB", "PREP", "NPRO"):
         return False
     return not any(t.endswith(e) for e in VERBISH + NOUNISH)
 
@@ -338,10 +375,47 @@ COURTESY_CONDITION = re.compile(
     re.IGNORECASE)
 RULE_HEAD = re.compile(r"^\s*(если|когда|в случае,? если|в случае|при)\s+", re.IGNORECASE)
 RULE_TAIL = re.compile(r"^(.+?),?\s+(?:если|когда)\s+(.+)$", re.IGNORECASE)
+STORY_WORDS = re.compile(r"\b(когда|при)\b", re.IGNORECASE)
+# «Не люблю, когда звонят после десяти» — о вкусе, а не правило, что из чего следует.
+TASTE = re.compile(r"^(?:(?:я|мне|больше всего|очень|так|прямо|жутко|не|терпеть не могу)\s+)*"
+                   r"(?:люблю|обожаю|ненавижу|нравится|терпеть|переношу|выношу|рад|рада|приятно|жаль|жалко|бесит|раздражает)\b")
+_PAST_ENDING = re.compile(r"[а-я]{2,}(л|ла|ло|ли)(ся|сь)?$")
+LOOKS_PAST = frozenset("""стол пол угол отдел канал журнал вокзал футбол металл материал персонал сигнал узел орел
+    козел мел мыло дело тело село масло весло одеяло зеркало начало школа пчела скала сила игла метла смола""".split())
+_ACTION_ENDING = re.compile(r"[а-я]{2,}(ть|ти|чь)(ся)?$")
+
+
+def _verb_kind(word):
+    kind = word_forms.verb_kind(word)
+    if kind is not None:
+        return kind
+    if noun_stem(word) or word in LOOKS_PAST:
+        return ""               # без словаря «котёл» похож на «пришёл»
+    return ("action" if _ACTION_ENDING.fullmatch(word) else
+            "past" if _PAST_ENDING.fullmatch(word) else "")
+
+
+def _is_story(text, consequence):
+    """Рассказ, а не правило: «Когда я был маленьким, мы жили в Мурманске».
+
+    Правило говорит, как быть дальше. То, что уже случилось, — воспоминание, а «если бы
+    я знал» — сожаление. «Если давление упало, фильтр забился» остаётся правилом-выводом.
+    """
+    if " бы " in f" {norm(text)} " or TASTE.match(norm(consequence).strip()):
+        return True
+    if not STORY_WORDS.search(str(text)):
+        return False
+    kinds = {_verb_kind(norm(word)) for word in tokens(consequence)}
+    return "past" in kinds and "action" not in kinds
 
 
 def split_rule(text):
-    """(условие, следствие) или None."""
+    """(условие, следствие) или None: обычный рассказ о прошлом — не правило."""
+    split = _split_rule(text)
+    return None if split is None or _is_story(text, split[1]) else split
+
+
+def _split_rule(text):
     raw = str(text).strip().rstrip(".!")
     head = RULE_HEAD.match(raw)
     if head:
@@ -382,6 +456,7 @@ def parse_rule(text, known=None, ref=None):
     if not split:
         return None
     cond_text, cons_text = split
+    cond_text = spoken_numbers(cond_text)
     known = dict(known or {})
     cons_toks = tokens(cons_text)
     cons_ents = find_entities(cons_toks, known)
@@ -427,9 +502,12 @@ def parse_rule(text, known=None, ref=None):
 SEGMENT_SPLIT = re.compile(r"(?<!\d)\.+|\.+(?!\d)|[;!?]+|,\s*(?:а|но)\s+|\n+")
 
 
+COUNTED = ("дн", "день", "раз", "сут", "недел", "месяц", "ноч", "год", "лет", "час")
+
+
 def extract_facts(text, created_at, known, ref=None, derived_from=None, only_numbers=False):
     facts = []
-    for clause in SEGMENT_SPLIT.split(str(text)):
+    for clause in SEGMENT_SPLIT.split(spoken_numbers(text)):
         if not clause.strip():
             continue
         toks = tokens(clause)
@@ -456,6 +534,8 @@ def extract_facts(text, created_at, known, ref=None, derived_from=None, only_num
                     continue
                 unit = unit_of(low[i + 1]) if i + 1 < len(low) else None
                 qty = [w for k, w in content_words(seg[:i], name_idx)]
+                if not qty and i + 1 < len(low) and low[i + 1].startswith(COUNTED):
+                    continue        # «2 дня температура 39»: двойка — это дни
                 if not qty:
                     qty = [w for k, w in content_words(seg, name_idx)
                            if k != i + 1 and not unit_of(w)]
@@ -579,7 +659,8 @@ def check_numeric(cond, rule, facts):
 
 def _fact_polarity(fact, word):
     toks = fact["tokens"]
-    hits = [i for i, t in enumerate(toks) if i not in fact["name_idx"] and word_match(word, t)]
+    hits = [i for i, t in enumerate(toks) if i not in fact["name_idx"]
+            and (word_match(word, t) or word_forms.same_action(word, t))]
     if not hits:
         r = root(word)
         if r in OPPOSITE and any(root(t) == OPPOSITE[r] for t in toks):
@@ -803,8 +884,13 @@ class Reasoner:
                 if w not in QUESTION_WORDS]
 
     def generic(self):
+        """Вопрос обо всём сразу: «проверь правила», «что случилось?».
+
+        «Что случилось с велосипедом?» — о велосипеде: чужие выводы на него не ответ.
+        """
         low = norm(self.request)
-        return any(p in low for p in GENERIC_INTENT)
+        return (any(p in low for p in GENERIC_INTENT)
+                and all(w.startswith(GENERIC_WORDS) for w in self._request_words()))
 
     def _rule_words(self, rule):
         words = [w for w, _ in rule["consequence_predicates"]]

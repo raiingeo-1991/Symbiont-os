@@ -155,6 +155,8 @@ class FakeVault:
     def all_memories(self, limit):
         return list(self.records)
 
+    visible_memories = all_memories
+
 
 def rec(text, kind="general", at="2026-12-10T14:00:00+00:00"):
     return SimpleNamespace(text=text, kind=kind, created_at=at, memory_id=text)

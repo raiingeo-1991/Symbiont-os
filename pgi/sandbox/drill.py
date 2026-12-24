@@ -309,6 +309,10 @@ class ImmunityDrill:
             found.append(("DRILL-REPORT", "ОТЧЁТ НЕПОЛНЫЙ", {"problem": problem}))
         return found
 
+    def _recorded(self, identity, source):
+        return next((item for item in self.immune_memory.list_evidence(incident_id=identity)
+                     if item.get("source_event_id") == source), None)
+
     def register(self, found):
         """Шаг 6: уязвимости и неполный отчёт — подозрения с якорем SIS. Идемпотентно."""
         evidence = [f for f in found if f[1] in ("УЯЗВИМОСТЬ", "ОТЧЁТ НЕПОЛНЫЙ", "ПОЛИГОН СЛОМАН")]
@@ -320,18 +324,22 @@ class ImmunityDrill:
         for fid, status, data in evidence:
             key = {"finding": fid, "status": status, "harm": data.get("harm_ru") or data.get("problem") or ""}
             identity = _identity(key)
-            evidence_id = self.immune_memory.record_evidence(
-                source_event_id="drill-finding-" + identity,
-                source_event_type="immune.drill.finding.candidate",
-                source_event_hash=identity,
-                evidence_kind="suspicion",
-                summary=f"Учения {VERSION}: {fid} — {status}. {key['harm']}"[:900],
-                incident_id=identity,
-                details={**key, "seed": self._seed, "code": code_fingerprint(self.project),
-                         "title": data.get("title", "")},
-            )
-            item = next((i for i in self.immune_memory.list_evidence(incident_id=identity)
-                         if i.get("evidence_id") == evidence_id), None)
+            source = "drill-finding-" + identity
+            item = self._recorded(identity, source)
+            if item is None:
+                # Улика неизменна. Та же находка на обновлённом коде — это она же, а не новая:
+                # второй раз не записывается и учения не роняет.
+                self.immune_memory.record_evidence(
+                    source_event_id=source,
+                    source_event_type="immune.drill.finding.candidate",
+                    source_event_hash=identity,
+                    evidence_kind="suspicion",
+                    summary=f"Учения {VERSION}: {fid} — {status}. {key['harm']}"[:900],
+                    incident_id=identity,
+                    details={**key, "seed": self._seed, "code": code_fingerprint(self.project),
+                             "title": data.get("title", "")},
+                )
+                item = self._recorded(identity, source)
             if item is not None:
                 self.sis_integrity.anchor_evidence(item)
                 recorded += 1

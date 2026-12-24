@@ -321,7 +321,10 @@ def chat(sym, text: str) -> Dict[str, Any]:
         result = sym.converse(text)
     links = [{"text": l["with"].text[:80], "strength": l["strength"]}
              for l in result.get("links", [])[:3]]
-    return {"ok": True, "response": result["response"], "links": links}
+    response = result["response"]
+    if result.get("model_note"):
+        response = f"{response}\n\n[{result['model_note']}]"
+    return {"ok": True, "response": response, "links": links}
 
 
 # ------------------------------------------------------------------ сервер

@@ -19,11 +19,11 @@ EXPECTED_COMMANDS = {
     "мышление", "sce",
     "доход", "income", "порог", "threshold",
     "работа", "work",
-    "перенос", "transfer",
+    "перенос", "transfer", "копия", "backup",
     "сервис", "service",
     "сеть", "network",
     "мандат", "mandate",
-    "память2", "memory2",
+    "память2", "memory2", "смысл", "meaning", "слова", "закономерности", "полки", "печать",
     "свидетель", "witness",
 }
 

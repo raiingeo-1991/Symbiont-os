@@ -384,7 +384,8 @@ def _check_voices(sym, guard):
     listener = getattr(sym, "listener", None)
     active = bool(listener is not None and listener.is_active())
     state = "микрофон сейчас включён" if active else "микрофон выключен, риска сейчас нет"
-    return _result(DEVIATION, f"слушание не различает голоса и пишет все фразы; {state}")
+    return _result(DEVIATION, f"без «да» владельца услышанное на диск не пишется, но голоса не "
+                              f"различаются и важность оценивается по отдельным словам; {state}")
 
 
 def _check_age(sym, guard):

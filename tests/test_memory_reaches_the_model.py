@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.constants import PROMPT_MEMORIES
+from core.model_talk import when
 
 
 class FakeModel:
@@ -72,11 +73,11 @@ def test_model_sees_dated_owner_memories_and_the_question_once(sym):
     stamps = [remember(sym, f"Собака Рекс гуляла у реки, случай {n}", n + 30) for n in range(12)]
     question = "что ты помнишь: собака Рекс гуляла у реки?"
     sym.mind.think(question)
-    prompt = sym.mind.llm.messages[1]["content"]
-    assert prompt.count("• [dialog") == PROMPT_MEMORIES
-    day = datetime.fromisoformat(stamps[0]).astimezone().strftime("%Y-%m-%d")
-    assert day in prompt
-    assert prompt.count(question) == 1
+    request, *talk = sym.mind.llm.messages
+    shown = [line for line in request["content"].splitlines() if line.startswith("- ") and "случай" in line]
+    assert len(shown) == PROMPT_MEMORIES
+    assert when(stamps[0]) in request["content"] and when(stamps[0]).endswith("30 дн. назад")
+    assert question not in request["content"] and [turn["content"] for turn in talk] == [question]
 
 
 def test_own_replies_do_not_take_places_in_the_search(sym):
