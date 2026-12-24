@@ -24,6 +24,7 @@ SAME = (
     ("дедушка", "дед"), ("брат", "братишка"), ("сестра", "сестрёнка"), ("пёс", "собака"),
     ("начальник", "руководитель", "шеф"), ("машина", "автомобиль", "авто"),
 )
+TITLES = frozenset(("пан", "пани", "господин", "госпожа", "товарищ", "человек"))      # это обращение, а не кто он
 _NAME = r"([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)?)"
 _CALLED = re.compile(r"((?:[а-яё]+\s+){1,4})зовут\s+" + _NAME, re.IGNORECASE)
 _IS_MY = re.compile(_NAME + r"\s*(?:[—–-]\s*(?:это\s+)?|это\s+)(?:мо[йяё]|наш[ае]?)\s+([а-яё]+)")
@@ -99,10 +100,13 @@ class Aliases:
         for name, role in _IS_MY.findall(text):
             if word_forms.is_person(role):
                 link(role, name)
-        words = _WORD.findall(text)
-        for role, name in zip(words, words[1:]):
-            if (name[0].isupper() and word_forms.is_name(name) and word_forms.is_person(role)
-                    and not word_forms.is_name(role) and word_forms.same_case(role, name)):
+        words = list(_WORD.finditer(text))
+        for first, second in zip(words, words[1:]):
+            role, name = first.group(), second.group()
+            # «Звонили мошенники. Богдан не взял трубку»: через точку и запятую имя уже о другом.
+            if (name[0].isupper() and text[first.end():second.start()].isspace()
+                    and word_forms.is_name(name) and word_forms.is_person(role) and not word_forms.is_name(role)
+                    and word_forms.lemma(role) not in TITLES and word_forms.names_it(role, name)):
                 link(role, name)
         return found
 

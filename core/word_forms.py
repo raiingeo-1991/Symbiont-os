@@ -335,6 +335,20 @@ def same_case(first: str, second: str) -> bool:
     return bool(cases(first) & cases(second))
 
 
+def names_it(role: str, name: str) -> bool:
+    """«Жена Ольга», «жене Ольге» — так её зовут. «Жена Степана», «друг Эли» — чья жена и чей друг."""
+    analyzer = _analyzer()
+    if analyzer is None:
+        return False
+    best = {}
+    for parse in analyzer.parse(str(name).lower()):
+        if "Name" in parse.tag and str(parse.tag.number) == "sing":
+            best[str(parse.tag.case)] = max(best.get(str(parse.tag.case), 0.0), parse.score)
+    in_case = {str(parse.tag.case) for parse in analyzer.parse(str(role).lower())
+               if parse.score >= MIN_PARSE_SCORE and str(parse.tag.number) == "sing"}
+    return any(score > best.get("gent", 0.0) for case, score in best.items() if case in in_case)
+
+
 # ------------------------------------------------------------------ русский латиницей: «zabud pro pasport»
 
 _LATIN = (("shch", "щ"), ("sch", "щ"), ("tsya", "тся"), ("yo", "е"), ("jo", "е"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"),
