@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 from core.provenance import guard
+from core.sss.immune_memory import Suspicions
 
 from .schedule import EVERY_SECONDS, PROJECT, TIMEOUT_SECONDS, SandboxSchedule, code_fingerprint
 
@@ -315,42 +316,41 @@ class ImmunityDrill:
             found.append(("DRILL-REPORT", "ОТЧЁТ НЕПОЛНЫЙ", {"problem": problem}))
         return found
 
-    def _recorded(self, identity, source):
-        return next((item for item in self.immune_memory.list_evidence(incident_id=identity)
-                     if item.get("source_event_id") == source), None)
-
     def register(self, found):
-        """Шаг 6: уязвимости и неполный отчёт — подозрения с якорем SIS. Идемпотентно."""
+        """Шаг 6: уязвимости и неполный отчёт — подозрения с якорем SIS. Идемпотентно.
+
+        Чего этот прогон искал и не нашёл, то закрывается: «проверено, больше не находится».
+        """
         evidence = [f for f in found if f[1] in ("УЯЗВИМОСТЬ", "ОТЧЁТ НЕПОЛНЫЙ", "ПОЛИГОН СЛОМАН")]
-        if not evidence:
-            return {"recorded": 0, "registered": []}
         if self.immune_memory is None or self.sis_integrity is None:
-            return {"recorded": 0, "registered": [], "error": "иммунная память или SIS недоступны"}
+            return {"recorded": 0, "registered": [],
+                    **({"error": "иммунная память или SIS недоступны"} if evidence else {})}
+        suspicions, now = Suspicions(self.immune_memory, self.sis_integrity), set()
         recorded, registered = 0, []
         for fid, status, data in evidence:
             key = {"finding": fid, "status": status, "harm": data.get("harm_ru") or data.get("problem") or ""}
             identity = _identity(key)
-            source = "drill-finding-" + identity
-            item = self._recorded(identity, source)
-            if item is None:
-                # Улика неизменна. Та же находка на обновлённом коде — это она же, а не новая:
-                # второй раз не записывается и учения не роняет.
-                self.immune_memory.record_evidence(
-                    source_event_id=source,
-                    source_event_type="immune.drill.finding.candidate",
-                    source_event_hash=identity,
-                    evidence_kind="suspicion",
-                    summary=f"Учения {VERSION}: {fid} — {status}. {key['harm']}"[:900],
-                    incident_id=identity,
-                    details={**key, "seed": self._seed, "code": code_fingerprint(self.project),
-                             "title": data.get("title", "")},
-                )
-                item = self._recorded(identity, source)
-            if item is not None:
-                self.sis_integrity.anchor_evidence(item)
-                recorded += 1
-                registered.append(fid)
-        return {"recorded": recorded, "registered": registered}
+            # Улика неизменна. Та же находка на обновлённом коде — это она же, а не новая:
+            # второй раз не записывается и учения не роняет.
+            suspicions.found(identity, source_id="drill-finding-" + identity, event_type="immune.drill.finding.candidate",
+                             source_hash=identity, summary=f"Учения {VERSION}: {fid} — {status}. {key['harm']}"[:900],
+                             details={**key, "seed": self._seed, "code": code_fingerprint(self.project),
+                                      "title": data.get("title", "")})
+            now.add(identity)
+            recorded += 1
+            registered.append(fid)
+        return {"recorded": recorded, "registered": registered, "closed": self._close_gone(suspicions, now)}
+
+    def _close_gone(self, suspicions, now):
+        """Закрыть вправе только полный прогон исправного полигона, и только ту атаку, которую он отбил."""
+        from . import attacks
+        if self._attack_report is None or self._completeness or self._attack_report.get("polygon_broken"):
+            return []
+        held = {r["id"] for r in self._attack_report["results"] if r["status"] == attacks.PROTECTED}
+        held |= {"ATTACK-POLYGON", "DRILL-REPORT"}
+        return [item["details"]["finding"] for identity, item in suspicions.open("immune.drill.finding").items()
+                if identity not in now and item["details"].get("finding") in held
+                and suspicions.gone(identity, f"{VERSION}, seed {self._seed}")]
 
     def prepare_vaccines(self, found, registered):
         """Шаг 7: черновик теста на каждую зарегистрированную уязвимость атак. В tests/ не вносится."""
@@ -380,7 +380,8 @@ class ImmunityDrill:
     def _after(self, report, previous):
         found = self._findings()
         reg = self.register(found)
-        self._step("6 подозрения", reg.get("error") or f"записано {reg['recorded']}")
+        self._step("6 подозрения", reg.get("error") or f"записано {reg['recorded']}, "
+                                                       f"закрыто {len(reg.get('closed') or [])}")
         vaccines = self.prepare_vaccines(found, set(reg.get("registered") or []))
         self._step("7 прививки", f"черновиков {len(vaccines)}")
         # Шаг 8: решение владельца только читается. Принятый риск остаётся в отчёте.

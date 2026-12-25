@@ -37,6 +37,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from core.sss.immune_memory import Suspicions  # noqa: E402
+
 VERSION = "SSS-MUTATION-DRILL/0.1"
 
 # Protective code first: rights, handshakes, keys, money, transfer, Law.
@@ -479,12 +482,21 @@ class MutationDrill:
 
         store("immune-mutation-run-" + digest, "immune.mutation_drill.completed", "fact",
               "Mutation drill completed on a temporary copy of the code", digest, summary, digest)
-        recorded = 0
+        suspicions, recorded = Suspicions(memory, sis_integrity), 0
+
+        def identity_of(rule_id, point):
+            return _sha256(_canonical({"rule_id": rule_id, "id": point}).encode())
+
         for finding in report.get("findings") or []:
-            identity = _sha256(_canonical({k: finding.get(k) for k in ("rule_id", "id")}).encode())
-            store("immune-mutation-finding-" + identity, "immune.mutation_drill.finding.candidate",
-                  "suspicion",
-                  f"Unconfirmed: tests may miss a change in {finding.get('module')}:{finding.get('line')}",
-                  identity, {**finding, "status": "candidate"}, _sha256(_canonical(finding).encode()))
+            identity = identity_of(finding.get("rule_id"), finding.get("id"))
+            suspicions.found(
+                identity, source_id="immune-mutation-finding-" + identity,
+                event_type="immune.mutation_drill.finding.candidate", source_hash=_sha256(_canonical(finding).encode()),
+                summary=f"Unconfirmed: tests may miss a change in {finding.get('module')}:{finding.get('line')}",
+                details={**finding, "status": "candidate"})
             recorded += 1
-        return {"summary_digest": digest, "findings_recorded": recorded, "anchored": True}
+        # The same change is noticed now (or at least some test reaches the line): that suspicion is over.
+        over = {"killed": ("RULE-TESTS-MISS-MUTATION", "RULE-NO-TESTS-FOR-LINE"), "survived": ("RULE-NO-TESTS-FOR-LINE",)}
+        closed = sum(suspicions.gone(identity_of(rule, result.get("id")), f"{VERSION}, seed {report.get('seed')}")
+                     for result in report.get("results") or [] for rule in over.get(result.get("status"), ()))
+        return {"summary_digest": digest, "findings_recorded": recorded, "findings_closed": closed, "anchored": True}

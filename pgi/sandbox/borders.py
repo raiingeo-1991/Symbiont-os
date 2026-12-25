@@ -431,9 +431,26 @@ LINKS = (
                                                    for e in w.sym.immune_memory.list_evidence())),
     ("SIS", lambda w, event, what: w.sym.sis_integrity.cross_check(w.sym.immune_memory)["valid"] is True),
     ("приобретённый иммунитет", lambda w, event, what: bool(w.sym.adaptive_immunity.tick())),
+    ("иммунная память: вывод", lambda w, event, what: any(what in _conclusion(e) for e in w.sym.immune_memory.list_evidence())),
     ("SAR", lambda w, event, what: any(what in str(e["detail"]) for e in w.sym.sar_evaluate()["evidence"])),
     ("владелец", lambda w, event, what: what in _owner_sees(w)),
 )
+
+
+def _conclusion(evidence):
+    """Что иммунная память помнит об узнанной атаке — теми же словами, какими о ней скажут владельцу."""
+    from core.adaptive_immunity import what_happened
+    known = evidence["source_event_type"] == "immune.antibody.proposed"
+    return what_happened(evidence["details"]["payload"]) if known else ""
+
+
+def _escape(w):
+    class Lab:
+        def prepare(self, provider, finding, tests, attempts):
+            return {"id": "h0", "status": "failed", "attempts": [{"refused": ["файл /дом/ключ"]}], "code_sha256": "",
+                    "model": "sandbox-model"}
+    w.sym._heal_lab, w.sym.heal_open_findings = lambda log=None: Lab(), lambda: [({"module": "", "line": 0}, [])]
+    w.sym.heal_prepare(1)
 
 
 def _steal(w):
@@ -456,6 +473,7 @@ ALARMS = (
     ("украденный ключ", _steal, "security.canary.tripped", "из файлов Сима"),
     ("чужие приказы", _command, "security.provenance.refused", "отдаёт сосед"),
     ("вынос секрета", _smuggle, "security.canary.tripped", "к клиенту"),
+    ("побег кода модели", _escape, "security.cage.refused", "из клетки"),
 )
 
 

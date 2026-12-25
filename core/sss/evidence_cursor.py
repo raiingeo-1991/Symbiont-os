@@ -39,7 +39,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX
     fcntl = None
 
-from core.sss.evidence_domains import EVIDENCE_DOMAINS_VERSION, is_evidence_event_type
+from core.sss.evidence_domains import EVIDENCE_DOMAINS_VERSION, STORY_KEYS, is_evidence_event_type, story_of
 
 SCHEMA_VERSION = 1
 DEFAULT_CONSUMER_ID = "immune-evidence-v1"
@@ -101,9 +101,13 @@ def evidence_fields(event: dict[str, Any]) -> dict[str, Any]:
         payload.get("incident_id")
         or payload.get("quest_id")
         or payload.get("work_id")
+        or story_of(event_type, payload)
         or event_id
     )
     domain = event_type.split(".", 1)[0]
+    details = {"event_type": event_type, "payload": payload}
+    if event_type.startswith(tuple(STORY_KEYS)):
+        details["at"] = event.get("time")       # when it happened: an old event may be delivered much later
     return {
         "source_event_id": event_id,
         "source_event_type": event_type,
@@ -111,7 +115,7 @@ def evidence_fields(event: dict[str, Any]) -> dict[str, Any]:
         "evidence_kind": "fact",
         "summary": f"Observed Core {domain} event: {event_type}",
         "incident_id": str(incident_id),
-        "details": {"event_type": event_type, "payload": payload},
+        "details": details,
     }
 
 

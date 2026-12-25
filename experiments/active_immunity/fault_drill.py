@@ -321,6 +321,8 @@ class FaultDrill:
     def record(report: dict, memory, sis_integrity) -> dict:
         if memory is None or sis_integrity is None:
             raise RuntimeError("ImmuneMemory and SISIntegrity are required to record drill evidence")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from core.sss.immune_memory import Suspicions
         summary = {"version": report.get("version"), "cases": report.get("cases"),
                    "files": report.get("files"), "finding_count": len(report.get("findings") or []),
                    "status": report.get("status"), "started_at": report.get("started_at")}
@@ -341,15 +343,28 @@ class FaultDrill:
 
         store("immune-drill-run-" + digest, "immune.drill.completed", "fact",
               "Fault drill completed on temporary copies", digest, summary, digest)
-        recorded = 0
+        suspicions, now = Suspicions(memory, sis_integrity), set()
         for finding in report.get("findings") or []:
             identity = _sha256(_canonical({k: finding.get(k) for k in ("rule_id", "file", "fault")}).encode())
-            store("immune-drill-finding-" + identity, "immune.drill.finding.candidate", "suspicion",
-                  f"Unconfirmed drill finding: {finding.get('rule_id')} on {finding.get('file')} ({finding.get('fault')})",
-                  identity, {**finding, "status": "candidate"},
-                  _sha256(_canonical(finding).encode()))
-            recorded += 1
-        return {"summary_digest": digest, "findings_recorded": recorded, "anchored": True}
+            suspicions.found(
+                identity, source_id="immune-drill-finding-" + identity, event_type="immune.drill.finding.candidate",
+                source_hash=_sha256(_canonical(finding).encode()),
+                summary=f"Unconfirmed drill finding: {finding.get('rule_id')} on {finding.get('file')} "
+                        f"({finding.get('fault')})",
+                details={**finding, "status": "candidate"})
+            now.add(identity)
+        # Only this drill's own findings, and only if it really ran. The network drill names what it tried.
+        tried = report.get("exercised")
+
+        def mine(item):
+            file = item["details"].get("file") or ""
+            return "rule_id" in item["details"] and (file in tried if tried is not None else not file.startswith("p2p:"))
+        ran = report.get("status") in ("FINDINGS", "NO_FINDINGS") and report.get("cases")
+        closed = sum(suspicions.gone(identity, str(report.get("version")))
+                     for identity, item in suspicions.open("immune.drill.finding").items()
+                     if identity not in now and mine(item)) if ran else 0
+        return {"summary_digest": digest, "findings_recorded": len(report.get("findings") or []),
+                "findings_closed": closed, "anchored": True}
 
 
 if __name__ == "__main__":

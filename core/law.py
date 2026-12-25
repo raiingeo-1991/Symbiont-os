@@ -565,25 +565,21 @@ def record_deviations(report, immune_memory, sis_integrity):
     """Отклонения — в иммунную память как подозрения (не факты) с якорем SIS."""
     if immune_memory is None or sis_integrity is None:
         return {"recorded": 0, "reason": "иммунная память или SIS недоступны"}
-    recorded = 0
+    from core.sss.immune_memory import Suspicions
+    suspicions, now = Suspicions(immune_memory, sis_integrity), set()
     for item in report.get("rules", []):
         if item["status"] != DEVIATION:
             continue
         key = {"rule": item["rule_id"], "evidence": item["evidence"]}
         identity = hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False)
                                   .encode("utf-8")).hexdigest()
-        evidence_id = immune_memory.record_evidence(
-            source_event_id="law-check-" + identity,
-            source_event_type="immune.law.deviation",
-            source_event_hash=identity,
-            evidence_kind="suspicion",
-            summary=f"Закон, {item['rule_id']}: {item['evidence']}"[:900],
-            incident_id=identity,
-            details={**key, "article": item["article"], "severity": item["severity"]},
-        )
-        found = next((i for i in immune_memory.list_evidence(incident_id=identity)
-                      if i.get("evidence_id") == evidence_id), None)
-        if found is not None:
-            sis_integrity.anchor_evidence(found)
-            recorded += 1
-    return {"recorded": recorded}
+        suspicions.found(identity, source_id="law-check-" + identity, event_type="immune.law.deviation",
+                         source_hash=identity, summary=f"Закон, {item['rule_id']}: {item['evidence']}"[:900],
+                         details={**key, "article": item["article"], "severity": item["severity"]})
+        now.add(identity)
+    # Правило проверено, и отклонения в нём больше нет (или оно уже другое) — прежнее подозрение закрыто.
+    checked = {item["rule_id"] for item in report.get("rules", []) if item["status"] != UNKNOWN}
+    closed = sum(suspicions.gone(identity, "проверка Закона")
+                 for identity, item in suspicions.open("immune.law.deviation").items()
+                 if identity not in now and item["details"].get("rule") in checked)
+    return {"recorded": len(now), "closed": closed}

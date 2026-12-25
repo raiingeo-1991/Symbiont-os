@@ -544,5 +544,6 @@ class P2PDrill:
                                 "severity": f["severity"], "detail": f["detail"]}
                                for f in report.get("findings") or []]
         adapted["cases"] = len(report.get("scenarios") or [])
+        adapted["exercised"] = {"p2p:" + s["scenario"] for s in report.get("scenarios") or [] if "attack_error" not in s}
         adapted["files"] = 0
         return FaultDrill.record(adapted, memory, sis_integrity)

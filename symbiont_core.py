@@ -1284,7 +1284,26 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
     def _tell_about_attack(self, proposal):
         """Узнанная атака идёт владельцу тем же путём, что и остальные тревоги иммунитета."""
         from core.adaptive_immunity import what_happened
-        self.immunity_worker._alert("attack", {"what": what_happened(proposal), "pattern": proposal["pattern"]})
+        self.immunity_worker._alert("attack", {"what": what_happened(proposal), "pattern": proposal["pattern"],
+                                               "before": self.attack_history(proposal)})
+
+    def attack_history(self, proposal):
+        """Что иммунная память помнит о такой же атаке: сколько раз была, когда в последний раз, что решил владелец.
+
+        None — такого ещё не было.
+        """
+        try:
+            before = [item["details"] for item in self.immune_memory.list_evidence(incident_id=proposal["signature"])
+                      if item["source_event_type"] == "immune.antibody.proposed"
+                      and item["details"]["payload"]["proposal"] != proposal.get("id")
+                      and item["details"]["payload"].get("origin") == "SELF"]
+            if not before:
+                return None
+            verdicts = [item["details"]["payload"]["status"] for alarm in before
+                        for item in self.immune_memory.list_evidence(incident_id=alarm["payload"]["proposal"])]
+            return {"times": len(before), "last": before[-1]["at"], "verdict": verdicts[-1] if verdicts else None}
+        except Exception as exc:                    # память выключена или испорчена: тревога важнее
+            return {"error": type(exc).__name__}
 
     def _on_canary_trip(self, kinds, where, direction):
         # Only the kinds and the place: the canary value itself is never logged.

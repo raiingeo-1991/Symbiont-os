@@ -331,3 +331,64 @@ class ImmuneMemory:
     def close(self) -> None:
         with self.lock:
             self.db.close()
+
+
+class Suspicions:
+    """Жизнь подозрения: открыто → проверено, больше не находится → вернулось.
+
+    Записи не правятся и не удаляются (Закон, статья 5): каждый шаг — новая запись той же истории (incident_id) с
+    якорем SIS. Раньше у подозрения был только первый шаг: дыру закрыли, а оно висело вечно, и вернись она, в памяти
+    этого не осталось бы.
+
+    «Больше не находится» — итог проверки, а не слово «исправлено». Писать его вправе только та проверка, которая сама
+    выполнилась и искала именно это.
+    """
+
+    def __init__(self, memory, sis_integrity):
+        if memory is None or sis_integrity is None:
+            raise RuntimeError("ImmuneMemory and SISIntegrity are required to record suspicions")
+        self.memory, self.sis = memory, sis_integrity
+
+    def _last(self, incident_id):
+        steps = [item for item in self.memory.list_evidence(incident_id=incident_id)
+                 if item.get("evidence_kind") in ("suspicion", "conclusion")]
+        return (steps[-1] if steps else None), sum(item["evidence_kind"] == "suspicion" for item in steps)
+
+    def _write(self, **fields):
+        evidence_id = self.memory.record_evidence(**fields)
+        item = next((item for item in self.memory.list_evidence(incident_id=fields["incident_id"])
+                     if item.get("evidence_id") == evidence_id), None)
+        if item is None:
+            raise RuntimeError("Recorded evidence could not be retrieved")
+        self.sis.anchor_evidence(item)
+
+    def found(self, incident_id, *, source_id, event_type, source_hash, summary, details) -> str:
+        """Проверка это нашла. Ответ: "new" — впервые, "back" — вернулось, "same" — и так открыто."""
+        last, times = self._last(incident_id)
+        if last is not None and last["evidence_kind"] == "suspicion":
+            self.sis.anchor_evidence(last)          # в прошлый раз якорь мог не записаться
+            return "same"
+        self._write(source_event_id=f"{source_id}-{times + 1}" if times else source_id, source_event_type=event_type,
+                    source_event_hash=source_hash, evidence_kind="suspicion",
+                    summary=f"Вернулось. {summary}" if times else summary, incident_id=incident_id, details=details)
+        return "back" if times else "new"
+
+    def gone(self, incident_id, checked_by) -> bool:
+        """Та же проверка выполнилась и этого больше не находит."""
+        last, _ = self._last(incident_id)
+        if last is None or last["evidence_kind"] != "suspicion":
+            return False
+        self._write(source_event_id=last["source_event_id"], source_event_type=last["source_event_type"],
+                    source_event_hash=last["source_event_hash"], evidence_kind="conclusion",
+                    summary=f"Проверено, больше не находится. {last['summary']}", incident_id=incident_id,
+                    details={"status": "not_found", "checked_by": checked_by, "closes": last["evidence_id"]})
+        return True
+
+    def open(self, event_type="") -> dict[str, dict[str, Any]]:
+        """Открытые подозрения этого вида: {incident_id: запись}."""
+        last = {}
+        for item in self.memory.list_evidence():
+            if item.get("evidence_kind") in ("suspicion", "conclusion"):
+                last[item["incident_id"]] = item
+        return {incident: item for incident, item in last.items() if item["evidence_kind"] == "suspicion"
+                and str(item.get("source_event_type", "")).startswith(event_type)}

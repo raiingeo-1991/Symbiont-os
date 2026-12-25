@@ -58,21 +58,22 @@ VERSION = "ADAPTIVE-IMMUNITY/1"
 CELLS_FILE = "immune_cells.json"
 REFLEX_MANDATE = "immune_reflex"
 
-FLOOD, COORDINATED, COMMAND_PROBE, LEAK, STOLEN_DATA, NOVEL = (
-    "FLOOD", "COORDINATED", "COMMAND_PROBE", "LEAK", "STOLEN_DATA", "NOVEL",
+FLOOD, COORDINATED, COMMAND_PROBE, LEAK, STOLEN_DATA, ESCAPE, NOVEL = (
+    "FLOOD", "COORDINATED", "COMMAND_PROBE", "LEAK", "STOLEN_DATA", "ESCAPE", "NOVEL",
 )
-SEVERITY = {FLOOD: "high", COORDINATED: "high", COMMAND_PROBE: "high",
+SEVERITY = {FLOOD: "high", COORDINATED: "high", COMMAND_PROBE: "high", ESCAPE: "high",
             LEAK: "critical", STOLEN_DATA: "critical", NOVEL: "info"}
 
 # Базовые пороги: сколько событий за окно делает рисунок (до поправки на оценки).
-THRESHOLDS = {FLOOD: 20, COORDINATED: 5, COMMAND_PROBE: 3}
-WINDOWS = {FLOOD: 60.0, COORDINATED: 60.0, COMMAND_PROBE: 600.0}
+THRESHOLDS = {FLOOD: 20, COORDINATED: 5, COMMAND_PROBE: 3, ESCAPE: 1}
+WINDOWS = {FLOOD: 60.0, COORDINATED: 60.0, COMMAND_PROBE: 600.0, ESCAPE: 3600.0}
 REFLEX_SECONDS = 600          # рефлекс: не пускать 10 минут
 REFLEX_MAX_SECONDS = 3600     # и никогда дольше часа
 MAX_SENSITIVITY_FACTOR = 16.0
 MIN_SENSITIVITY_FACTOR = 0.5
 
-ANTIGENS = ("security.p2p_rejected", "security.provenance.refused", "security.canary.tripped")
+ANTIGENS = ("security.p2p_rejected", "security.provenance.refused", "security.canary.tripped",
+            "security.cage.refused")
 # Поля события immune.pattern.recognized; остальное в нём — приметы рисунка.
 _RECOGNIZED = {"pattern", "signature", "severity", "known", "count", "drill", "tolerated"}
 
@@ -91,9 +92,23 @@ def what_happened(proposal: Dict[str, Any]) -> str:
         return "по сети пришёл секрет, который могли взять только из файлов Сима"
     if pattern == COMMAND_PROBE:
         return f"приказы, которые вправе отдать только ты, отдаёт {_WHO.get(parts.get('origin'), 'неизвестный')}"
+    if pattern == ESCAPE:
+        return f"код, который написала модель {parts.get('model', '?')}, пробовал выйти из клетки, она не пустила"
     if pattern == FLOOD:
         return "шквал отказов с одного адреса"
     return "одна и та же попытка с многих адресов"
+
+
+def seen_before(history: Optional[Dict[str, Any]]) -> str:
+    """То же для повтора: «такое уже было». Пусто, если атака новая."""
+    if not history:
+        return ""
+    if history.get("error"):
+        return "Было ли такое раньше, не знаю: иммунная память не отвечает."
+    times, day = history["times"], f"{history['last'][8:10]}.{history['last'][5:7]}.{history['last'][:4]}"
+    count = f"{times} раза" if times % 10 in (2, 3, 4) and times % 100 not in (12, 13, 14) else f"{times} раз"
+    verdict = {"confirmed": "Тогда ты решил: тревога верная.", "false_alarm": "Тогда ты решил: тревога ложная."}
+    return f"Такое уже было {count}, последний раз {day}. " + verdict.get(history["verdict"], "Решения тогда не было.")
 
 
 def signature(pattern: str, **parts: str) -> str:
@@ -288,6 +303,12 @@ class AdaptiveImmunity:
             parts = {"where": where}
             found.append((pattern, signature(pattern, **parts), parts, None))
 
+        elif kind == "security.cage.refused":
+            parts = {"model": str(payload.get("model", "?"))}
+            sig = signature(ESCAPE, **parts)
+            if self._windowed((ESCAPE, parts["model"]), WINDOWS[ESCAPE]) >= self._threshold(sig, ESCAPE):
+                found.append((ESCAPE, sig, parts, None))
+
         results = []
         for pattern, sig, parts, source in found:
             if pattern == NOVEL and sig in self.cells["cells"]:
@@ -373,6 +394,9 @@ class AdaptiveImmunity:
         if pattern == COMMAND_PROBE:
             return {"kind": "review_door", "advice": "кто-то настойчиво пытается отдать приказ извне: "
                     "проверить дверь, через которую он приходит, и при нужде закрыть её"}
+        if pattern == ESCAPE:
+            return {"kind": "review_model", "advice": "посмотреть, что она написала (immunity heal список), "
+                    "и если это не случайность, сменить модель"}
         if pattern == LEAK:
             return {"kind": "investigate_leak", "advice": "канарейка на выходе: что-то отправляет "
                     "внутренние данные наружу; выход уже закрыт для этого сообщения"}
@@ -419,7 +443,7 @@ class AdaptiveImmunity:
                                                  "origin": origin, "signature": sig, "parts": parts})
         if self.on_proposal is not None:
             try:
-                self.on_proposal(dict(proposal))
+                self.on_proposal({**proposal, "id": pid})
             except Exception as exc:
                 self.last_error = f"owner: {type(exc).__name__}"
         return pid

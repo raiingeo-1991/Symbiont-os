@@ -10,6 +10,7 @@ from core.sss.evidence_cursor import (
     CATCH_UP_BATCH, STAGE_MEMORY_WRITE, EvidenceDeliveryError, deliver_evidence,
 )
 from core.sss.evidence_domains import is_evidence_event_type
+from core.sss.immune_memory import Suspicions
 from core.sss.sis_integrity import key_from_file
 from core import provenance
 from core.symbiont import _core
@@ -210,9 +211,12 @@ class ImmunityMixin:
 
         ``findings`` — ключи находок для владельца. О стыках компонентов ImmunityWorker говорит отдельно, а запись,
         которая дошла до журнала с опозданием, уже дошла: это не новость.
+
+        Подозрение, которого проверка больше не находит, закрывается, если этот договор она сейчас действительно
+        проверила. ``closed`` — сколько закрыто.
         """
-        found = []
-        for report in self.pgi_chain_reports():
+        found, reports = [], self.pgi_chain_reports()
+        for report in reports:
             contract = (report.get("contract") or {}).get("contract_id")
             found += [(report, finding, {"contract": finding.get("transition") or contract,
                                          "record": finding.get("record_id"), "reason": finding.get("reason")})
@@ -223,24 +227,35 @@ class ImmunityMixin:
                            and key["reason"] != "DELIVERED_LATE"})
         if self.immune_memory is None or self.sis_integrity is None:
             return {"recorded": 0, "reason": "immune memory or SIS unavailable", "findings": findings}
-        recorded = 0
+        suspicions, now = Suspicions(self.immune_memory, self.sis_integrity), set()
         for report, finding, key in found:
             identity = _core.hashlib.sha256(_core.canonical_json(key).encode("utf-8")).hexdigest()
-            evidence_id = self.immune_memory.record_evidence(
-                source_event_id="pgi-finding-" + identity,
-                source_event_type="immune.pgi.finding.candidate",
-                source_event_hash=identity,
-                evidence_kind="suspicion",
-                summary=f"PGI {finding.get('status')}: {key['contract']} {key['reason']}",
-                incident_id=identity,
-                details={**key, "status": finding.get("status"), "pgi_version": report.get("version")},
-            )
-            item = next((i for i in self.immune_memory.list_evidence(incident_id=identity)
-                         if i.get("evidence_id") == evidence_id), None)
-            if item is not None:
-                self.sis_integrity.anchor_evidence(item)
-                recorded += 1
-        return {"recorded": recorded, "findings": findings}
+            suspicions.found(identity, source_id="pgi-finding-" + identity, event_type="immune.pgi.finding.candidate",
+                             source_hash=identity,
+                             summary=f"PGI {finding.get('status')}: {key['contract']} {key['reason']}",
+                             details={**key, "status": finding.get("status"), "pgi_version": report.get("version")})
+            now.add(identity)
+        checked, unsure = self._checked_contracts(reports)
+        closed = sum(suspicions.gone(identity, "проверка договоров PGI")
+                     for identity, item in suspicions.open("immune.pgi.finding").items()
+                     if identity not in now and item["details"].get("contract") in checked
+                     and (item["details"].get("contract"), item["details"].get("record")) not in unsure)
+        return {"recorded": len(now), "findings": findings, "closed": closed}
+
+    @staticmethod
+    def _checked_contracts(reports):
+        """Договоры, которые PGI сейчас проверил, и записи, о которых не смог сказать ничего."""
+        checked, unsure = set(), set()
+        for report in reports:
+            contract = (report.get("contract") or {}).get("contract_id")
+            counts = {contract: report.get("counts")} if contract else report.get("counts") or {}
+            blind = {(f.get("transition") or contract, f.get("record_id")) for f in report.get("findings") or []
+                     if f.get("status") == "UNKNOWN"}
+            if any(f.get("reason") == "CHECK_FAILED" for f in report.get("findings") or []):
+                continue                            # проверка сорвалась посередине: где именно, не видно
+            unsure |= blind
+            checked |= {name for name, by in counts.items() if by and (name, None) not in blind}
+        return checked, unsure
 
     def run_p2p_drill(self, *, record=True):
         """Owner-started attack drill on throw-away nodes (fresh keys, 127.0.0.1 only)."""
@@ -345,6 +360,10 @@ class ImmunityMixin:
         for finding, tests in self.heal_open_findings()[:max(1, int(count))]:
             data = lab.prepare(self.guarded_llm(), finding, tests, attempts=attempts)
             prepared.append(data)
+            tried = list(dict.fromkeys(what for a in data["attempts"] for what in a.get("refused", [])))
+            if tried:                               # клетка не пустила, но модель, которая так пишет, — это новость
+                self.journal.append("security.cage.refused", {"model": str(data.get("model", "?"))[:80],
+                                                              "candidate": data["id"], "tried": tried[:10]})
             try:
                 self.journal.append("immunity.heal.prepared", {
                     "candidate": data["id"], "module": finding["module"], "line": finding["line"],

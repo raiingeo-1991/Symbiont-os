@@ -1386,12 +1386,15 @@ class Shell:
             print(f"[правила] {alert['text']}")
 
     def _show_immunity_alerts(self):
+        from core.adaptive_immunity import seen_before
         worker = getattr(self.sym, "immunity_worker", None)
         if worker is None:
             return
         for alert in worker.pop_alerts():
             if alert.get("reason") == "attack":
                 print(f"[иммунитет] Атака: {alert['what']}.")
+                if alert.get("before"):
+                    print(f"  {seen_before(alert['before'])}")
                 print("  Верная тревога или ложная, решаешь ты: immunity атаки")
                 continue
             drill = alert.get("sandbox")
@@ -1470,6 +1473,8 @@ class Shell:
             return self._cmd_immunity_sar()
         if action.split(" ", 1)[0] in ("attacks", "атаки"):
             return self._cmd_immunity_attacks(action.split()[1:])
+        if action in ("suspicions", "подозрения"):
+            return self._cmd_immunity_suspicions()
         if action == "p2p":
             return self._cmd_immunity_p2p()
         if action.split(" ", 1)[0] in ("heal", "лечение"):
@@ -1478,7 +1483,7 @@ class Shell:
             return self._cmd_immunity_mutate(arg.strip().split()[1:])
         if action != "scan":
             print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | "
-                  "immunity delivery | immunity sar | immunity атаки | "
+                  "immunity delivery | immunity sar | immunity атаки | immunity подозрения | "
                   "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор | "
                   "immunity heal [N | список | показать <id> | применить <id> | отклонить <id>]")
             return True
@@ -1513,9 +1518,37 @@ class Shell:
             print("  Ждёт: " + ", ".join(status["waiting_for"]))
         return True
 
+    # Кто заподозрил: вид записи в иммунной памяти → как это назвать владельцу.
+    SUSPICION_RU = (
+        ("immune.drill.finding", "учения"), ("immune.pgi.finding", "PGI: части Сима расходятся"),
+        ("immune.law.deviation", "Закон"), ("immune.mutation_drill.finding", "поломка, которую не заметят тесты"),
+        ("immune.scan.", "просмотр кода"),
+    )
+
+    def _cmd_immunity_suspicions(self):
+        """Что иммунная память подозревает сейчас и сколько подозрений уже снято проверкой."""
+        memory, sis = self.sym.immune_memory, self.sym.sis_integrity
+        if memory is None or sis is None:
+            print("[иммунитет] Иммунная память или SIS не работает. Подробности: status")
+            return True
+        from core.sss.immune_memory import Suspicions
+        waiting = Suspicions(memory, sis).open()
+        closed = sum(item["evidence_kind"] == "conclusion" for item in memory.list_evidence())
+        print(f"[иммунитет] Подозрений открыто: {len(waiting)}, снято проверкой: {closed}")
+        print("  Подозрение — не доказанная беда. Снимает его только та проверка, которая его нашла.")
+        for prefix, title in self.SUSPICION_RU:
+            items = [item for item in waiting.values() if item["source_event_type"].startswith(prefix)]
+            if items:
+                print(f"  {title}: {len(items)}")
+                for item in items[:5]:
+                    print(f"    - {short_time(item['observed_at'])}  {item['summary'][:110]}")
+                if len(items) > 5:
+                    print(f"    ... и ещё {len(items) - 5}")
+        return True
+
     def _cmd_immunity_attacks(self, words):
         """Узнанные атаки. Номер не меняется после решения по соседней."""
-        from core.adaptive_immunity import THRESHOLDS, what_happened
+        from core.adaptive_immunity import THRESHOLDS, seen_before, what_happened
         learner = getattr(self.sym, "adaptive_immunity", None)
         if learner is None:
             print("[иммунитет] Приобретённый иммунитет не работает. Подробности: status")
@@ -1529,14 +1562,17 @@ class Shell:
         if len(words) == 2 and words[0].isdigit() and int(words[0]) in waiting and words[1] in verdicts:
             (pid, item), confirmed = waiting[int(words[0])], verdicts[words[1]]
             learner.decide(pid, confirmed=confirmed)
-            then = "О вынесенных секретах скажу каждый раз." if item["pattern"] not in THRESHOLDS else \
+            then = "О таком скажу каждый раз." if item["pattern"] not in THRESHOLDS else \
                 "Такое буду замечать раньше." if confirmed else "К такому буду вдвое спокойнее."
             print(f"[иммунитет] Записал: тревога {'верная' if confirmed else 'ложная'}. {then}")
             return True
         print(f"[иммунитет] Ждут твоего решения: {len(waiting)}")
-        for number, (_, item) in waiting.items():
+        for number, (pid, item) in waiting.items():
             again = f", ещё раз: {item['repeats']}" if item.get("repeats") else ""
             print(f"  {number}. {short_time(item['proposed_at'])} — {what_happened(item)}{again}")
+            before = seen_before(self.sym.attack_history({**item, "id": pid}))
+            if before:
+                print(f"     {before}")
             print(f"     {item['advice']}")
         first = next(iter(waiting))
         print(f"  Решить: immunity атаки {first} верно | immunity атаки {first} ложная")
@@ -3290,6 +3326,7 @@ class Shell:
   immunity delivery   — доставка доказательств: догнать по курсору и показать состояние
   immunity sar        — SAR (режим тени): состояние устойчивости по всем проверкам
   immunity атаки      — узнанные атаки: что случилось и верная ли тревога (решаешь ты)
+  immunity подозрения — что иммунная память подозревает сейчас и сколько уже снято проверкой
   immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
   доход [список | <сумма> <валюта> <платёж> [заметка]] — реальный доход
   порог [<сумма> <валюта> [дней]] — цель дохода (по умолчанию 4 USD за 14 дн.)

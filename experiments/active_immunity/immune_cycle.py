@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from core.sss.immune_memory import Suspicions
+
 try:
     from experiments.active_immunity.candidate_lab import CandidateLab
 except Exception:
@@ -123,8 +125,7 @@ class ImmuneCycle:
             raise RuntimeError("Scan summary evidence could not be retrieved")
         sis_integrity.anchor_evidence(scan_evidence)
 
-        recorded = 0
-        anchored = 0
+        suspicions, now = Suspicions(memory, sis_integrity), set()
         for finding, event_type in candidate_rows:
             identity = self._finding_identity(finding)
             source_hash = str(finding["source_sha256"]).lower()
@@ -141,33 +142,24 @@ class ImmuneCycle:
                 "source_sha256": source_hash,
                 "scan_complete": summary["scan_complete"],
             }
-            evidence_id = memory.record_evidence(
-                source_event_id="immune-scan-candidate-" + identity,
-                source_event_type=event_type,
-                source_event_hash=source_hash,
-                evidence_kind="suspicion",
-                summary=f"Unconfirmed scan candidate: {details['rule_id']} in {details['path']}",
-                incident_id=identity,
-                details=details,
-            )
-            recorded += 1
-            evidence = next(
-                (item for item in memory.list_evidence(incident_id=identity)
-                 if item.get("evidence_id") == evidence_id), None
-            )
-            if evidence is None:
-                raise RuntimeError("Scan candidate evidence could not be retrieved")
-            sis_integrity.anchor_evidence(evidence)
-            anchored += 1
+            suspicions.found(
+                identity, source_id="immune-scan-candidate-" + identity, event_type=event_type,
+                source_hash=source_hash, details=details,
+                summary=f"Unconfirmed scan candidate: {details['rule_id']} in {details['path']}")
+            now.add(identity)
+        # The identity includes the file's hash: a changed file closes the old candidate and may open a new one.
+        closed = sum(suspicions.gone(identity, str(scan_report.get("scanner")))
+                     for identity in set(suspicions.open("immune.scan.")) - now) if summary["scan_complete"] else 0
 
         return {
             "scan_digest": scan_digest,
             "summary_evidence_id": scan_evidence_id,
             "summary_anchored": True,
             "candidate_count": len(candidate_rows),
-            "candidate_evidence_recorded": recorded,
-            "candidate_evidence_anchored": anchored,
-            "all_candidates_anchored": recorded == anchored,
+            "candidate_evidence_recorded": len(candidate_rows),
+            "candidate_evidence_anchored": len(candidate_rows),
+            "all_candidates_anchored": True,
+            "candidates_closed": closed,
             "candidate_status": "candidate_only",
         }
 

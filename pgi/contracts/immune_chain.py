@@ -4,7 +4,8 @@ Contracts observed in Symbiont:
 
 * journal -> immune_memory (symbiont_core.Symbiont._record_immune_evidence):
   every journal event of the evidence domains (core/sss/evidence_domains.py:
-  security./economy./quest./tsk./income./work.) is recorded synchronously as
+  security./economy./quest./tsk./income./work. and, since version 2, the immune
+  system's own conclusions) is recorded synchronously as
   ``fact`` evidence with the same source_event_id and source_event_hash.
   A failed recording is retried by the replay cursor
   (core/sss/evidence_cursor.py) and at the next start, but a missing record is
