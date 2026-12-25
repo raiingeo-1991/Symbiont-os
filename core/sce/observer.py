@@ -227,11 +227,11 @@ def ingest_memory(store: KnowledgeStore, mem: dict, known: Dict[str, str],
     ref, fp = memory_ref(mem)
     if store.ingested.get(ref) == fp:
         return False
-    if lr.is_question(mem["text"]) or is_own_reply(mem):
+    if not lr.news(mem["text"]) or is_own_reply(mem):
         store.mark_ingested(ref, fp)
         return True
     if ents is None:
-        ents = _entities(mem["text"], known)
+        ents = _entities(lr.news(mem["text"]), known)
     concept_ids = {}
     for key, name, _neg in ents:
         c = store.concept(key, name)
@@ -275,9 +275,8 @@ def observe(memory_path: Path, store: KnowledgeStore) -> ObservationReport:
     report.records_seen = len(memories)
 
     for mem in memories:
-        ents = [] if is_own_reply(mem) else _entities(mem["text"], known)
-        mentions[mem["memory_id"]] = ([] if lr.is_question(mem["text"]) or is_own_reply(mem)
-                                      else ents)
+        ents = [] if is_own_reply(mem) else _entities(lr.news(mem["text"]), known)
+        mentions[mem["memory_id"]] = ents
         if ingest_memory(store, mem, known, ents=ents):
             report.records_new += 1
 

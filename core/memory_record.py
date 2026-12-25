@@ -3,6 +3,8 @@
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
+from core.asking import news
+
 
 @dataclass
 class MemoryRecord:
@@ -26,6 +28,12 @@ class MemoryRecord:
         return asdict(self)
 
 
-def meant(record):
-    """Что этой записью сказано: мысль целиком, а если она и так целая — сами слова."""
+def thought(record):
+    """Мысль целиком, если сама запись — кусок, а если нет — её слова."""
     return getattr(record, "whole", "") or record.text
+
+
+def meant(record):
+    """Что этой записью рассказано: из «приехал Марек, что приготовить?» — «приехал Марек». Вопрос остаётся собой."""
+    text = thought(record)
+    return news(text) or text

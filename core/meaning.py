@@ -40,7 +40,7 @@ from operator import mul
 from pathlib import Path
 
 from core import talk, word_forms
-from core.asking import is_question
+from core.asking import news
 from core.memory_record import meant
 
 RARITY = 0.4            # вес редкости; подобран на полигоне жизни
@@ -172,7 +172,7 @@ class MeaningIndex:
     def _is_statement(record):
         return ((getattr(record, "source", "") or "") != "symbiont"
                 and str(getattr(record, "kind", "")).lower() not in ("rule", "open_loop", "night")
-                and not is_question(record.text))
+                and bool(news(record.text)))
 
     def add(self, record):
         """Новая запись. Вопросы владельца и ответы Сима — не сведения."""

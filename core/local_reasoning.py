@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from core import empathy, word_forms
-from core.asking import is_question  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
+from core.asking import is_question, news  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
 
 # ------------------------------------------------------------
 # Слова
@@ -948,7 +948,7 @@ class Reasoner:
 
     def _load(self, records):
         seen = set()
-        unique = []
+        unique, says = [], {}
         for r in records or []:
             key = _rec(r, "memory_id") or _rec(r, "text")
             if key in seen or r is None:
@@ -956,13 +956,13 @@ class Reasoner:
             seen.add(key)
             if str(_rec(r, "source", "")).lower() in NOT_OWNER_SOURCES:
                 continue
-            if is_question(_says(r)):
-                continue
-            unique.append(r)
+            says[id(r)] = news(_says(r))        # из «насос сломался, что делать?» — только «насос сломался»
+            if says[id(r)]:
+                unique.append(r)
         candidates = []
         rule_texts_seen = set()
         for r in unique:
-            text = _says(r)
+            text = says[id(r)]
             if str(_rec(r, "kind", "")).lower() in RULE_KINDS and split_rule(text):
                 key = re.sub(r"[\s.!]+", " ", norm(text)).strip()
                 if key in rule_texts_seen:
@@ -971,10 +971,10 @@ class Reasoner:
                 candidates.append(r)
         # имена объектов из правил известны заранее — так «альфа» узнаётся и строчными
         for r in candidates:
-            for _, _, key, disp in find_entities(tokens(_says(r)), self.known):
+            for _, _, key, disp in find_entities(tokens(says[id(r)]), self.known):
                 self.known.setdefault(key, disp)
         for r in candidates:
-            rule = parse_rule(_says(r), self.known,
+            rule = parse_rule(says[id(r)], self.known,
                               ref={"memory_id": _rec(r, "memory_id"), "created_at": _rec(r, "created_at")})
             if rule:
                 self.rules.append(rule)
@@ -988,11 +988,11 @@ class Reasoner:
         self.called = {norm(word): others for word, others in meant_here.items()}
         rule_texts = {id(r) for r in candidates}
         for r in unique:
-            if id(r) in rule_texts or split_rule(_says(r)):
+            if id(r) in rule_texts or split_rule(says[id(r)]):
                 continue
             if str(_rec(r, "kind", "general")).lower() not in FACT_KINDS:
                 continue
-            for text in self._in_words_of_rules(_says(r)):
+            for text in self._in_words_of_rules(says[id(r)]):
                 for fact in extract_facts(text, _rec(r, "created_at"), self.known, ref={"memory_id": _rec(r, "memory_id")}):
                     fact["source_text"] = str(_rec(r, "text")).strip()     # показываем сказанное, а не замену
                     fact["in_talk"] = str(_rec(r, "kind", "")).lower() == "dialog"
@@ -1220,6 +1220,8 @@ class Reasoner:
             # «Что делать?» сразу после рассказа — о том, что только что сказано.
             picked = [(1, c) for c in self.conclusions if c["id"] not in used_as_premise
                       and (self.now - (parse_time(c["created_at"]) or self.now)).total_seconds() <= THIS_TALK]
+        if not picked and news(self.request):
+            picked = [(1, c) for c in self.conclusions if self._told_now(c)]      # «давление 1,5 бара, это нормально?»
         if not picked and generic:
             # «проверь правила», «что будет?» без объекта: все конечные выводы
             picked = [(rel, c) for rel, c in relevant if c["id"] not in used_as_premise]

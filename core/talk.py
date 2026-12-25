@@ -378,7 +378,7 @@ def _lemmas(text):
     return {word_forms.lemma(word) for word in words_of(text)}
 
 
-def in_full(text, now, said, is_question, is_rule, answer="", known=frozenset()):
+def in_full(text, now, said, is_question, is_rule, answer="", known=frozenset(), news=None):
     """(реплика целиком, номера записей, без которых её не понять).
 
     said — [(когда, прежняя реплика владельца, номер)] по порядку, now — когда сказана эта, known — имена, о которых он говорил.
@@ -386,6 +386,8 @@ def in_full(text, now, said, is_question, is_rule, answer="", known=frozenset())
     line, told, last, origin = [], [], None, ""
     for at, words, number in [*said, (now, text, "")]:
         words = word_forms.from_latin(words).strip()
+        if news is not None and at != now:
+            words = news(words) or words            # «насос сломался, что делать?» — «и течёт» продолжает новость
         goes_on = last is not None and at - last <= PAUSE
         line = line if goes_on else []
         last, full = at, words

@@ -27,7 +27,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from core import talk, word_forms
-from core.local_reasoning import NEGATIONS, STOP, is_question
+from core.local_reasoning import NEGATIONS, STOP, is_question, news
 from core.memory_record import meant
 from core.utils import atomic_write, parse_iso
 
@@ -132,7 +132,8 @@ class OwnWords:
             self._asked_about.add((_key(asked[1]), _key(question[0])))
         elif sure and self._open and self._surely_same(self._open[0], question[0], sure[1]):
             self._lesson(self._open[0], question[0], sure[1])
-        unsure = text.startswith(UNSURE) and is_question(question[0])
+        # «Приедет Марек, что приготовить?» — в этих словах новость, учить по ним, как он спрашивает, нельзя.
+        unsure = text.startswith(UNSURE) and is_question(question[0]) and not news(question[0])
         self._open = question if unsure else None
 
     def _lesson(self, own, plain, answer, confirmed=False):
@@ -192,7 +193,7 @@ class OwnWords:
                   if weight >= 1.0 and not any(word_forms.likeness(other, word) for other in said)]
         return any(word_forms.likeness(word, other) == 1.0
                    for record in (self.vault.owner_later(things, "", limit=20) if things else ())
-                   if not is_question(record.text)
+                   if news(record.text)
                    for word in things for other, *_ in word_forms.content_terms(meant(record)))
 
     def _maybe_same(self, own, plain, answer):
@@ -292,7 +293,7 @@ class OwnWords:
         """Другие записи о том же предмете: «где лежит топливо?» — «Дрова сложил за баней»."""
         targets = sorted({target for found in links.values() for target in found})
         records = self.vault.owner_later(targets, "", limit=40) if targets else []
-        return [record for record in records if not is_question(record.text)]
+        return [record for record in records if news(record.text)]
 
     def _near(self, first, second):
         if self.meaning is None:

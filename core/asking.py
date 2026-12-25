@@ -6,6 +6,9 @@
 
 Ошибки стоят по-разному. Вопрос, принятый за рассказ, — это ответ «Запомнил» и мусор в памяти. Рассказ,
 принятый за вопрос, хуже: такая запись никогда не станет ответом. Поэтому при сомнении это рассказ.
+
+Часто в одной реплике есть и то и другое: «насос сломался, что делать?». Отвечать надо на вопрос, а помнить —
+новость. Поэтому о записях памяти спрашивают не «вопрос ли это», а что в них рассказано: news().
 """
 from __future__ import annotations
 
@@ -54,6 +57,18 @@ SAYINGS = ("кому как", "кому сказать", "чего только"
 MODAL = _words("""быть мочь хотеть собираться обещать начать начинать закончить решить просить попросить успеть уметь
     планировать думать должный надо нужно можно нельзя пора стать велеть советовать разрешить идти пойти ходить
     сходить прийти приходить зайти ехать поехать приехать приезжать""")
+
+# Просьбы начинаются с этих глаголов. Любое «сделай так» брать нельзя: «отстань», «подай заявление,
+# говорит мастер», «жди меня» — не просьбы к Симу.
+THINK = _words("""подумай обдумай поразмысли поразмышляй размышляй порассуждай рассуди разберись разбери проанализируй
+    анализируй изучи исследуй прикинь оцени взвесь подытожь обобщи""")
+REQUESTS = THINK | _words("""напиши составь сочини переведи придумай сформулируй перепиши посоветуй помоги объясни
+    назови посчитай рассчитай сделай перескажи продолжай продолжи поговори скажи подскажи дай предложи
+    подбери выбери сравни проверь исправь сократи дополни опиши нарисуй спой пошути рассмеши научи
+    порекомендуй реши найди покажи расскажи ответь повтори уточни поясни развесели поддержи распиши загугли
+    поздравь похвали угадай спроси выслушай набросай перечисли""")
+TOGETHER = _words("""подумаем обдумаем поразмыслим поразмышляем порассуждаем разберемся разберем обсудим прикинем рассудим
+    проанализируем изучим оценим взвесим""")
 
 _TOKEN = re.compile(r"[а-яa-z]+(?:-[а-яa-z]+)*|\d+(?:[.,:]\d+)*|[,.;:!—]")
 _STOPS = frozenset(",.;:!—")
@@ -130,7 +145,7 @@ def _asks(low):
         tokens = tokens[2:] if tokens[:2] == ["в", "общем"] else tokens[1:]
     if not tokens:
         return False
-    if tokens[0] in SHOW:
+    if tokens[0] in SHOW or tokens[:2] == ["который", "час"]:
         return True
     appeal = 1 if tokens[0] in ("ты", "не") else 0
     appeal += 1 if tokens[appeal:appeal + 1] == ["не"] else 0
@@ -284,6 +299,223 @@ def _is_verb(word):
     if tag is None:
         return bool(re.search(r"(?:[аеиуюяо]т|[аяеиу]л[аои]?|ешь|ишь|ем|им|ть)(?:ся|сь)?$", word))
     return str(tag.POS) in ("VERB", "INFN", "PRED")
+
+
+# ------------------------------------------------------------------ новость и вопрос в одной реплике
+
+_SENTENCE = re.compile(r"(.+?)([!?…\n;]+|\.(?=\s|$)|$)", re.DOTALL)
+_COMMA = re.compile(r",(?!\d)|:(?!\d)|\s[—–-]+\s")
+_POLITE = _words("пожалуйста плиз спасибо мне нам сим симбионт еще ка же")
+_IF = _words("если когда пока раз хотя чтобы чтоб хоть ли вдруг пусть коли")
+# «Переведи: насос сломался» — это слова для работы, а не новость.
+_MATERIAL = _words("переведи перепиши исправь сократи перескажи сформулируй сочини дополни спой нарисуй повтори")
+_TELL = _words("скажи напиши ответь объясни напомни передай сообщи")
+# «Ты не знаешь, насос сломался?», «как думаешь, приедет?»: дальше то, о чём спрашивают, а не новость.
+_ASKS_ABOUT = re.compile(r"(?:по|у|рас|вс)?(?:зна[юетш]|дума[юетй]|пон[иея]|счита[юе]|каж|помн|слыш|скаж|говор|спр[ао]|интерес|надеюсь|боюсь|увер)")
+_LOOK = _words("напомни вспомни поищи посмотри погляди глянь")
+_TAGS = _words("да нет так верно правда правильно ага угу точно")
+
+
+@lru_cache(maxsize=16384)       # каждый вопрос спрашивает об этом у трёхсот записей
+def news(text) -> str:
+    """Что в реплике рассказано: из «Насос сломался. Что делать?» — «Насос сломался». Рассказ — целиком, как есть.
+
+    Пусто — владелец только спросил или попросил: «проанализируй насос» — это не сведения о насосе.
+    """
+    text = str(text or "")
+    plain = word_forms.from_latin(text)
+    if not is_question(plain) and _request(_tokens(plain)) is None:
+        return text
+    kept = [part for sentence, end in _SENTENCE.findall(plain) if sentence.strip() for part in _told_in(sentence, "?" in end)]
+    return ". ".join(kept)
+
+
+def question(text) -> str:
+    """О чём спросили рядом с новостью: из «Еду в Краков, где мой паспорт?» — «где мой паспорт?». Новости нет — вся реплика."""
+    plain = word_forms.from_latin(text)
+    told = news(plain)
+    if not told or told == plain or not is_question(plain):
+        return plain
+    rest = plain
+    for part in told.split(". "):
+        rest = rest.replace(part, " ", 1)
+    rest = " ".join(rest.split()).strip(" ,.;:!—–-")
+    return rest if is_question(rest) else plain
+
+
+def _tokens(text):
+    tokens = _TOKEN.findall(" ".join(str(text).lower().replace("ё", "е").split()))
+    while tokens and (tokens[0] in OPENERS | _POLITE or tokens[0] in _STOPS or tokens[0] == "ты" and tokens[1:2] and _verb(tokens[1]) in REQUESTS):
+        tokens = tokens[1:]
+    return tokens
+
+
+def _verb(word):
+    """«Подумайте», «подумай-ка», «разберитесь» — «подумай», «разберись»."""
+    word = word.removesuffix("-ка")
+    return word if word in REQUESTS else word[:-4] + "сь" if word.endswith("тесь") else word.removesuffix("те")
+
+
+def is_request(text) -> bool:
+    """Начинается ли реплика с просьбы к Симу: «помоги, насос сломался»."""
+    return _request(_tokens(word_forms.from_latin(text))) is not None
+
+
+def _request(tokens):
+    """(глагол, что дальше) просьбы к Симу: «проанализируй насос», «давай разберёмся с насосом», «можешь помочь?» — или None."""
+    if not tokens:
+        return None
+    first, rest = _verb(tokens[0]), tokens[1:]
+    if first in REQUESTS:
+        return None if rest[:1] == ["бог"] else (first, rest)
+    if first in _LOOK:
+        return first, rest
+    if first == "давай" and rest and rest[0] in TOGETHER or first in ("можешь", "сможешь") and rest and rest[0].endswith(("ть", "ться", "ти")):
+        return rest[0], rest[1:]
+    return None
+
+
+def _told_in(sentence, asked):
+    """[части одного предложения, где что-то рассказано]; asked — в конце стоит «?»."""
+    if not asked and not is_question(sentence) and _request(_tokens(sentence)) is None:
+        return [sentence.strip()]
+    parts = [part.strip() for part in _COMMA.split(sentence) if _tokens(part)]
+    if not parts:
+        return []
+    request = _request(_tokens(parts[0]))
+    if request is not None:
+        verb, rest = request
+        if verb in _MATERIAL:
+            return []
+        return _told_at_once(parts[0], verb, rest, parts[1:]) + ([] if asked and len(parts) == 2 else _stated(parts[1:], asked))
+    if len(parts) == 1:
+        return _before_question(sentence)
+    return _stated(parts, asked)
+
+
+def _stated(parts, asked):
+    """Из частей через запятую — те, что говорят сами за себя: «насос сломался», «у Эвы день рождения 5 января»."""
+    lines = [_tokens(part) for part in parts]
+    question = next((i for i, tokens in enumerate(lines) if _starts_as_question(tokens) or " ли " in f" {' '.join(tokens)} "), None)
+    if question is None and asked and lines:
+        question = len(lines) - 1               # «Кот съел пластик, это опасно?»: спрашивает конец
+        if _TAGS & set(lines[-1][:1]) and len(lines[-1]) <= 2 or not _asks_itself(lines[-1]):
+            return []                           # «Марек приедет, да?», «приедет в субботу, в десять?» — всё это один вопрос
+    kept, governed = [], False
+    for i, (part, tokens) in enumerate(zip(parts, lines)):
+        if tokens[0] in _IF or tokens[0].startswith("котор"):
+            if question is not None and i < question:
+                return kept                     # «Если насос сломался, что делать?» — он пока только предполагает
+            continue
+        if i == question or any(_ASKS_ABOUT.match(word) for word in tokens) and len(tokens) <= 4:
+            governed = governed or i != question or any(_ASKS_ABOUT.match(word) for word in tokens)
+            continue
+        if not _starts_as_question(tokens) and not (governed and asked) and _states(tokens, asked):
+            kept.append(_without_appeal(part))
+    return kept
+
+
+def _told_at_once(part, verb, rest, others):
+    """Новость прямо в просьбе: «подумай насос греется», «напомни завтра купить хлеб», «напиши Марине, что приеду в пятницу»."""
+    words = [word for word in rest if word not in _POLITE]
+    if verb == "напомни" and words and not _starts_as_question(words):
+        if any(_part_of_speech(word) == "INFN" for word in words) or any(word.isdigit() or word[0].isdigit() for word in words):
+            return [part]                       # само дело или время: «напомни про собрание завтра в 10»
+    place = next((i for i, word in enumerate(words) if i and (word in ASK or word in _IF or word.startswith("котор"))), len(words))
+    if verb in _TELL and place < len(words) and words[place] == "что" and any(_to_whom(word) for word in words[:place]):
+        return [part]                           # «скажи Мареку что ключи у соседа»
+    if verb in _TELL and others and _tokens(others[0])[:1] == ["что"] and (
+            any(_to_whom(word) for word in words) or verb == "напомни" and _is_whole(_tokens(others[0])[1:])):
+        return [", ".join([part, *others])]
+    if words and not _starts_as_question(words) and any(_part_of_speech(word) == "VERB" and not _tag_has(word, "impr") for word in words[:place]):
+        return [part]
+    return []
+
+
+def _before_question(sentence):
+    """Без запятых: «насос сломался что делать» — «насос сломался»."""
+    words = sentence.split()
+    low = [word.lower().replace("ё", "е").strip(" ,.!?") for word in words]
+    for i in range(1, len(low) - 1):
+        if low[i] in ASK and _part_of_speech(low[i + 1]) == "INFN" and _states(low[:i], False) and not any(map(_ASKS_ABOUT.match, low[:i])) and low[0] not in _IF:
+            return [" ".join(words[:i])]
+    return []
+
+
+def _part_of_speech(word):
+    return str(getattr(word_forms.best_tag(word), "POS", ""))
+
+
+def _asks_itself(tokens):
+    """Последняя часть — отдельный вопрос («подойдёт?», «это опасно?», «зря?»), а не конец прежнего («…, в десять?»)."""
+    if not word_forms.available():
+        return any(_is_verb(word) for word in tokens)
+    return any(_part_of_speech(word) in ("VERB", "INFN", "PRED", "PRTS", "ADJS", "COMP") for word in tokens) or tokens[-1] == "зря" or (
+        len(tokens) <= 3 and tokens[-1].endswith("о") and _part_of_speech(tokens[-1]) == "ADVB")
+
+
+def _states(tokens, asked):
+    """Часть сама что-то сообщает: «насос сломался», «завтра в 9 собеседование», «ключи у соседа»."""
+    words = [word for word in tokens if word not in _POLITE and word not in _STOPS]
+    if not words or asked and {"ты", "вы"} & set(words):
+        return False
+    if len(words) == 1:
+        return _part_of_speech(words[0]) == "VERB" and not _tag_has(words[0], "impr")
+    if any(_part_of_speech(word) in ("PRED", "PRTS", "ADJS") or _is_verb(word) and _part_of_speech(word) != "INFN"
+           and not _tag_has(word, "impr") for word in words) or word_forms.may_be_verb(words[0]):       # «еду в Краков» — не о еде
+        return True
+    return _is_whole(words)
+
+
+def _is_whole(words):
+    """Полная фраза и без глагола: «ключи у соседа», «собрание завтра в 10». А «про насос» и «добрый день» — нет."""
+    if not word_forms.available():
+        return False
+    named = [i for i, word in enumerate(words) if word_forms.is_noun(word) and "nomn" in word_forms.cases(word) and not (i and words[i - 1] in BEFORE_ASK)]
+    verb = next((word for word in words if _part_of_speech(word) == "VERB"), "")
+    if verb:                                    # «в субботу приедет Марек»: «что» здесь не то, о чём спрашивают
+        return bool(named) and ("intr" in str(word_forms.best_tag(verb)) or len(named) > 1)
+    return bool(named) and any(word in BEFORE_ASK or word[0].isdigit() for word in words)
+
+
+def _to_whom(word):
+    return (word_forms.is_name(word) or word_forms.is_person(word) or word in ("ему", "ей", "им")) and word_forms.can_be(word, "datv")
+
+
+def _without_appeal(part):
+    """«Слушай, насос сломался»: обращение уже отделено запятой, остаётся сама мысль."""
+    return part.strip(" .,!?…")
+
+
+def to_think(text):
+    """«Подумай о насосе», «помоги с насосом», «посоветуй, что делать» — вопросом к памяти и правилам. Иначе пусто."""
+    tokens = _tokens(word_forms.from_latin(text))
+    request = _request(tokens)
+    if request is None:
+        return ""
+    verb, rest = request
+    rest = [word for word in rest if word not in _POLITE | _DEEPER]
+    while rest and rest[0] in _STOPS:
+        rest = rest[1:]
+    if rest and rest[0] in ("вывод", "выводы", "анализ", "совет", "решение", "ситуацию", "проблему", "вопрос", "что-нибудь", "дело", "тему") and rest[1:]:
+        rest, verb = rest[1:], "подумай"
+    if not rest or len(rest) > 12 or _STOPS & set(rest[:-1]) and not _starts_as_question(rest):
+        return ""
+    cased = {word.lower().replace("ё", "е"): word for word in re.findall(r"[А-ЯЁа-яёA-Za-z0-9-]+", word_forms.from_latin(text))}
+    line = re.sub(r"[а-яa-z0-9-]+", lambda found: cased.get(found[0], found[0]), " ".join(rest)).replace(" ,", ",").strip(" ,.!")
+    if _starts_as_question(rest):
+        return line + "?"
+    if rest[0] in ("с", "со", "над", "надо") and rest[1:]:
+        return "что " + ("с " if rest[0] in ("над", "надо") else rest[0] + " ") + line.partition(" ")[2] + "?"
+    if rest[0] in ("о", "об", "обо", "про", "насчет", "по", "из-за"):
+        return f"что ты знаешь {line}?"
+    if (verb in THINK or verb in TOGETHER or verb.endswith(("ть", "ться", "ти"))) and word_forms.available() and any(map(word_forms.is_noun, rest)) and not any(
+            _is_verb(word) for word in rest):
+        return f"что ты знаешь про {line}?"
+    return ""
+
+
+_DEEPER = _words("хорошенько глубже получше как-нибудь внимательно подробно подробнее вместе сам сама еще-раз пока теперь")
 
 
 # ------------------------------------------------------------------ «забудь про паспорт»

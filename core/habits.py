@@ -29,7 +29,7 @@ from pathlib import Path
 
 from core import empathy, talk, word_forms
 from core.change import Phrase
-from core.local_reasoning import is_question, is_rule_statement
+from core.local_reasoning import is_question, is_rule_statement, news
 from core.utils import atomic_write, parse_iso
 
 DAY = 24 * 3600
@@ -332,7 +332,7 @@ class Habits:
         return self._said
 
     def _names(self, text):
-        return () if self.small_talk(text) or is_question(text) or is_rule_statement(text) else concepts(text)
+        return () if self.small_talk(text) or is_rule_statement(text) else concepts(news(text))
 
     def look(self):
         """Пересчитать по всему разговору. Возвращает то, о чём с владельцем ещё не говорили."""

@@ -28,21 +28,20 @@ from core.own_words import OwnWords
 from core import about_owner, about_sim, model_talk, reckon
 from core.shelves import ABOUT, DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
 from core.constants import ABOUT_LINES, CHANGES, GUESSES, MAX_MEMORY_RESULTS, ON_STORY, PROMPT_MEMORIES, TALKS
-from core.memory_record import meant
+from core.memory_record import meant, thought
 from core.utils import now_iso, parse_iso
 
 
 def _told(record, limit=200):
     """«не заводится» (машина опять не заводится): сказанное, а если оно было куском — и вся мысль."""
-    whole = meant(record)
-    return f"«{_one_line(record.text, limit)}»" + (f" (то есть: {_one_line(whole, limit)})" if whole != record.text else "")
+    full = thought(record)
+    return f"«{_one_line(record.text, limit)}»" + (f" (то есть: {_one_line(full, limit)})" if full != record.text else "")
 
 
 @lru_cache(maxsize=16384)       # каждый вопрос спрашивает об этом у трёхсот записей
 def _no_news(text):
-    """Вопрос или короткая просьба: «посоветуй фильм», «напомни про собрание». Сведений в них нет, в длинной могут быть."""
-    return (bool(local_reasoning_engine) and local_reasoning_engine.is_question(text)
-            or len(str(text).split()) <= 7 and (model_talk.wants(text) or bool(asking.to_memory(text))))
+    """Только вопрос или просьба: «посоветуй фильм», «напомни про собрание», «нужен совет»."""
+    return not asking.news(text) or len(str(text).split()) <= 7 and model_talk.wants(text) and not asking.is_request(text)
 
 
 def _one_line(text, limit):
@@ -90,6 +89,7 @@ class CognitiveEngine:
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
         self._sce_lines = None
+        self._now_said = ""                 # реплика владельца, на которую Сим сейчас отвечает
         self.sce = None   # SCE подключает ядро; без него разговор работает как раньше
         self.forget_records = None          # удаляет записи; тоже подключает ядро
         self._to_forget = None              # (вопрос «удалить?», что под какими номерами)
@@ -135,7 +135,7 @@ class CognitiveEngine:
                 said = said[:-1]                                # эта самая реплика уже в памяти
             return talk_engine.in_full(text, now, [(parse_iso(m.created_at), m.text, m.memory_id) for m in said],
                                        local_reasoning_engine.is_question, local_reasoning_engine.is_rule_statement,
-                                       self.memory.last_answer() or "", self.aliases.names())
+                                       self.memory.last_answer() or "", self.aliases.names(), asking.news)
         except Exception as exc:
             self.journal.append("memory.talk.failed", {"error_type": type(exc).__name__})
             return text, ""
@@ -423,7 +423,7 @@ class CognitiveEngine:
         if not words: return []
         recent = self.memory.important(100); links = []
         for old in recent:
-            if old.memory_id == mem_id or local_reasoning_engine.is_question(old.text):
+            if old.memory_id == mem_id or not asking.news(old.text):
                 continue            # прежний вопрос — не то, с чем связано новое
             ow = set(self._words(old.text)); common = words & ow
             if not common: continue
@@ -777,7 +777,7 @@ class CognitiveEngine:
     def _talk(self, record):
         """Разговор вокруг записи; сбой здесь не должен мешать ответу."""
         try:
-            return talk_engine.around(self.memory, record, local_reasoning_engine.is_question)
+            return talk_engine.around(self.memory, record, lambda text: not asking.news(text) or word_forms.from_latin(text) == self._now_said)
         except Exception as exc:
             self.journal.append("memory.talk.failed", {"error_type": type(exc).__name__})
             return talk_engine.Talk()
@@ -947,12 +947,11 @@ class CognitiveEngine:
             return f"Привет, {name}! Я здесь." if name else "Привет! Я здесь."
         return {"thanks": "Пожалуйста.", "ack": "Понял.", "bye": "Пока!"}[kind]
 
-    @staticmethod
-    def _is_echo(record, request):
-        """Только что сохранённое сообщение владельца — не воспоминание о нём же."""
+    def _is_echo(self, record, request):
+        """Только что сохранённое сообщение владельца — не воспоминание о нём же, даже если отвечаем лишь на его часть."""
         text = " ".join(str(getattr(record, "text", "") or "").split())
-        asked = " ".join(str(request or "").split())
-        return (bool(text) and (text == asked or word_forms.from_latin(text) == asked)
+        asked = {" ".join(str(line or "").split()) for line in (request, self._now_said)}
+        return (bool(text) and bool({text, word_forms.from_latin(text)} & asked)
                 and (getattr(record, "source", "") or "") != "symbiont")
 
     @staticmethod
@@ -973,7 +972,7 @@ class CognitiveEngine:
                 if name:
                     return f"Тебя зовут {getattr(name, 'action', name)}."
             # Имя могли назвать так, что оно не узнано, или словаря нет: тогда ответит обычный поиск.
-            said = any(NAMED_SELF.search(m.text) and not local_reasoning_engine.is_question(m.text)
+            said = any(NAMED_SELF.search(asking.news(m.text))
                        for m in self._owner_side(self.memory.visible_memories(300)))
             return None if said else "Ты мне этого ещё не говорил. Как тебя зовут?"
         lines = [f"  {number}. {label}: {value}" for number, _, label, value in owner.summary_lines()] if owner else []
@@ -1233,7 +1232,7 @@ class CognitiveEngine:
         """([записи с одним текстом], …), свежие первыми, и точно ли они об этом."""
         if about == asking.LAST:
             told = [m for m in self._owner_side(self.memory.visible_memories(50))
-                    if not local_reasoning_engine.is_question(m.text)][:1]
+                    if asking.news(m.text)][:1]
             return [told] if told else [], True
         words = [word for word, *_ in word_forms.content_terms(about)] or about.split()
         near = {}
@@ -1299,6 +1298,13 @@ class CognitiveEngine:
         origin = provenance.current()
         if provenance.is_external(origin):
             return self._think_for_outsider(request, origin)
+        self._now_said = word_forms.from_latin(request)
+        try:
+            return self._think_for_owner(request)
+        finally:
+            self._now_said = ""
+
+    def _think_for_owner(self, request):
         rid = "req-" + uuid.uuid4().hex
         model_note = ""
         self.memory.record_message("human", request)
@@ -1307,8 +1313,11 @@ class CognitiveEngine:
         if whole != request and local_reasoning_engine.is_question(request):
             request = whole
         question = asking.to_memory(request)
-        if question and self._llm_state() != "ready":
-            request = question                      # «расскажи про Марека»: без модели на это отвечает память
+        thinks = "" if question else asking.to_think(request)
+        if (question or thinks) and self._llm_state() != "ready":
+            request = question or thinks            # «расскажи про Марека», «подумай о насосе»: без модели отвечают память и правила
+        else:
+            thinks = ""
         aside = ""
         if self.forget_records is not None and not empathy_engine.detect_emergency(request):
             answer, aside = self._forget_talk(request)
@@ -1318,10 +1327,11 @@ class CognitiveEngine:
                                     {"request_id": rid, "source": "forget", "proactive": self.proactive})
                 return {"request_id": rid, "response": answer, "memories_used": [], "source": "forget"}
         if self.state: self.state.adapt_from_text(request)
-        memories = [m for m in self._retrieve_memories(request)
+        topic = self._question_beside(request)
+        memories = [m for m in self._retrieve_memories(topic)
                     if not self._is_echo(m, request)]
         owner_memories = self._owner_side(memories)
-        guesses = self._guesses(request)
+        guesses = self._guesses(topic)
 
         # Rebuild runtime semantic context from persistent memory.
         self._build_semantic_context(
@@ -1378,7 +1388,7 @@ class CognitiveEngine:
         rule_note = None if response and not emergency else self._capture_rule(request)
 
         # First try deterministic local reasoning over restored memory.
-        local_reasoning = None if response else self._local_reasoning(request, owner_memories)
+        local_reasoning = None if response or thinks else self._local_reasoning(request, owner_memories)
         if local_reasoning:
             response = local_reasoning
             source = "local_reasoning"
@@ -1405,7 +1415,7 @@ class CognitiveEngine:
                 model_note = self._model_note()
 
         if not response:
-            response = self._local(request, owner_memories, guesses)
+            response = self._think_over(request, owner_memories, guesses) if thinks else self._local(request, owner_memories, guesses)
             source = "local"
             asked = (local_reasoning_engine is not None
                      and local_reasoning_engine.is_question(request))
@@ -1571,6 +1581,41 @@ class CognitiveEngine:
             pass
         return result["text"]
 
+    def _question_beside(self, request):
+        """Вопрос рядом с новостью, если в нём назван свой предмет: «Марек опаздывает, какой у него телефон?» — «какой у Марека телефон?».
+
+        «Насос греется, куда звонить?» остаётся целиком: без новости не понять, о чём он.
+        """
+        asked = asking.question(request)
+        if asked == request or not word_forms.available():
+            return request
+        full = talk_engine.whole(asked, (asking.news(request),), known=self.aliases.names())
+        return full if any(weight >= 1.0 for *_, weight in word_forms.content_terms(full)) else request
+
+    def _think_over(self, request, memories, guesses):
+        """«Подумай о насосе» без модели: что следует из правил, что рассказано, что повторяется и чего не хватает для вывода."""
+        lr = local_reasoning_engine
+        ruled = lr.reason("что следует: " + request, self._reasoning_records(memories), meant=self.told_by_modules("meant")) if lr else None
+        follows = ruled["text"] if ruled and ruled["kind"] == "conclusion" else ""
+        known = self._answer_from_memory(request, memories, guesses)
+        known = [] if known == self.NOTHING else [line for line in known.split("\n")          # что уже стоит в выводе, не повторяем
+                                                  if not follows or not all(quote in follows for quote in re.findall(r"«([^«»]+)»", line))]
+        repeats = [] if "почему" in request.lower() else self._habit("about", request) or []    # на «почему» закономерность скажут habits
+        parts = [follows, "\n".join(known), "\n".join(f"Замечаю: {line}. Может быть, совпадение." for line in repeats[:2]),
+                 ruled["text"] if ruled and not follows else ""]
+        if ruled:
+            try:
+                self.journal.append("cognition.local_reasoning" if follows else "cognition.local_reasoning_gap", lr.journal_payload(request, ruled))
+            except Exception:
+                pass
+        return "\n\n".join(filter(None, parts)) or (
+            "В памяти об этом ничего нет, а думать о том, чего ты не рассказывал, я умею только с моделью, " + self._without_model())
+
+    def _without_model(self):
+        if self._llm_state() == "off":
+            return "а модель сейчас не подключена. Подключить — «llm on <адрес> <модель>»."
+        return "а модель сейчас не отвечает. Проверь её — «llm status»."
+
     def _reasoning_records(self, memories=None):
         records = list(memories or [])
         vault = getattr(self, "memory", None)
@@ -1651,11 +1696,8 @@ class CognitiveEngine:
         if state != "ready" and self.TALK.search(low):
             return "Давай. Рассказывай, как прошёл день: что расскажешь, то запомню и потом смогу ответить."
         if state != "ready" and not asking.goes_on(request) and (self.COMPOSE_REQUEST.search(request) or model_talk.wants(request)):
-            if state == "off":
-                why = "а модель сейчас не подключена. Подключить — «llm on <адрес> <модель>»."
-            else:
-                why = "а модель сейчас не отвечает. Проверь её — «llm status»."
-            return ("Советовать и составлять тексты я умею только с моделью, " + why + "\n"
+            return (("Запомнил. " if asking.news(request) else "")      # «помоги, насос сломался» — это и новость
+                    + "Советовать и составлять тексты я умею только с моделью, " + self._without_model() + "\n"
                     "Пока могу найти в памяти, что я об этом знаю: «memory <слово>».")
 
         # Use the restored semantic context for continuation requests.
@@ -1704,7 +1746,9 @@ class CognitiveEngine:
                 )
 
         if asked:
-            answer = self._answer_from_memory(request, memories, guesses)
+            answer = self._answer_from_memory(self._question_beside(request), memories, guesses)
+            if asking.news(request) and answer.startswith((self.NOTHING, self.NOT_SURE)):
+                return "Запомнил. " + ("А ответа на твой вопрос в памяти пока нет." if answer == self.NOTHING else answer)
             return answer + self._ask_back(answer)
         return "Запомнил."
 
@@ -1909,6 +1953,7 @@ class CognitiveEngine:
         return out
 
     NOT_SURE = "Точного ответа не помню. Ближе всего"
+    NOTHING = "В памяти этого нет. Расскажи — и я запомню."
     I_THINK = "Думаю, ты об этом"           # слова другие, но по-житейски это оно и есть
 
     def _fits(self, request, record):
@@ -1993,7 +2038,7 @@ class CognitiveEngine:
             try:
                 recent = [m for m in self.memory.visible_memories(60)
                           if (getattr(m, "source", "") or "") != "symbiont"
-                          and m.kind not in ("rule", "open_loop") and not lr.is_question(m.text)
+                          and m.kind not in ("rule", "open_loop") and asking.news(m.text)
                           and not self._is_echo(m, request)]
             except Exception:
                 pass
@@ -2001,4 +2046,4 @@ class CognitiveEngine:
             if recent:
                 return "Последнее, что ты рассказывал:\n" + "\n".join(
                     f"  • {_one_line(m.text, 120)} ({lr.short_time(m.created_at)})" for m in recent[:3])
-        return "В памяти этого нет. Расскажи — и я запомню."
+        return self.NOTHING

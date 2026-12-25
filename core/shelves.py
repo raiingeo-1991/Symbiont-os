@@ -25,7 +25,7 @@ from pathlib import Path
 
 from core import about_owner, change, talk, word_forms
 from core.change import Phrase
-from core.local_reasoning import is_question
+from core.local_reasoning import is_question, news
 from core.memory_record import meant
 from core.utils import atomic_write, parse_iso
 
@@ -99,10 +99,10 @@ def read(text, close=False):
 
     close — перед этим владелец уже говорил о себе (core/about_owner.py).
     """
-    text = SAID.sub(" ", str(text or ""))
+    text = news(SAID.sub(" ", str(text or "")))
     low = text.lower()
     wishes, about = HINT.search(low), close or about_owner.HINT.search(low)
-    if not word_forms.available() or not (wishes or about) or is_question(text):
+    if not word_forms.available() or not (wishes or about):
         return []
     phrase = Phrase(text)
     out = []
@@ -376,8 +376,8 @@ class Shelves:
                 if item.shelf in reading.ends and _same_thing(item.about, reading.about):
                     item.done = record.memory_id
         waiting = [item for item in open_items if item.shelf in (GOALS, TASKS) and _mentions(text, item)]
-        if waiting and not is_question(text) and word_forms.available():
-            phrase = Phrase(SAID.sub(" ", text))
+        if waiting and news(text) and word_forms.available():
+            phrase = Phrase(SAID.sub(" ", news(text)))
             for item in waiting:
                 if not any(r.shelf == item.shelf and r.about & item.about for r in readings) and closes(item, phrase):
                     item.done = record.memory_id

@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timezone
 
 from core import word_forms
-from core.asking import is_question
+from core.asking import news
 from core.constants import (
     DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST, RECALL_LIMIT,
 )
@@ -679,8 +679,9 @@ class MemoryVault:
         Угасание меняет только порядок: запись, совпавшая со словами запроса, находится
         всегда, сколько бы ей ни было лет. min_weight отсекает лишь важные записи,
         добавленные без совпадения. exclude_sources — источники, которые не нужны.
-        exclude_questions — без прежних вопросов владельца: «когда отпуск?» похоже на новый
-        вопрос больше, чем сам ответ, и за год такие записи занимают все места.
+        exclude_questions — без прежних вопросов и просьб владельца: «когда отпуск?» похоже на новый
+        вопрос больше, чем сам ответ, и за год такие записи занимают все места. Если вместе с вопросом
+        что-то рассказано («приехал Марек, что приготовить?»), запись остаётся.
         also — ещё слова для поиска: «Ольга», когда спросили про жену.
 
         Записи, которые подошли к вопросу хотя бы вполовину так же хорошо, как лучшая,
@@ -691,7 +692,7 @@ class MemoryVault:
 
         def unwanted(row):
             return ((skip_sources and str(row["source"] or "") in skip_sources)
-                    or (exclude_questions and is_question(row["text"])))
+                    or (exclude_questions and not news(row["text"])))
 
         fts_query = self._fts_query(" ".join((str(query), *also)))
         excluded = self.excluded_memory_ids()
@@ -849,7 +850,7 @@ class MemoryVault:
             if row["memory_id"] in excluded or key in told and told[key]["created_at"] >= row["created_at"]:
                 continue
             told[key] = row
-        return [self._to_record(row) for row in told.values() if not is_question(row["text"])][:limit]
+        return [self._to_record(row) for row in told.values() if news(row["text"])][:limit]
 
     def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
         kind = str(kind).strip().lower()

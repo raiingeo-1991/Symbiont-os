@@ -174,7 +174,7 @@ def _record_concepts(store: KnowledgeStore) -> Dict[str, Set[str]]:
         if c.get("origin") == PATTERN:
             continue
         for d in c.get("descriptions", []):
-            if d.get("kind") == "derived" or lr.is_question(d.get("text", "")):
+            if d.get("kind") == "derived" or not lr.news(d.get("text", "")):
                 continue
             out.setdefault(d["source_ref"], set()).add(cid)
     return out

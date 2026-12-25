@@ -113,7 +113,7 @@ class Dialogue:
     def ingest_message(self, memory_id: str, text: str, *, source: str = "human",
                        kind: str = "dialog", created_at: str = "") -> MessageNotes:
         notes = MessageNotes()
-        if not text or lr.is_question(text):
+        if not text or not lr.news(text):
             return notes
         known = self._known()
         before = {}
