@@ -11,11 +11,11 @@ import operator
 import re
 from datetime import date, datetime, timedelta
 
-from core import word_forms
 from core.memory_record import meant
 from core.utils import parse_iso
 
 DAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+_DAY = re.compile(r"(?:(понедельник)|(вторник)|(сред)|(четверг)|(пятниц)|(суббот)|(воскресен))(?:а|у|ом|е|ы|ой|ей|ь[еяю]|ьем|и[еяю]|ием)?")
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря")
 SHIFT = {"позавчера": -2, "вчера": -1, "сегодня": 0, "завтра": 1, "послезавтра": 2}
 SHOWN = 10
@@ -50,6 +50,12 @@ def answer(question, now, find, said):
 
 
 # ------------------------------------------------------------------ часы и календарь
+
+def _weekday(word):
+    """Номер дня по любой форме слова: «в субботу» → 5. Словарь форм для семи слов не нужен."""
+    found = _DAY.fullmatch(word)
+    return found.lastindex - 1 if found else None
+
 
 def _day(moment):
     return f"{DAYS[moment.weekday()]}, {moment.day} {MONTHS[moment.month - 1]} {moment.year} года"
@@ -158,9 +164,9 @@ def _period(text, now):
         return (day.replace(year=start.year, month=start.month, day=start.day),
                 day.replace(year=start.year, month=start.month, day=start.day) + timedelta(days=1), f"{start.day} {MONTHS[start.month - 1]}") if start else None
     named = re.search(r"\bв[о]? (?:прошл\w+ )?([а-я]+)\b", text)
-    lemma = word_forms.lemma(named[1]) if named else ""
-    if lemma.replace("воскресение", "воскресенье") in DAYS:
-        back = (day.weekday() - DAYS.index(lemma.replace("воскресение", "воскресенье"))) % 7 or 7
+    number = _weekday(named[1]) if named else None
+    if number is not None:
+        back = (day.weekday() - number) % 7 or 7
         start = day - timedelta(days=back)
         return start, start + timedelta(days=1), f"{named[0]} ({start:%d.%m})"
     return None
@@ -309,9 +315,9 @@ def _until(text, now, find, said):
     elif _DATE.search(about):
         day = _this_date(_DATE.search(about), now)
     else:
-        lemma = word_forms.lemma(about.split()[-1]).replace("воскресение", "воскресенье")
-        if lemma in DAYS:
-            day = now.date() + timedelta(days=(DAYS.index(lemma) - now.weekday()) % 7 or 7)
+        number = _weekday(about.split()[-1])
+        if number is not None:
+            day = now.date() + timedelta(days=(number - now.weekday()) % 7 or 7)
         else:
             record = next((record for record in find(about) if _DATE.search(meant(record))), None)
             if record is None:
@@ -330,7 +336,7 @@ def _what_was(text, now, find, said):
         return None
     span = _period(text, now)
     rest = re.sub(r"\b(?:что|я|мы|тебе|было|случилось|произошло|говорил\w*|рассказывал\w*|делал\w*|писал\w*|сделал\w*|подвед\w+|итог\w*|дня|недели|месяца|расскажи|про|какие|каков\w*|у|меня|в|во|на|за)\b", " ", _without_period(text))
-    if span is None or [word for word in rest.split() if word_forms.lemma(word).replace("воскресение", "воскресенье") not in DAYS]:
+    if span is None or [word for word in rest.split() if _weekday(word) is None]:
         return None                                 # «что я говорил вчера про огород» — ищет обычная память
     lines = said(span[0], span[1])
     if not lines:

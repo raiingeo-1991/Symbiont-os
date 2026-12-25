@@ -37,6 +37,15 @@ def test_clock_calendar_and_arithmetic(question, answer):
     assert ask(question) == answer
 
 
+@pytest.mark.parametrize("number, forms", list(enumerate([
+    "понедельник понедельника понедельнику понедельником понедельнике", "вторник вторника вторнику вторником вторнике",
+    "среда среды среду средой среде", "четверг четверга четвергу четвергом четверге", "пятница пятницы пятницу пятницей пятнице",
+    "суббота субботы субботу субботой субботе", "воскресенье воскресенья воскресенью воскресеньем воскресение воскресения"])))
+def test_weekdays_are_known_without_the_dictionary(number, forms):
+    assert [reckon._weekday(word) for word in forms.split()] == [number] * len(forms.split())
+    assert not [word for word in ("среднем", "средний", "средство", "вторник-то", "пятничный", "дня", "") if reckon._weekday(word) is not None]
+
+
 @pytest.mark.parametrize("said", [
     "Купил хлеб", "Давление 140 на 90", "Смена с 7 до 15", "Масло 5 30", "Позвони 512 336 780", "Встреча 5 марта", "Который раз уже ломается",
     "сколько стоит масло?", "сколько мне лет?", "какой день у нас выходной?", "что я говорил про огород?", "когда приедет Марек?",
