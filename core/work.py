@@ -466,8 +466,12 @@ class WorkBoard:
             return copy.deepcopy(work)
 
     def escalate(self, work_id, reason=""):
-        """Автономно не получилось — работа переходит к владельцу (with_owner)."""
-        reason = _text(reason, "reason")
+        """Автономно не получилось — работа переходит к владельцу (with_owner).
+
+        Объяснение составляет код, и длинное не должно помешать передаче: раньше заказ с сорока числами застревал.
+        """
+        reason = str(reason or "").strip()
+        reason = _text(reason if len(reason) <= _MAX_TEXT else reason[:_MAX_TEXT - 1] + "…", "reason")
         with self._tx():
             work = self._get(work_id)
             if work["mode"] == MODE_WITH_OWNER:

@@ -305,6 +305,14 @@ def test_numbers_must_survive_translation(tmp_path):
     assert w["mode"] == "with_owner" and "numbers_kept" in w["history"][-1]["reason"]
 
 
+def test_a_long_list_of_lost_numbers_still_reaches_the_owner(tmp_path):
+    """Сорок потерянных чисел не помещались в объяснение, и заказ застревал, вместо того чтобы перейти к владельцу."""
+    e = env(tmp_path, answer="Dzień dobry")
+    numbers = " ".join(str(1000 + i) for i in range(40))
+    w = e.pilot.run(new_auto(e, text=f"Счёт: {numbers}", src="ru")["work_id"])
+    assert w["mode"] == "with_owner" and w["history"][-1]["reason"].endswith("…")
+
+
 def test_prompt_asks_for_exact_meaning_and_polite_tone():
     system = _messages("text", "Russian", "Polish")[0]["content"]
     assert "rent is not sell" in system and "polite" in system
