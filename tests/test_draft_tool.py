@@ -94,7 +94,7 @@ def make_shell(tmp_path, llm, answers=()):
         income=IncomeLedger(tmp_path / "income.json"),
         work_board=WorkBoard(tmp_path / "work.json", None, tmp_path / "work_private"),
         profile=SimpleNamespace(name=lambda: "Sym"),
-        llm_provider=llm,
+        llm_provider=llm, guarded_llm=lambda: llm,
     )
     shell = Shell(sym)
     queue = list(answers)

@@ -123,6 +123,19 @@ class LLMMixin:
         return RemoteLLMGuard(provider, self._llm_external_ai_allowed, self._llm_guard_blocked,
                               outbound_check=self._llm_canary_check)
 
+    def guarded_llm(self):
+        """Модель для всех, кто пишет ей сам: SCE, автопилот, черновики, лечение иммунитета.
+
+        Удалённая — только под охраной: на каждый вызов спрашивается external_ai, а в тексте ищутся ловушки.
+        ``llm_provider`` — сам провайдер, он нужен для настроек и состояния. Писать через него нельзя,
+        и за этим следит карта дверей (core/doors.py, raw_model_users).
+        """
+        provider = getattr(self, "llm_provider", None)
+        held = getattr(self, "_llm_held", None)
+        if held is None or held[0] is not provider:
+            held = self._llm_held = (provider, self._llm_for_consumers(provider))
+        return held[1]
+
     def _llm_canary_check(self, payload):
         """Canaries in what would go to a remote model (also a privacy guard)."""
         watch = getattr(self, "canaries", None)

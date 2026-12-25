@@ -993,7 +993,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             self.sce = SCEngine(
                 self.root / "sce",
                 memory_path=self.root / "memory.sqlite3",
-                llm=lambda: getattr(self, "llm_provider", None),
+                llm=self.guarded_llm,
                 journal=self.journal,
             )
             self.sce.store.silence(self.memory.forgotten_ids())
@@ -1029,7 +1029,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         # Закон, статья 18: автономия только по мандату владельца.
         self.mandates = MandateBook(self.root / "mandates.json", self.journal)
         self.autopilot = Autopilot(self.service_rules, self.work_board,
-                                   lambda: getattr(self, "llm_provider", None), self.journal)
+                                   self.guarded_llm, self.journal)
         self.translation_memory = TranslationMemory(self.root / "translation_memory.json")
         self.service_desk = ServiceDesk(self.root, self.service_rules, self.work_board,
                                         self.autopilot, self.income, self.journal,

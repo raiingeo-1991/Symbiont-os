@@ -206,6 +206,75 @@ def test_remote_model_never_receives_a_canary(sym, monkeypatch):
     assert trips(sym)[-1]["where"] == "exit.remote_llm"
 
 
+@pytest.fixture
+def cloud(sym, monkeypatch):
+    """Подключённая облачная модель; возвращает то, что ушло наружу."""
+    from core.llm_openai import OpenAIProvider
+    from core.provenance import OWNER, acting_as
+    monkeypatch.setattr(OpenAIProvider, "is_available", lambda self: True)
+    sent = []
+    monkeypatch.setattr(OpenAIProvider, "chat", lambda self, messages, *a, **k: sent.append(messages) or "ok")
+    with acting_as(OWNER):
+        sym.permissions.allow("external_ai")
+    assert sym.llm_enable("https://api.example.com", "gpt-x")[0]
+    return sent
+
+
+def by_sce(sym, text, monkeypatch):
+    return sym.sce.llm(text)
+
+
+def by_autopilot(sym, text, monkeypatch):
+    return sym.autopilot.provider_getter().chat([{"role": "user", "content": text}])
+
+
+def by_healing(sym, text, monkeypatch):
+    class Lab:
+        def prepare(self, provider, finding, tests, attempts):
+            provider.chat([{"role": "user", "content": text}])
+            return {"id": "c1", "status": "failed", "attempts": [], "code_sha256": ""}
+    monkeypatch.setattr(sym, "_heal_lab", lambda log=None: Lab())
+    monkeypatch.setattr(sym, "heal_open_findings", lambda: [({"module": "core/x.py", "line": 1}, [])])
+    return sym.heal_prepare(1)
+
+
+def by_draft_in_the_terminal(sym, text, monkeypatch):
+    from ui.shell import Shell
+    shell = Shell(sym)
+    shell.execute(f"работа новая translation 20 PLN | {text}")
+    work = sym.work_board.list()[-1]["work_id"]
+    shell.execute(f"работа начать {work}")
+    return shell.execute(f"работа черновик {work} ru pl")
+
+
+@pytest.mark.parametrize("write", [by_sce, by_autopilot, by_healing, by_draft_in_the_terminal])
+def test_nobody_sends_a_canary_to_a_remote_model(sym, cloud, monkeypatch, write):
+    """Раньше ловушку ловил только разговор: SCE, автопилот, лечение и черновики писали облаку мимо охраны."""
+    write(sym, "Привет, это обычный текст", monkeypatch)
+    assert len(cloud) >= 1
+    before = len(cloud)
+    write(sym, "мой ключ " + sym.canaries.values()["api_key"], monkeypatch)
+    assert len(cloud) == before
+    assert trips(sym)[-1]["where"] == "exit.remote_llm"
+
+
+@pytest.mark.parametrize("write", [by_sce, by_autopilot, by_healing])
+def test_a_held_model_stays_silent_after_the_owner_said_no(sym, cloud, monkeypatch, write):
+    """Разрешение отозвано, а отключение сорвалось: сам провайдер остался, но без разрешения он молчит."""
+    monkeypatch.setattr(sym, "_detach_remote_llm", lambda reason="": False)
+    sym.permissions.deny("external_ai")
+    assert sym.llm_provider is not None
+    write(sym, "Привет", monkeypatch)
+    assert cloud == []
+
+
+def test_the_guard_changes_with_the_model(sym, cloud):
+    first = sym.guarded_llm()
+    assert first is sym.guarded_llm() and type(first).__name__ == "RemoteLLMGuard"
+    sym.llm_disable()
+    assert sym.guarded_llm() is None
+
+
 def test_local_model_is_not_blocked_by_canaries(sym, monkeypatch):
     from core.llm_provider import OllamaProvider
     from core.llm_openai import OpenAIProvider

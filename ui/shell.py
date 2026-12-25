@@ -1921,7 +1921,7 @@ class Shell:
         if a == "off": self.sym.llm_disable(); print("LLM отключён."); return True
         if a == "models":
             if self.sym.llm_provider is None: print("LLM не подключён."); return True
-            m = self.sym.llm_provider.list_models(); print("Модели:", m if m else "(нет)"); return True
+            m = self.sym.guarded_llm().list_models(); print("Модели:", m if m else "(нет)"); return True
         print("llm [status | on <url> <model> [ключ=ПЕРЕМЕННАЯ] | off | models | "
               "настройка [max_tokens N | temperature T | думать да/нет]]\n"
               "Подумать дольше над одним вопросом: начни его со слова «Подумай»."); return True
@@ -2449,7 +2449,7 @@ class Shell:
             print(f"[работа] Черновик делается для работы «в работе», сейчас: "
                   f"{WORK_STATUS_RU[w['status']]}. Сначала: работа начать {w['work_id']}")
             return True
-        provider = getattr(self.sym, "llm_provider", None)
+        provider = self.sym.guarded_llm()
         text = board.read_input(work_id).decode("utf-8", errors="replace")
 
         def progress(n, total):

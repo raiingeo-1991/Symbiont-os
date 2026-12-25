@@ -163,7 +163,7 @@ DOORS: Tuple[Door, ...] = (
         modules=(("core/llm_openai.py", HTTP_CLIENT), ("core/llm_provider.py", HTTP_CLIENT)),
         transport="HTTP к Ollama / OpenAI-совместимому серверу",
         switch="external_ai", switch_note="для удалённых; локальная модель (127.0.0.1) — без права",
-        checks=("https для удалённых", "RemoteLLMGuard на каждом вызове"),
+        checks=("https для удалённых", "RemoteLLMGuard на каждом вызове: модель берут через guarded_llm()"),
         reaches=("ответы в разговоре; инструменты только читают",),
     ),
     # ------------------------------------------------------------ выходы
@@ -186,8 +186,8 @@ DOORS: Tuple[Door, ...] = (
         modules=(("core/llm_openai.py", HTTP_CLIENT),),
         transport="HTTPS к удалённой модели",
         switch="external_ai",
-        checks=("RemoteLLMGuard", "ключ только из переменной окружения"),
-        notes="сюда встанет проверка канареек (идея 4)",
+        checks=("RemoteLLMGuard: external_ai на каждом вызове", "ловушки в тексте (core/canaries.py)",
+                "ключ только из переменной окружения"),
     ),
     Door(
         "exit.device", OUT, P.SELF,
@@ -321,6 +321,43 @@ def dormant_callers(root: Path, globs: Iterable[str] = SCAN_GLOBS) -> List[Tuple
                 if name in entries and rel not in homes[entries[name].door_id]:
                     hits.append((rel, name))
     return sorted(set(hits))
+
+
+# Сам провайдер нужен только для настроек и состояния. Кто пишет модели, берёт её через guarded_llm(): там на каждый
+# вызов спрашивают разрешение и ищут ловушки. Новое место добавляется сюда осознанно, а не по забывчивости.
+MODEL_HOME = "core/symbiont/llm.py"
+READS_MODEL_SETTINGS = {
+    ("core/sss/sar_shadow.py", "availability"),     # где стоит модель: здесь или в сети
+    ("ui/shell.py", "_converse"),                   # её имя, чтобы показать, кто ответил
+    ("ui/tui.py", "refresh_health"),                # имя и адрес на экране состояния
+}
+
+
+def raw_model_users(root: Path, globs: Iterable[str] = SCAN_GLOBS) -> List[Tuple[str, str]]:
+    """[(модуль, функция)], где модель берут мимо охраны. Сравнить с None можно где угодно."""
+    root = Path(root)
+    hits: Set[Tuple[str, str]] = set()
+    for pattern in globs:
+        for path in sorted(root.glob(pattern)):
+            rel = path.relative_to(root).as_posix()
+            if rel == MODEL_HOME or "__pycache__" in path.parts:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            compared = {id(node.left) for node in ast.walk(tree) if isinstance(node, ast.Compare)
+                        and all(isinstance(other, ast.Constant) and other.value is None for other in node.comparators)}
+
+            def visit(node, function):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    function = node.name
+                taken = (isinstance(node, ast.Attribute) and node.attr == "llm_provider" and isinstance(node.ctx, ast.Load)
+                         or isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr"
+                         and len(node.args) > 1 and getattr(node.args[1], "value", None) == "llm_provider")
+                if taken and id(node) not in compared:
+                    hits.add((rel, function))
+                for child in ast.iter_child_nodes(node):
+                    visit(child, function)
+            visit(tree, "")
+    return sorted(hits - READS_MODEL_SETTINGS)
 
 
 # ---------------------------------------------------------------- состояние

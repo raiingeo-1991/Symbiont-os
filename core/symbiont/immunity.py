@@ -320,7 +320,7 @@ class ImmunityMixin:
         lab = self._heal_lab(log=log)
         prepared = []
         for finding, tests in self.heal_open_findings()[:max(1, int(count))]:
-            data = lab.prepare(self.llm_provider, finding, tests, attempts=attempts)
+            data = lab.prepare(self.guarded_llm(), finding, tests, attempts=attempts)
             prepared.append(data)
             try:
                 self.journal.append("immunity.heal.prepared", {

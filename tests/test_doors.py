@@ -22,6 +22,11 @@ def test_nobody_calls_a_dormant_door():
     assert D.dormant_callers(ROOT) == []
 
 
+def test_nobody_takes_the_model_past_the_guard():
+    """Паспорт двери обещает охрану на каждом вызове. Раньше SCE, автопилот, черновики и лечение писали облачной модели мимо неё."""
+    assert D.raw_model_users(ROOT) == []
+
+
 def test_every_declared_module_exists_and_really_does_that():
     found = D.scan(ROOT)
     for door in D.DOORS:
@@ -99,6 +104,17 @@ def test_scanner_finds_a_planted_door(tmp_path, code, kind):
 def test_scanner_finds_a_call_to_a_dormant_door(tmp_path):
     plant(tmp_path, "wake.py", "def go(body):\n    body.start_tcp_server(9, print)\n")
     assert ("core/wake.py", "start_tcp_server") in D.dormant_callers(tmp_path)
+
+
+@pytest.mark.parametrize("code, found", [
+    ("def go(sym):\n    return sym.llm_provider.chat([])\n", True),
+    ("def go(sym):\n    model = getattr(sym, 'llm_provider', None)\n    return model.chat([])\n", True),
+    ("def go(sym, work):\n    work(lambda: sym.llm_provider)\n", True),
+    ("def go(sym):\n    return sym.llm_provider is None or getattr(sym, 'llm_provider', None) is not None\n", False),
+    ("def go(sym):\n    return sym.guarded_llm().chat([])\n", False)])
+def test_scanner_finds_a_model_taken_past_the_guard(tmp_path, code, found):
+    plant(tmp_path, "whisper.py", code)
+    assert D.raw_model_users(tmp_path) == ([("core/whisper.py", "go")] if found else [])
 
 
 def test_scanner_ignores_plain_code(tmp_path):
