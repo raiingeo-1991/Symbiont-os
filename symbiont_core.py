@@ -427,7 +427,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self.sar_shadow_error = None
         if SARShadow is not None:
             try:
-                self.sar_shadow = SARShadow(self)
+                self.sar_shadow = SARShadow(self, events=self.__dict__.pop("_start_events", None))
                 self.sar_shadow.evaluate()
             except Exception as exc:
                 self.sar_shadow_error = f"{type(exc).__name__}: {exc}"
@@ -778,13 +778,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         if MemoryIntegrity is not None:
             # Seal key: derived from the SIS anchor key (Law, art. 6 addition —
             # memory is checked by independent SIS evidence, not only by its
-            # own unkeyed hash chain). Without SIS the seal cannot be checked.
-            seal_key = None
-            if getattr(self, "sis_integrity", None) is not None:
-                try:
-                    seal_key = self.sis_integrity.derive_key("memory-integrity-seal/1")
-                except Exception:
-                    seal_key = None
+            # own unkeyed hash chain). Without its key the seal cannot be checked.
+            seal_key = self.sis_key("memory-integrity-seal/1")
             self.memory_integrity = MemoryIntegrity(
                 self.memory,
                 self.root / "memory.integrity.json",
@@ -1231,16 +1226,16 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             self.background_lifecycle.register("p2p_network", self.p2p.stop)
 
     def _init_canaries(self):
-        """Канарейки (идея 4): выводятся из ключа SIS; без SIS их нет."""
+        """Канарейки (идея 4): выводятся из ключа SIS; без ключа их нет."""
         self.canaries = None
         self.canary_error = None
         try:
-            from core.canaries import CanaryWatch
-            self.canaries = CanaryWatch.from_sis(
-                getattr(self, "sis_integrity", None), on_trip=self._on_canary_trip
-            )
-            if self.canaries is None:
+            from core.canaries import PURPOSE, CanaryWatch, derive_canaries
+            key = self.sis_key(PURPOSE)
+            if key is None:
+                self.canary_error = "нет ключа SIS"
                 return
+            self.canaries = CanaryWatch(derive_canaries(key), on_trip=self._on_canary_trip)
             if self.canaries.plant_bait(self.root):
                 self.journal.append("canary.planted", {"bait": "file"})
             if getattr(self, "p2p", None) is not None:
@@ -1269,7 +1264,14 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             learner = AdaptiveImmunity(
                 self.root, self.journal, mandates=getattr(self, "mandates", None),
                 p2p=getattr(self, "p2p", None), trusted_addresses=trusted_addresses,
+                on_proposal=self._tell_about_attack,
             )
+            # Журнал читается один раз на двоих: его же ждёт SAR.
+            self._start_events = self.journal.all_events()
+            try:
+                learner.replay(self._start_events)
+            except Exception as exc:
+                learner.last_error = f"replay: {type(exc).__name__}: {exc}"
             self.journal.add_listener(learner.observe)
             self.adaptive_immunity = learner
             lifecycle = getattr(self, "background_lifecycle", None)
@@ -1278,6 +1280,11 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         except Exception as exc:
             self.adaptive_immunity = None
             self.adaptive_immunity_error = type(exc).__name__
+
+    def _tell_about_attack(self, proposal):
+        """Узнанная атака идёт владельцу тем же путём, что и остальные тревоги иммунитета."""
+        from core.adaptive_immunity import what_happened
+        self.immunity_worker._alert("attack", {"what": what_happened(proposal), "pattern": proposal["pattern"]})
 
     def _on_canary_trip(self, kinds, where, direction):
         # Only the kinds and the place: the canary value itself is never logged.

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import sqlite3
 
 import pytest
 
@@ -284,5 +285,57 @@ def test_local_model_is_not_blocked_by_canaries(sym, monkeypatch):
     assert type(sym.mind.llm).__name__ != "RemoteLLMGuard"
 
 
-def test_without_sis_there_are_no_canaries():
-    assert CanaryWatch.from_sis(None) is None
+# ============================================================ сломанный SIS не гасит ловушки
+
+def edit_one_row(root):
+    with sqlite3.connect(root / "immune_memory.sqlite3") as db:
+        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+            db.execute(f"DROP TRIGGER {name}")
+        assert db.execute("UPDATE immune_evidence SET summary='ничего не было' WHERE sequence=1").rowcount == 1
+
+
+@pytest.mark.parametrize("damage", [edit_one_row, lambda root: (root / "sis_integrity" / "anchors.sqlite3").unlink()],
+                         ids=["подделана строка иммунной памяти", "стёрты якоря SIS"])
+def test_traps_and_seals_outlive_a_broken_sis(tmp_path, monkeypatch, damage):
+    """Опыт 25 декабря: одна испорченная строка гасила SIS, за ним ловушки и обе печати, и секрет уходил наружу."""
+    monkeypatch.chdir(tmp_path)
+    from symbiont_core import Symbiont
+    root = tmp_path / "sym"
+    s = Symbiont(root=root, show_recovery_phrase=False)
+    secret = s.canaries.values()["api_key"]
+    s.enable_tsk()
+    s.create_memory_integrity_baseline()
+    s.seal_memory_integrity()
+    s.canaries.check(secret, "p2p.send")
+    s.close()
+    damage(root)
+    s = Symbiont(root=root, show_recovery_phrase=False)
+    try:
+        assert s.sis_integrity is None and any("SIS выключен" in fault for fault in s.startup_faults())
+        assert s.canaries.values()["api_key"] == secret
+        assert s.p2p.canary_watch is s.canaries and s.service_desk.canary_watch is s.canaries
+        assert s._llm_canary_check("текст " + secret) == ["api_key"]
+        assert s.tsk_status()["seal"] == "valid"
+        assert s._memory_integrity_status()["status"] == "VALID"
+    finally:
+        s.close()
+
+
+def test_without_the_key_the_owner_hears_that_nothing_is_watched(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    from symbiont_core import Symbiont
+    root = tmp_path / "sym"
+    Symbiont(root=root, show_recovery_phrase=False).close()
+    (root / "sis_integrity" / "anchor.key").unlink()
+    s = Symbiont(root=root, show_recovery_phrase=False)
+    try:
+        assert s.canaries is None
+        assert any("ловушки для секретов не работают" in fault for fault in s.startup_faults())
+    finally:
+        s.close()
+
+
+def test_a_broken_check_keeps_the_packet_at_home(sym, monkeypatch):
+    monkeypatch.setattr(sym.canaries, "find", lambda data: 1 / 0)
+    assert sym.p2p._canary_hit({"note": "привет"}, "p2p.send", "out") is True
+    assert sym.p2p._canary_hit({"note": "привет"}, "p2p.tcp", "in") is False

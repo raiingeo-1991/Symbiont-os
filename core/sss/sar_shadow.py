@@ -8,7 +8,8 @@ network, no writes besides the journal record of a change):
                              listener errors (the security part of status());
 * ``law_check()``          — the approved Law and its articles;
 * ``continuity_shadow``    — SCA-1, when enabled;
-* ``immunity_worker``      — the last scan.
+* ``immunity_worker``      — the last scan;
+* ``adaptive_immunity``    — recognised attacks the owner has not decided on yet.
 
 The shadow state lives in the EventJournal: the latest ``sar.shadow.decision``
 event is the state, so a restart never forgets ISOLATED and nothing returns to
@@ -21,10 +22,11 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from core.adaptive_immunity import what_happened
 from core.sss.sar import (
     AUTONOMOUS, DEGRADED, DELAYED, DEVIATION, GATE_HOLD, GATE_OPEN, ISOLATED, LATCH_CLEAR,
     LATCH_SAFE_STOP, LIMITED, NORMAL, NOT_APPLICABLE, ONLINE, PASS, RECOVERY, SAFE_STOP,
-    STATES, UNKNOWN, VIOLATION, Evidence, ResilienceSnapshot, SARPolicy, evaluate,
+    STATES, SUSPECTED, UNKNOWN, VIOLATION, Evidence, ResilienceSnapshot, SARPolicy, evaluate,
     plan_request,
 )
 
@@ -156,6 +158,19 @@ def evidence_from_worker(core, now) -> Evidence:
     return _ev("immunity_worker", PASS, now, verified=True)
 
 
+def evidence_from_attacks(core, now) -> Evidence:
+    """Атака, о которой владелец ещё не решил, — подозрение: доверять состоянию как прежде нельзя."""
+    learner = getattr(core, "adaptive_immunity", None)
+    if learner is None:
+        error = getattr(core, "adaptive_immunity_error", None)
+        return _ev("attacks", DEVIATION if error else NOT_APPLICABLE, now, verified=bool(error), detail=error)
+    waiting = learner.proposals()
+    if not waiting:
+        return _ev("attacks", PASS, now, verified=True)
+    return _ev("attacks", SUSPECTED, now,
+               detail="ждут решения владельца: " + "; ".join(sorted({what_happened(p) for p in waiting.values()})))
+
+
 def availability(core) -> dict[str, Any]:
     """What the system can reach, from configuration only: asking the provider
     whether it is reachable would be a network call."""
@@ -185,7 +200,8 @@ def collect_snapshot(core, state: dict, policy: SARPolicy, now: Optional[datetim
             evidence.append(_ev(source, UNKNOWN, now, critical=True, detail=_err(exc)))
     for source, collect in (("law", lambda: evidence_from_law(core.law_check(record=False), now)),
                             ("continuity", lambda: evidence_from_continuity(core, now)),
-                            ("immunity_worker", lambda: evidence_from_worker(core, now))):
+                            ("immunity_worker", lambda: evidence_from_worker(core, now)),
+                            ("attacks", lambda: evidence_from_attacks(core, now))):
         try:
             evidence.append(collect())
         except Exception as exc:
@@ -208,7 +224,7 @@ def collect_snapshot(core, state: dict, policy: SARPolicy, now: Optional[datetim
 class SARShadow:
     """Evaluates the Core's state, records each change in the journal, blocks nothing."""
 
-    def __init__(self, core, policy: Optional[SARPolicy] = None):
+    def __init__(self, core, policy: Optional[SARPolicy] = None, events: Optional[list] = None):
         self.core = core
         self.policy = policy or SARPolicy()
         self._lock = threading.Lock()
@@ -217,12 +233,12 @@ class SARShadow:
         self._recorded_key = None
         self._last: dict[str, Any] = {"mode": "shadow", "authority": "NONE", "evaluated_at": None,
                                       **self.state}
-        self._restore()
+        self._restore(events)
 
-    def _restore(self):
+    def _restore(self, events=None):
         """The latest recorded decision in the journal is the shadow state."""
         try:
-            events = self.core.journal.all_events()
+            events = self.core.journal.all_events() if events is None else events
         except Exception as exc:
             self._last["restore_error"] = _err(exc)
             return

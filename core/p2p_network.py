@@ -247,7 +247,7 @@ class P2PNetwork:
         try:
             return bool(watch.check(data, where, direction))
         except Exception:
-            return False
+            return direction == "out"           # не проверили — наружу не отпускаем
 
     def block_source(self, host, seconds):
         """Temporarily refuse one address (immune reflex). Never this device."""

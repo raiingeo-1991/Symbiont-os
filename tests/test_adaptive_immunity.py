@@ -386,3 +386,200 @@ def test_learner_thread_stops_with_the_symbiont(tmp_path, monkeypatch):
     assert s.adaptive_immunity.status()["running"]
     s.close()
     assert not s.adaptive_immunity.status()["running"]
+
+
+# ============================================================ владелец узнаёт об атаке и решает сам
+
+def opened(tmp_path):
+    from symbiont_core import Symbiont
+    return Symbiont(root=tmp_path / "sym", show_recovery_phrase=False)
+
+
+def leak(sym, where="exit.remote_llm", direction="out"):
+    sym.canaries.check(sym.canaries.values()["api_key"], where, direction)
+    sym.adaptive_immunity.tick()
+
+
+def shell_says(sym, capsys, command=None):
+    from ui.shell import Shell
+    capsys.readouterr()
+    shell = Shell(sym)
+    shell.execute(command) if command else shell._show_immunity_alerts()
+    return capsys.readouterr().out
+
+
+def test_the_owner_hears_about_an_attack_once(sym, capsys):
+    """Опыт 25 декабря: Сим узнал пять атак из пяти, а владельцу не сказал ни об одной."""
+    leak(sym)
+    assert "секрет Сима пытался уйти к облачной модели, сообщение остановлено" in shell_says(sym, capsys)
+    leak(sym)
+    assert shell_says(sym, capsys) == ""
+    assert "ещё раз: 1" in shell_says(sym, capsys, "immunity атаки")
+
+
+@pytest.mark.parametrize("attack, words", [
+    (lambda s: leak(s, "gateway.outbox"), "к клиенту"),
+    (lambda s: leak(s, "p2p.tcp", "in"), "из файлов Сима"),
+    (lambda s: [s.journal.append(**{"event_type": "security.provenance.refused",
+                                    "payload": {"gate": "permission.allow", "origin": "PEER"}}) for _ in range(3)],
+     "отдаёт сосед"),
+    (lambda s: [s.p2p._source_in_scope(("8.8.8.8", 1)) for _ in range(30)], "с одного адреса"),
+    (lambda s: [s.p2p._source_in_scope((f"8.8.8.{n}", 1)) for n in range(8)], "с многих адресов"),
+])
+def test_every_kind_of_attack_has_plain_words(sym, capsys, attack, words):
+    attack(sym)
+    sym.adaptive_immunity.tick()
+    assert words in shell_says(sym, capsys)
+    from ui.web import build_immunity
+    assert any(words in alert["reason"] for alert in build_immunity(sym)["alerts"])
+
+
+def test_the_owner_decides_and_numbers_stay(sym, capsys):
+    leak(sym)
+    leak(sym, "gateway.outbox")
+    assert "Ждут твоего решения: 2" in shell_says(sym, capsys, "immunity атаки")
+    assert "тревога ложная" in shell_says(sym, capsys, "immunity атаки 1 ложная")
+    left = shell_says(sym, capsys, "immunity атаки")
+    assert "Ждут твоего решения: 1" in left and "2. " in left and "к клиенту" in left
+    assert "тревога верная" in shell_says(sym, capsys, "immunity атаки 2 верно")
+    assert "нет" in shell_says(sym, capsys, "immunity атаки")
+    assert [p["status"] for p in sym.adaptive_immunity.proposals(None).values()] == ["false_alarm", "confirmed"]
+
+
+def test_the_answer_promises_only_what_changes(sym, capsys):
+    """Порог есть у приказов и флуда. О вынесенном секрете Сим говорит с первого раза, что бы владелец ни решил."""
+    leak(sym)
+    for _ in range(3):
+        with acting_as(CLIENT), pytest.raises(ProvenanceError):
+            sym.permissions.allow("external_ai")
+    sym.adaptive_immunity.tick()
+    assert "скажу каждый раз" in shell_says(sym, capsys, "immunity атаки 1 ложная")
+    assert "вдвое спокойнее" in shell_says(sym, capsys, "immunity атаки 2 ложная")
+    leak(sym)
+    assert len(sym.adaptive_immunity.proposals()) == 1
+
+
+@pytest.mark.parametrize("words", ["9 верно", "1", "1 может", "верно 1"])
+def test_an_unclear_answer_decides_nothing(sym, capsys, words):
+    leak(sym)
+    assert "Решить: immunity атаки 1 верно" in shell_says(sym, capsys, "immunity атаки " + words)
+    assert len(sym.adaptive_immunity.proposals()) == 1
+
+
+def test_sar_doubts_until_the_owner_decides(sym):
+    sym.approve_law()
+    leak(sym)
+    state = sym.sar_evaluate()
+    assert state["operational_state"] == "DEGRADED"
+    assert any(e["source"] == "attacks" and "к облачной модели" in e["detail"] for e in state["evidence"])
+    with acting_as(OWNER):
+        sym.adaptive_immunity.decide(next(iter(sym.adaptive_immunity.proposals())), confirmed=True)
+    assert sym.sar_evaluate()["operational_state"] == "NORMAL"
+
+
+# ============================================================ клетки сверяются с журналом
+
+def rewrite(path, change):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def forge(data):
+    for proposal in data["proposals"].values():
+        proposal["status"] = "false_alarm"
+    for cell in data["cells"].values():
+        cell["sensitivity_factor"] = 16.0
+
+
+@pytest.mark.parametrize("damage", [
+    lambda path: path.unlink(), lambda path: path.write_text("{", encoding="utf-8"), lambda path: rewrite(path, forge),
+], ids=["файл стёрт", "файл испорчен", "тревога помечена ложной в обход"])
+def test_the_journal_brings_the_alarm_back(tmp_path, monkeypatch, damage):
+    monkeypatch.chdir(tmp_path)
+    s = opened(tmp_path)
+    leak(s)
+    before = s.adaptive_immunity.proposals()
+    s.close()
+    damage(tmp_path / "sym" / A.CELLS_FILE)
+    s = opened(tmp_path)
+    try:
+        after = s.adaptive_immunity.proposals()
+        assert {pid: (p["pattern"], p["advice"], p["parts"], p["signature"]) for pid, p in after.items()} == \
+               {pid: (p["pattern"], p["advice"], p["parts"], p["signature"]) for pid, p in before.items()}
+        assert all(cell["sensitivity_factor"] == 1.0 for cell in s.adaptive_immunity.cells["cells"].values())
+        assert any("не сошлась с журналом" in fault for fault in s.startup_faults())
+    finally:
+        s.close()
+    s = opened(tmp_path)
+    try:
+        assert s.adaptive_immunity.mended is None and not any("не сошлась" in fault for fault in s.startup_faults())
+    finally:
+        s.close()
+
+
+def test_a_decision_survives_the_loss_of_the_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    s = opened(tmp_path)
+    for _ in range(30):
+        s.p2p._source_in_scope(("8.8.8.8", 1))
+    s.adaptive_immunity.tick()
+    s.adaptive_immunity.decide(next(iter(s.adaptive_immunity.proposals())), confirmed=False)
+    cells = s.adaptive_immunity.cells["cells"]
+    s.close()
+    (tmp_path / "sym" / A.CELLS_FILE).unlink()
+    s = opened(tmp_path)
+    try:
+        assert s.adaptive_immunity.proposals() == {}
+        assert {sig: (c["pattern"], c["count"], c["sensitivity_factor"], c["feedback"])
+                for sig, c in s.adaptive_immunity.cells["cells"].items()} == \
+               {sig: (c["pattern"], c["count"], c["sensitivity_factor"], c["feedback"]) for sig, c in cells.items()}
+    finally:
+        s.close()
+
+
+def test_a_trap_sprung_just_before_a_power_cut_is_recognised_later(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    s = opened(tmp_path)
+    s.canaries.check(s.canaries.values()["api_key"], "exit.remote_llm")
+    s.adaptive_immunity._queue.clear()              # до разбора дело не дошло
+    s.close()
+    s = opened(tmp_path)
+    try:
+        assert not recognized(s, LEAK)
+        s.adaptive_immunity.tick()
+        assert len(recognized(s, LEAK)) == 1 and len(s.adaptive_immunity.proposals()) == 1
+    finally:
+        s.close()
+    s = opened(tmp_path)
+    try:
+        assert s.adaptive_immunity.tick() == []     # разобранное второй раз не поднимается
+    finally:
+        s.close()
+
+
+def test_the_last_seconds_are_read_on_the_way_out(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    s = opened(tmp_path)
+    s.canaries.check(s.canaries.values()["api_key"], "exit.remote_llm")
+    s.close()
+    s = opened(tmp_path)
+    try:
+        assert len(recognized(s, LEAK)) == 1 and len(s.adaptive_immunity.proposals()) == 1
+    finally:
+        s.close()
+
+
+def test_an_old_journal_without_signatures_is_understood(make):
+    learner, _ = make()
+    learner.replay([
+        {"type": "immune.pattern.recognized", "time": "2026-12-20T10:00:00+00:00",
+         "payload": {"pattern": LEAK, "signature": "LEAK:1", "severity": "critical", "known": False, "count": 2,
+                     "drill": False, "tolerated": False, "where": "p2p.send"}},
+        {"type": "immune.antibody.proposed", "time": "2026-12-20T10:00:01+00:00",
+         "payload": {"proposal": "ab-1", "pattern": LEAK, "kind": "investigate_leak", "origin": "SELF"}},
+        {"type": "immune.antibody.decided", "time": "2026-12-20T10:05:00+00:00",
+         "payload": {"proposal": "ab-unknown", "status": "confirmed"}}])
+    assert learner.proposals()["ab-1"]["signature"] == "LEAK:1"
+    assert A.what_happened(learner.proposals()["ab-1"]).startswith("секрет Сима пытался уйти к соседу")
+    assert learner.mended == {"lost": 2, "changed": 0}

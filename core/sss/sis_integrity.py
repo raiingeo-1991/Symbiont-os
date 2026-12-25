@@ -12,6 +12,22 @@ from core.sss.sis_anchor_ledger import AnchorLedger
 from core.sss.sis_witness import Anchor, PersistentWitness, WitnessError
 
 
+def _derived(anchor_key: bytes, purpose: str) -> bytes:
+    purpose = str(purpose).strip()
+    if not purpose:
+        raise ValueError("purpose is required")
+    return hmac.new(anchor_key, b"SIS-DERIVED-KEY/1:" + purpose.encode("utf-8"), hashlib.sha256).digest()
+
+
+def key_from_file(root: str | Path, purpose: str) -> bytes | None:
+    """Тот же ключ, что даёт derive_key, но прямо из файла: для печатей и ловушек, когда сам SIS выключен поломкой."""
+    try:
+        anchor_key = (Path(root) / "anchor.key").read_bytes()
+    except OSError:
+        return None
+    return _derived(anchor_key, purpose) if len(anchor_key) == 32 else None
+
+
 class SISIntegrity:
     """Anchor Immune Memory evidence and optionally cross-check a Witness."""
 
@@ -38,13 +54,7 @@ class SISIntegrity:
         The anchor key itself never leaves the Anchor Ledger; other layers get
         HMAC(anchor_key, purpose), so one purpose cannot forge another's MACs.
         """
-        purpose = str(purpose).strip()
-        if not purpose:
-            raise ValueError("purpose is required")
-        return hmac.new(
-            self.ledger.key, b"SIS-DERIVED-KEY/1:" + purpose.encode("utf-8"),
-            hashlib.sha256,
-        ).digest()
+        return _derived(self.ledger.key, purpose)
 
     def _check_witness(self, *, recover_pending: bool = False) -> str:
         if self.witness is None:

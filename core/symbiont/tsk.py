@@ -28,13 +28,7 @@ class TSKMixin:
     # attacker who reads the SIS key too.
 
     def _tsk_seal_key(self):
-        sis = getattr(self, "sis_integrity", None)
-        if sis is None:
-            return None
-        try:
-            return sis.derive_key(self.TSK_SEAL_PURPOSE)
-        except Exception:
-            return None
+        return self.sis_key(self.TSK_SEAL_PURPOSE)
 
     @staticmethod
     def _tsk_seal_mac(key, state_bytes):

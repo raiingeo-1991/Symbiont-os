@@ -264,6 +264,10 @@ class Shell:
             hours = self.sym.immunity_worker.interval_seconds / 3600
             print(f"[иммунитет] автономная проверка включена: каждые {hours:g} ч "
                   "(только чтение; immunity auto — статус)")
+        learner = getattr(self.sym, "adaptive_immunity", None)
+        waiting = len(learner.proposals()) if learner is not None else 0
+        if waiting:
+            print(f"[иммунитет] Узнанных атак, о которых ты ещё не решил: {waiting}. Посмотреть: immunity атаки")
         try:
             last = self.sym.memory.last_night_report()
             if not last and self.sym.memory.count() > 3:
@@ -1387,6 +1391,10 @@ class Shell:
         if worker is None:
             return
         for alert in worker.pop_alerts():
+            if alert.get("reason") == "attack":
+                print(f"[иммунитет] Атака: {alert['what']}.")
+                print("  Верная тревога или ложная, решаешь ты: immunity атаки")
+                continue
             drill = alert.get("sandbox")
             if drill:
                 if drill.get("error"):
@@ -1446,6 +1454,8 @@ class Shell:
             return self._cmd_immunity_delivery()
         if action == "sar":
             return self._cmd_immunity_sar()
+        if action.split(" ", 1)[0] in ("attacks", "атаки"):
+            return self._cmd_immunity_attacks(action.split()[1:])
         if action == "p2p":
             return self._cmd_immunity_p2p()
         if action.split(" ", 1)[0] in ("heal", "лечение"):
@@ -1454,7 +1464,7 @@ class Shell:
             return self._cmd_immunity_mutate(arg.strip().split()[1:])
         if action != "scan":
             print("Usage: immunity scan | immunity auto [on|off] | immunity pgi | immunity drill | "
-                  "immunity delivery | immunity sar | "
+                  "immunity delivery | immunity sar | immunity атаки | "
                   "immunity p2p | immunity mutate [N] [модуль…] | immunity mutate повтор | "
                   "immunity heal [N | список | показать <id> | применить <id> | отклонить <id>]")
             return True
@@ -1487,6 +1497,36 @@ class Shell:
                   f"этап {failure.get('stage')}: {failure.get('error_type')}: {failure.get('error')}")
         if status.get("waiting_for"):
             print("  Ждёт: " + ", ".join(status["waiting_for"]))
+        return True
+
+    def _cmd_immunity_attacks(self, words):
+        """Узнанные атаки. Номер не меняется после решения по соседней."""
+        from core.adaptive_immunity import THRESHOLDS, what_happened
+        learner = getattr(self.sym, "adaptive_immunity", None)
+        if learner is None:
+            print("[иммунитет] Приобретённый иммунитет не работает. Подробности: status")
+            return True
+        known = dict(enumerate(learner.proposals(status=None).items(), 1))
+        waiting = {number: item for number, item in known.items() if item[1]["status"] == "pending"}
+        if not waiting:
+            print("[иммунитет] Атак, которые ждут твоего решения, нет.")
+            return True
+        verdicts = {"верно": True, "верная": True, "ложная": False, "ложно": False}
+        if len(words) == 2 and words[0].isdigit() and int(words[0]) in waiting and words[1] in verdicts:
+            (pid, item), confirmed = waiting[int(words[0])], verdicts[words[1]]
+            learner.decide(pid, confirmed=confirmed)
+            then = "О вынесенных секретах скажу каждый раз." if item["pattern"] not in THRESHOLDS else \
+                "Такое буду замечать раньше." if confirmed else "К такому буду вдвое спокойнее."
+            print(f"[иммунитет] Записал: тревога {'верная' if confirmed else 'ложная'}. {then}")
+            return True
+        from core.local_reasoning import short_time
+        print(f"[иммунитет] Ждут твоего решения: {len(waiting)}")
+        for number, (_, item) in waiting.items():
+            again = f", ещё раз: {item['repeats']}" if item.get("repeats") else ""
+            print(f"  {number}. {short_time(item['proposed_at'])} — {what_happened(item)}{again}")
+            print(f"     {item['advice']}")
+        first = next(iter(waiting))
+        print(f"  Решить: immunity атаки {first} верно | immunity атаки {first} ложная")
         return True
 
     def _cmd_immunity_sar(self):
@@ -3229,6 +3269,7 @@ class Shell:
   immunity drill      — учебный полигон: сбои на копиях данных (по подтверждению)
   immunity delivery   — доставка доказательств: догнать по курсору и показать состояние
   immunity sar        — SAR (режим тени): состояние устойчивости по всем проверкам
+  immunity атаки      — узнанные атаки: что случилось и верная ли тревога (решаешь ты)
   immunity p2p        — P2P-полигон: атаки на временную копию сети (по подтверждению)
   доход [список | <сумма> <валюта> <платёж> [заметка]] — реальный доход
   порог [<сумма> <валюта> [дней]] — цель дохода (по умолчанию 4 USD за 14 дн.)

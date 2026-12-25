@@ -217,7 +217,8 @@ def build_immunity(sym, limit: int = 30) -> Dict[str, Any]:
     чтобы оболочка тоже их увидела."""
     st = sym.status()
     worker = st.get("immunity_worker") or {}
-    alerts = [{"time": e.get("time"), "reason": (e.get("payload") or {}).get("reason")}
+    alerts = [{"time": e.get("time"),
+               "reason": (e.get("payload") or {}).get("what") or (e.get("payload") or {}).get("reason")}
               for e in sym.journal.all_events() if e.get("type") == "security.immunity.alert"]
     evidence = []
     immune = getattr(sym, "immune_memory", None)

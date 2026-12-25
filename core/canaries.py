@@ -7,7 +7,7 @@
 
 * Канарейки не хранятся списком: они выводятся из ключа SIS
   (``derive_key("canary/1")``), как печать TSK. В файлах нет намёка, какие
-  значения фальшивые; без SIS канареек нет.
+  значения фальшивые; без ключа SIS канареек нет.
 * Приманка лежит рядом с настоящими файлами: ``secret.key.bak`` с фальшивым
   ключом API, паролем кошелька, номером платежа и личностью-ловушкой (узлом,
   которого никогда не существовало).
@@ -90,16 +90,6 @@ class CanaryWatch:
         self._needles = {kind: value.lower() for kind, value in self._values.items()}
         self.on_trip = on_trip
         self.tripped_count = 0
-
-    @classmethod
-    def from_sis(cls, sis_integrity, on_trip=None) -> Optional["CanaryWatch"]:
-        if sis_integrity is None:
-            return None
-        try:
-            key = sis_integrity.derive_key(PURPOSE)
-        except Exception:
-            return None
-        return cls(derive_canaries(key), on_trip)
 
     def values(self) -> Dict[str, str]:
         return dict(self._values)

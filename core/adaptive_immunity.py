@@ -14,7 +14,10 @@
   сколько раз встречался, оценки владельца, чувствительность.
 * **Ответ в три уровня.** 0 — записать (всегда). 1 — временная обратимая
   самозащита (не пускать адрес до часа) — только по утверждённому мандату
-  ``immune_reflex``. 2 — предложение владельцу.
+  ``immune_reflex``. 2 — предложение владельцу: он узнаёт о нём сразу, по общему
+  каналу тревог (ImmunityWorker), а решает командой «immunity атаки».
+* **Сверка с журналом** (``replay``). Файл клеток может стереть или подправить
+  кто угодно, а журнал опечатан, поэтому при запуске верят ему.
 
 Закон (утверждён 9 декабря 2026) называет только три вида мандатов, а «защиту»
 относит к жёсткому ядру, которое не разрешает ни один мандат. Поэтому уровень 1
@@ -70,6 +73,27 @@ MAX_SENSITIVITY_FACTOR = 16.0
 MIN_SENSITIVITY_FACTOR = 0.5
 
 ANTIGENS = ("security.p2p_rejected", "security.provenance.refused", "security.canary.tripped")
+# Поля события immune.pattern.recognized; остальное в нём — приметы рисунка.
+_RECOGNIZED = {"pattern", "signature", "severity", "known", "count", "drill", "tolerated"}
+
+
+_WHO = {"CLIENT": "клиент", "PEER": "сосед", "MODEL": "языковая модель", "SENSOR": "микрофон или датчик",
+        "IMPORT": "чужой файл или снимок памяти", "NETWORK": "сеть"}
+_WHERE = {"exit.remote_llm": "к облачной модели", "gateway.outbox": "к клиенту", "p2p.send": "к соседу"}
+
+
+def what_happened(proposal: Dict[str, Any]) -> str:
+    """Что случилось, одной фразой для владельца. Ни адресов, ни содержимого в ней нет."""
+    pattern, parts = proposal.get("pattern"), proposal.get("parts") or {}
+    if pattern == LEAK:
+        return f"секрет Сима пытался уйти {_WHERE.get(parts.get('where'), 'наружу')}, сообщение остановлено"
+    if pattern == STOLEN_DATA:
+        return "по сети пришёл секрет, который могли взять только из файлов Сима"
+    if pattern == COMMAND_PROBE:
+        return f"приказы, которые вправе отдать только ты, отдаёт {_WHO.get(parts.get('origin'), 'неизвестный')}"
+    if pattern == FLOOD:
+        return "шквал отказов с одного адреса"
+    return "одна и та же попытка с многих адресов"
 
 
 def signature(pattern: str, **parts: str) -> str:
@@ -82,6 +106,7 @@ def signature(pattern: str, **parts: str) -> str:
 class AdaptiveImmunity:
     def __init__(self, root, journal, *, mandates=None, p2p=None,
                  trusted_addresses: Optional[Callable[[], Iterable[str]]] = None,
+                 on_proposal: Optional[Callable[[Dict[str, Any]], None]] = None,
                  clock: Callable[[], float] = time.monotonic):
         self.root = Path(root)
         self.path = self.root / CELLS_FILE
@@ -89,6 +114,7 @@ class AdaptiveImmunity:
         self.mandates = mandates
         self.p2p = p2p
         self.trusted_addresses = trusted_addresses or (lambda: ())
+        self.on_proposal = on_proposal
         self.clock = clock
         self.lock = threading.RLock()
         self._queue: Deque[Dict[str, Any]] = deque(maxlen=10000)
@@ -98,6 +124,7 @@ class AdaptiveImmunity:
         self._thread = None
         self._stop = threading.Event()
         self.last_error = None
+        self.mended = None                  # что при запуске не сошлось с журналом: {"lost": …, "changed": …}
         self.cells = self._load()
 
     # ------------------------------------------------------------ storage
@@ -121,6 +148,55 @@ class AdaptiveImmunity:
 
     def _save(self) -> None:
         atomic_write(self.path, json.dumps(self.cells, ensure_ascii=False, indent=2))
+
+    def replay(self, events: Iterable[Dict[str, Any]]) -> None:
+        """Сверить клетки с журналом при запуске. Пропавшая тревога возвращается, решение по ней и чувствительность
+        берутся из журнала. Что не сошлось, остаётся в ``mended`` и попадает владельцу. Ловушка, которая сработала
+        перед самым выключением, разбирается сейчас."""
+        cells: Dict[str, Dict[str, Any]] = {}
+        proposals: Dict[str, Dict[str, Any]] = {}
+        unread: Dict[str, Dict[str, Any]] = {}
+        latest: Dict[str, str] = {}         # рисунок → отпечаток: в старых событиях предложения отпечатка нет
+        for event in events:
+            kind, data, at = event.get("type"), event.get("payload") or {}, event.get("time", "")
+            if kind == "immune.pattern.recognized":
+                parts = {k: v for k, v in data.items() if k not in _RECOGNIZED}
+                cell = cells.setdefault(data["signature"], self._cell(data["pattern"], parts, at))
+                cell.update(last_seen=at, count=data.get("count", 1))
+                latest[data["pattern"]] = data["signature"]
+                unread.pop(data.get("where"), None)
+            elif kind == "security.canary.tripped":
+                unread[data.get("where")] = event
+            elif kind == "immune.antibody.proposed":
+                sig = data.get("signature") or latest.get(data["pattern"], "")
+                action = self._antibody(data["pattern"], "адрес") or {"advice": "антитело от пира"}
+                proposals[data["proposal"]] = {
+                    "signature": sig, "pattern": data["pattern"], "kind": data["kind"], "advice": action["advice"],
+                    "parts": data.get("parts") or cells.get(sig, {}).get("parts") or {}, "origin": data.get("origin", "SELF"),
+                    "status": "pending", "proposed_at": at, "repeats": 0}
+            elif kind == "immune.antibody.decided" and data["proposal"] in proposals:
+                proposal = proposals[data["proposal"]]
+                proposal.update(status=data["status"], decided_at=at)
+                if proposal["signature"] in cells:
+                    self._learn(cells[proposal["signature"]], data["status"])
+        self._queue.extend(unread.values())
+        lost = changed = 0
+        with self.lock:
+            mine, waiting = self.cells["cells"], self.cells["proposals"]
+            for sig, cell in cells.items():
+                if sig not in mine:
+                    mine[sig], lost = cell, lost + 1
+                elif mine[sig].get("sensitivity_factor") != cell["sensitivity_factor"]:
+                    mine[sig].update(sensitivity_factor=cell["sensitivity_factor"], feedback=cell["feedback"])
+                    changed += 1
+            for pid, proposal in proposals.items():
+                if pid not in waiting:
+                    waiting[pid], lost = proposal, lost + 1
+                elif waiting[pid].get("status") != proposal["status"]:
+                    waiting[pid]["status"], changed = proposal["status"], changed + 1
+            if lost or changed:
+                self.mended = {"lost": lost, "changed": changed}
+                self._save()
 
     def _event(self, kind: str, payload: Dict[str, Any]) -> None:
         try:
@@ -228,16 +304,25 @@ class AdaptiveImmunity:
             cell = self.cells["cells"].get(sig)
             known = cell is not None
             if cell is None:
-                cell = {"pattern": pattern, "parts": parts, "first_seen": now_iso(), "count": 0,
-                        "drill_count": 0, "feedback": {"confirmed": 0, "false_alarm": 0},
-                        "sensitivity_factor": 1.0}
-                self.cells["cells"][sig] = cell
+                cell = self.cells["cells"][sig] = self._cell(pattern, parts, now_iso())
             cell["last_seen"] = now_iso()
             cell["count"] += 1
             if drill:
                 cell["drill_count"] += 1
             self._save()
             return cell, known
+
+    @staticmethod
+    def _cell(pattern: str, parts: Dict[str, str], at: str) -> Dict[str, Any]:
+        return {"pattern": pattern, "parts": parts, "first_seen": at, "count": 0, "drill_count": 0,
+                "feedback": {"confirmed": 0, "false_alarm": 0}, "sensitivity_factor": 1.0}
+
+    @staticmethod
+    def _learn(cell: Dict[str, Any], verdict: str) -> None:
+        """Верная тревога делает рисунок чувствительнее, ложная — вдвое спокойнее."""
+        cell["feedback"][verdict] += 1
+        factor = cell["sensitivity_factor"] / 1.5 if verdict == "confirmed" else cell["sensitivity_factor"] * 2.0
+        cell["sensitivity_factor"] = max(MIN_SENSITIVITY_FACTOR, min(MAX_SENSITIVITY_FACTOR, factor))
 
     def _tolerated(self, source: Optional[str]) -> bool:
         if not source:
@@ -324,14 +409,19 @@ class AdaptiveImmunity:
                     self._save()
                     return pid
             pid = "ab-" + uuid.uuid4().hex[:10]
-            self.cells["proposals"][pid] = {
+            proposal = self.cells["proposals"][pid] = {
                 "signature": sig, "pattern": pattern, "kind": action["kind"],
                 "advice": action["advice"], "parts": parts, "origin": origin,
                 "status": "pending", "proposed_at": now_iso(), "repeats": 0,
             }
             self._save()
-        self._event("immune.antibody.proposed", {"proposal": pid, "pattern": pattern,
-                                                 "kind": action["kind"], "origin": origin})
+        self._event("immune.antibody.proposed", {"proposal": pid, "pattern": pattern, "kind": action["kind"],
+                                                 "origin": origin, "signature": sig, "parts": parts})
+        if self.on_proposal is not None:
+            try:
+                self.on_proposal(dict(proposal))
+            except Exception as exc:
+                self.last_error = f"owner: {type(exc).__name__}"
         return pid
 
     # ------------------------------------------------------------ owner
@@ -352,12 +442,7 @@ class AdaptiveImmunity:
             proposal["decided_at"] = now_iso()
             cell = self.cells["cells"].get(proposal["signature"])
             if cell is not None:
-                key = "confirmed" if confirmed else "false_alarm"
-                cell["feedback"][key] += 1
-                factor = float(cell.get("sensitivity_factor", 1.0))
-                factor = factor / 1.5 if confirmed else factor * 2.0
-                cell["sensitivity_factor"] = max(MIN_SENSITIVITY_FACTOR,
-                                                 min(MAX_SENSITIVITY_FACTOR, factor))
+                self._learn(cell, proposal["status"])
             self._save()
             result = dict(proposal)
         self._event("immune.antibody.decided", {"proposal": proposal_id,
@@ -426,4 +511,5 @@ class AdaptiveImmunity:
         thread = self._thread
         if thread is not None:
             thread.join(timeout=3.0)
+        self.tick()                         # увиденное в последние секунды не теряется
         return True

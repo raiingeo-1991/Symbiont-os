@@ -10,11 +10,24 @@ from core.sss.evidence_cursor import (
     CATCH_UP_BATCH, STAGE_MEMORY_WRITE, EvidenceDeliveryError, deliver_evidence,
 )
 from core.sss.evidence_domains import is_evidence_event_type
+from core.sss.sis_integrity import key_from_file
 from core import provenance
 from core.symbiont import _core
 
 
 class ImmunityMixin:
+    def sis_key(self, purpose):
+        """Ключ для печати памяти, печати TSK и ловушек; None — ключа нет.
+
+        SIS выключается, когда испорчена иммунная память или его якоря. Ключ при этом цел, и берётся он тогда прямо
+        из файла: одно сломанное звено не должно гасить ловушки и печати, они нужны как раз в такую минуту.
+        """
+        sis = getattr(self, "sis_integrity", None)
+        try:
+            return sis.derive_key(purpose) if sis is not None else key_from_file(self.root / "sis_integrity", purpose)
+        except Exception:
+            return None
+
     def _startup_immune_cross_check(self):
         """Compare keyed SIS anchors with Immune Memory right at start.
 

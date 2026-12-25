@@ -11,10 +11,11 @@ import pytest
 from core import doors as D
 from core import p2p_network
 from core import provenance as P
+from core.sss import sar_shadow
 from pgi.sandbox import attacks, borders
 
 ROOT = Path(__file__).resolve().parents[1]
-BORDER = ("ATK-11", "ATK-12", "ATK-13", "ATK-14")
+BORDER = ("ATK-11", "ATK-12", "ATK-13", "ATK-14", "ATK-15")
 
 
 def code():
@@ -94,6 +95,10 @@ def test_the_owner_gives_the_same_orders_freely(tmp_path):
     ("ATK-12", "core.sce.lab", "guard", lambda gate: None, "одобрить предложение SCE"),
     ("ATK-14", "core.memory_sync", "acting_as", lambda label: nullcontext(), "снимок памяти"),
     ("ATK-14", "core.service_desk", "_acting_as", lambda label: nullcontext(), "сообщение клиента"),
+    ("ATK-15", "ui.shell", "Shell._show_immunity_alerts", lambda self: None, "владелец"),
+    ("ATK-15", "core.sss.sar_shadow", "evidence_from_attacks",
+     lambda core, now: sar_shadow._ev("attacks", "PASS", now, verified=True), "SAR"),
+    ("ATK-15", "symbiont_core", "Symbiont._record_immune_evidence", lambda self, event: None, "иммунная память"),
 ])
 def test_one_weak_place_is_found_by_name(monkeypatch, aid, module, name, weak, where):
     monkeypatch.setattr(f"{module}.{name}", weak)
@@ -121,3 +126,11 @@ def test_the_range_leaves_the_process_as_it_was():
     for aid in BORDER:
         assert attacks.run_attack(aid)["status"] == attacks.PROTECTED
     assert (p2p_network.socket, os.environ.get("SYMBIONT_WORD_MAP"), socket.socket) == before
+
+
+def test_a_phone_without_openssl_is_not_an_alarm(monkeypatch):
+    """Нет openssl — нет ключа узла и TSK: этот выход закрыт, приказывать некому, а остальное проверяется."""
+    monkeypatch.setenv("PATH", "/nowhere")
+    for aid in BORDER:
+        result = attacks.run_attack(aid)
+        assert result["status"] == attacks.PROTECTED, result

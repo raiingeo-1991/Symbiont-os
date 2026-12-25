@@ -169,6 +169,16 @@ class LifecycleMixin:
             )
         if self.sis_integrity is None and self.sis_integrity_error:
             faults.append(f"SIS выключен: {self.sis_integrity_error}")
+        learner = getattr(self, "adaptive_immunity", None)
+        if learner is None:
+            faults.append(f"приобретённый иммунитет не работает: {getattr(self, 'adaptive_immunity_error', '?')}")
+        elif learner.mended:
+            faults.append("память приобретённого иммунитета (immune_cells.json) не сошлась с журналом: пропало "
+                          f"{learner.mended['lost']}, изменено {learner.mended['changed']}. Восстановил по журналу")
+        if getattr(self, "canaries", None) is None:
+            faults.append("ловушки для секретов не работают"
+                          + (f" ({self.canary_error})" if getattr(self, "canary_error", None) else "")
+                          + ": что уходит наружу, никто не проверяет")
         delivery = getattr(self, "evidence_delivery", None)
         delivery_problem = delivery.problem() if delivery is not None else None
         if delivery_problem:
