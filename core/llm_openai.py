@@ -9,6 +9,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
+from core.utils import model_text, read_reply
+
 _CLOSED_THOUGHTS = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
 _OPEN_THOUGHTS = re.compile(r"^\s*<think>.*\Z", re.DOTALL)
 
@@ -69,7 +71,7 @@ class OpenAIProvider:
         try:
             req = urllib.request.Request(self.url + "/v1/models", headers=self._headers(), method="GET")
             with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                data = json.loads(read_reply(resp, 5))
                 return [m.get("id", "?") for m in data.get("data", [])]
         except Exception:
             return []
@@ -93,8 +95,8 @@ class OpenAIProvider:
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                choice = json.loads(resp.read().decode("utf-8"))["choices"][0]
-                return choice["message"]["content"] or "", str(choice.get("finish_reason") or "")
+                choice = json.loads(read_reply(resp, timeout))["choices"][0]
+                return model_text(choice["message"]["content"]), str(choice.get("finish_reason") or "")
         except urllib.error.HTTPError as exc:
             self.last_problem = f"http {exc.code}"
             return None, self.last_problem

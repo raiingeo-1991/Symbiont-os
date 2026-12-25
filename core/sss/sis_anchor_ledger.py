@@ -15,6 +15,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from core.utils import same_secret
+
 
 ZERO_HASH = "0" * 64
 # A full chain verification at least this often, however many quick checks pass.
@@ -187,7 +189,7 @@ class AnchorLedger:
         if not isinstance(payload["sequence"], int) or payload["sequence"] < 0:
             raise IntegrityError("Invalid checkpoint sequence")
 
-        if not hmac.compare_digest(self._mac(payload), str(supplied_mac)):
+        if not same_secret(self._mac(payload), str(supplied_mac)):
             raise IntegrityError("Checkpoint authentication failed")
 
         return payload
@@ -236,12 +238,12 @@ class AnchorLedger:
                 row = self.db.execute(
                     "SELECT * FROM evidence WHERE sequence = ?", (count,)
                 ).fetchone()
-                if row is None or not hmac.compare_digest(str(row["record_hash"]), head):
+                if row is None or not same_secret(str(row["record_hash"]), head):
                     return self._verify_unlocked()
                 recomputed = self._record_hash(
                     row["sequence"], row["event_id"], row["summary"], row["previous_hash"]
                 )
-                if not hmac.compare_digest(recomputed, head):
+                if not same_secret(recomputed, head):
                     return self._verify_unlocked()
             newer = self.db.execute(
                 "SELECT * FROM evidence WHERE sequence > ? ORDER BY sequence", (count,)
@@ -256,7 +258,7 @@ class AnchorLedger:
                 recomputed = self._record_hash(
                     row["sequence"], row["event_id"], row["summary"], previous
                 )
-                if not hmac.compare_digest(recomputed, row["record_hash"]):
+                if not same_secret(recomputed, row["record_hash"]):
                     return self._verify_unlocked()
                 previous = recomputed
             if checkpoint["sequence"] != expected or checkpoint["last_hash"] != previous:
@@ -291,7 +293,7 @@ class AnchorLedger:
                     record["summary"],
                     previous,
                 )
-                if not hmac.compare_digest(
+                if not same_secret(
                     expected_hash, record["record_hash"]
                 ):
                     return False, count, previous

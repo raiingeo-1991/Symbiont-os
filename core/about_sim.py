@@ -53,7 +53,7 @@ def unable(request):
         return "Будильник и таймер я ставить не умею. Заведи его сам, пожалуйста."
     asked = _REMIND.search(low)
     if asked and not is_question(request) and (
-            re.search(_WHEN, low) or re.match(r"[а-я]+(?:ть|ти|чь)(?:ся)?\b", asked[1])):
+            re.search(_WHEN, low) or re.match(r"[а-я]{1,40}(?:ть|ти|чь)(?:ся)?\b", asked[1])):
         return ("Напомнить в нужное время я пока не умею. Но я это запомнил: спроси «что мне надо сделать», "
                 "и я скажу.")
     return None

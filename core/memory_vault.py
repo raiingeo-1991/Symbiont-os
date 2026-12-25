@@ -15,7 +15,17 @@ from core.constants import (
     DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST, RECALL_LIMIT,
 )
 from core.memory_record import MemoryRecord
-from core.utils import human_ago, now_iso, seconds_ago
+from core.utils import human_ago, now_iso, seconds_ago, whole_text
+
+
+def _is_moment(text):
+    try:
+        return bool(datetime.fromisoformat(text.replace("Z", "+00:00")))
+    except ValueError:
+        return False
+
+
+ABOUT_AT_ONCE = 40      # предметов в одном вопросе: больше бывает только в случайно вставленном тексте
 
 
 def _read_latin(text):
@@ -307,6 +317,8 @@ class MemoryVault:
             self._outbox_needs_reconcile = False
         except Exception as exc:
             self._outbox_needs_reconcile = True
+            with self.lock:
+                self.db.rollback()              # начатая и брошенная запись не дала бы запомнить следующее
             self.last_outbox_error = f"{type(exc).__name__}: {exc}"
 
     def journal_outbox_status(self):
@@ -336,7 +348,8 @@ class MemoryVault:
     def remember(self, text, kind="general", importance=5, project=None,
                  tags=None, source="internal", metadata=None, whole="", origin=""):
         """whole — мысль целиком, если сказано куском; origin — записи, без которых её не понять."""
-        if not text or not text.strip(): raise ValueError("Пустая память")
+        text = whole_text(text or "")
+        if not text.strip(): raise ValueError("Пустая память")
         importance = max(1, min(10, int(importance)))
         mem_id = "mem-" + uuid.uuid4().hex; ts = now_iso()
         whole = whole or (_read_latin(text) if source in ("human", "mic") else "")
@@ -437,6 +450,10 @@ class MemoryVault:
             raise ValueError("Invalid recall_count")
         if last_recall is not None and not isinstance(last_recall, str):
             raise ValueError("Invalid last_recall")
+        if not all(map(_is_moment, (created_at, updated_at, *([last_recall] if last_recall else [])))):
+            raise ValueError("Invalid memory date")     # «ааа» вместо даты навсегда стало бы самым новым
+        if max(map(len, (memory_id, kind, source, project or ""))) > 500:
+            raise ValueError("Memory field is too long")
 
         tags_json = json.dumps(tags, ensure_ascii=False, sort_keys=True)
         metadata_json = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
@@ -606,13 +623,13 @@ class MemoryVault:
     def mark_recall(self, memory_id):
         with self.lock:
             try:
-                self.db.execute("UPDATE memories SET recall_count = recall_count + 1, last_recall = ? WHERE memory_id = ?",
-                                (now_iso(), memory_id))
-                self.db.commit()
+                with self.db:
+                    self.db.execute("UPDATE memories SET recall_count = recall_count + 1, last_recall = ? WHERE memory_id = ?",
+                                    (now_iso(), memory_id))
             except Exception: pass
 
     def link(self, from_id, to_id, kind, strength):
-        with self.lock:
+        with self.lock, self.db:
             # Memory integrity: a link may only join two existing canonical records.
             missing = [
                 str(memory_id) for memory_id in (from_id, to_id)
@@ -626,7 +643,6 @@ class MemoryVault:
                 )
             self.db.execute("INSERT OR REPLACE INTO links (from_id, to_id, kind, strength, created_at) VALUES (?, ?, ?, ?, ?)",
                             (from_id, to_id, kind, float(strength), now_iso()))
-            self.db.commit()
         self._notify_link_listeners(from_id, to_id, kind)
 
     def links_of(self, mem_id):
@@ -835,7 +851,8 @@ class MemoryVault:
         excluded = self.excluded_memory_ids()
         spelled = [{form for word in words for form in (word, word.replace("ё", "е"), *word_forms.forms_of(word))
                     if re.fullmatch(r"[\w\u0400-\u04ff]+", form)} for words in groups]
-        if "*" in excluded or not self.fts_available or not spelled or not all(spelled):
+        spelled = [set(forms) for forms in dict.fromkeys(map(frozenset, spelled))]
+        if "*" in excluded or not self.fts_available or not spelled or not all(spelled) or len(spelled) > ABOUT_AT_ONCE:
             return []
         query = " AND ".join("(" + " OR ".join(f'"{form}"' for form in sorted(forms)) + ")" for forms in spelled)
         with self.lock:
@@ -937,10 +954,9 @@ class MemoryVault:
 
     def save_night_report(self, date, text):
         rid = "night-" + uuid.uuid4().hex
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("INSERT INTO night_reports (report_id, report_date, text, created_at) VALUES (?, ?, ?, ?)",
-                            (rid, date, text, now_iso()))
-            self.db.commit()
+                            (rid, date, whole_text(text), now_iso()))
         return rid
 
     def last_night_report(self):
@@ -962,16 +978,16 @@ class MemoryVault:
         with self.lock: return int(self.db.execute("SELECT COUNT(*) AS a FROM memories").fetchone()["a"])
 
     def log_ambient(self, text):
-        with self.lock:
+        with self.lock, self.db:
             self.db.execute("INSERT INTO ambient_log (ambient_id, text, created_at) VALUES (?, ?, ?)",
-                            ("amb-" + uuid.uuid4().hex, text, now_iso()))
-            self.db.commit()
+                            ("amb-" + uuid.uuid4().hex, whole_text(text), now_iso()))
 
     def record_message(self, role, text):
-        with self.lock:
+        # «with self.db» откатывает неудачную запись. Без него половинка эмодзи из ответа модели оставляла базу
+        # посреди записи, и следующая реплика владельца пропадала.
+        with self.lock, self.db:
             self.db.execute("INSERT INTO conversations (message_id, role, text, created_at) VALUES (?, ?, ?, ?)",
-                            (uuid.uuid4().hex, role, text, now_iso()))
-            self.db.commit()
+                            (uuid.uuid4().hex, role, whole_text(text), now_iso()))
 
     def conversation_after(self, row):
         """Разговор с этого места: [(номер строки, кто, текст, когда)]."""

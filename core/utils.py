@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import socket
+import stat
 import sys
 import time
 from datetime import datetime, timezone
@@ -54,9 +56,48 @@ def atomic_write(path: Path, data: str):
         if directory_fd is not None:
             os.close(directory_fd)
 
+def same_secret(first, second) -> bool:
+    """Равны ли ключи или подписи, без подсказки о месте расхождения.
+
+    hmac.compare_digest на строке с нелатинской буквой падает, а не отвечает «нет»: подмена с буквой «ё»
+    выглядела бы поломкой, а не подменой.
+    """
+    first, second = (value if isinstance(value, bytes) else str(value).encode("utf-8", "surrogatepass")
+                     for value in (first, second))
+    return hmac.compare_digest(first, second)
+
+
+def small_file(path, limit):
+    """Этот путь — обычный файл не длиннее limit байт? Ссылка, труба и устройство — нет: из них можно читать вечно."""
+    found = os.lstat(path)
+    if not stat.S_ISREG(found.st_mode):
+        raise ValueError("это не обычный файл")
+    if found.st_size > limit:
+        raise ValueError("слишком большой файл")
+    return path
+
+
+def read_reply(response, seconds, limit=8_000_000) -> str:
+    """Ответ сервера целиком, но не дольше seconds и не больше limit: сервер может слать по букве в минуту или без конца."""
+    until, parts, size = time.monotonic() + seconds, [], 0
+    while part := response.read1(65536):
+        parts.append(part)
+        size += len(part)
+        if size > limit:
+            raise ValueError("ответ сервера слишком большой")
+        if time.monotonic() > until:
+            raise TimeoutError("сервер отвечает слишком долго")
+    return b"".join(parts).decode("utf-8")
+
+
 def whole_text(text) -> str:
     """Без обломков букв. Терминал мог стереть от «й» один байт из двух: на экране его нет, а записать нельзя."""
     return str(text).encode("utf-8", "ignore").decode("utf-8")
+
+
+def model_text(answer) -> str:
+    """Ответ модели — текст и ничего больше: без половинок эмодзи и без знаков, которые управляют терминалом."""
+    return terminal_safe(whole_text(answer)) if isinstance(answer, str) else ""
 
 
 def erase_whole_letters(stream=None):
@@ -87,18 +128,23 @@ def terminal_safe(text: str) -> str:
 
     Управляющие символы (ESC-последовательности очищают экран или подделывают
     строки) и символы смены направления текста (U+202E и т. п. переставляют
-    буквы на экране) заменяются на «�». Переносы строк и табуляция остаются.
+    буквы на экране) и половинки букв заменяются на «�». Переносы строк и табуляция остаются.
     """
     import unicodedata
     out = []
     for ch in str(text):
         if ch in "\n\t":
             out.append(ch)
-        elif unicodedata.category(ch) == "Cc" or ch in _BIDI_CONTROLS:
+        elif unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI_CONTROLS:
             out.append("\ufffd")
         else:
             out.append(ch)
     return "".join(out)
+
+
+def safe_print(*values, **options):
+    """print для терминала владельца: что бы ни лежало в памяти или ни ответила модель, экраном оно не командует."""
+    print(*(terminal_safe(value) if isinstance(value, str) else value for value in values), **options)
 
 
 _BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e"

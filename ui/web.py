@@ -21,7 +21,6 @@
 from __future__ import annotations
 
 import ast
-import hmac
 import json
 import secrets
 import sys
@@ -32,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 from core.provenance import OWNER as _OWNER, acting_as as _acting_as
+from core.utils import same_secret, whole_text
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -354,7 +354,7 @@ class WebApp:
         return {f"{HOST}:{self.port}", f"localhost:{self.port}"}
 
     def token_ok(self, given: Optional[str]) -> bool:
-        return bool(given) and hmac.compare_digest(given, self.token)
+        return bool(given) and same_secret(given, self.token)
 
     def make_server(self) -> ThreadingHTTPServer:
         app = self
@@ -444,14 +444,15 @@ class WebApp:
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     self._json(415, {"error": "нужен JSON"})
                     return
-                length = int(self.headers.get("Content-Length") or 0)
+                length = self.headers.get("Content-Length") or ""
+                length = int(length) if length.isascii() and length.isdecimal() and len(length) < 10 else 0
                 if length <= 0 or length > MAX_BODY_BYTES:
                     self._json(413, {"error": "пустое или слишком большое сообщение"})
                     return
                 try:
                     data = json.loads(self.rfile.read(length).decode("utf-8"))
-                    text = str(data.get("text", "")).strip()
-                except (ValueError, AttributeError):
+                    text = whole_text(data["text"]).strip() if isinstance(data["text"], str) else ""
+                except (ValueError, TypeError, KeyError, RecursionError):
                     self._json(400, {"error": "не удалось прочитать JSON"})
                     return
                 if not text or len(text) > MAX_CHAT_CHARS:

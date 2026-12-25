@@ -8,6 +8,8 @@ import secrets
 import threading
 from pathlib import Path
 
+from core.utils import same_secret
+
 
 class SecurityError(Exception):
     pass
@@ -141,7 +143,7 @@ class MessageSigner:
 
     def verify(self, payload, signature):
         expected = self.sign(payload)
-        return hmac.compare_digest(expected, str(signature))
+        return same_secret(expected, str(signature))
 
 
 class AuditLog:
@@ -207,7 +209,7 @@ class IntegrityMonitor:
         if expected is None:
             return False
 
-        return hmac.compare_digest(
+        return same_secret(
             expected,
             self.fingerprint(path) or ""
         )

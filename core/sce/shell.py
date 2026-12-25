@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 from core.sce.links import explain, strength
+from core.utils import safe_print as print
 
 USAGE = """мышление                      — состояние SCE
 мышление наблюдать            — прочитать память (копию) и обновить понятия и связи

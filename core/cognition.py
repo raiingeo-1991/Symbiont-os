@@ -28,13 +28,15 @@ from core.own_words import OwnWords
 from core import about_owner, about_sim, model_talk, reckon
 from core.shelves import ABOUT, DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
 from core.constants import ABOUT_LINES, CHANGES, GUESSES, MAX_MEMORY_RESULTS, ON_STORY, PROMPT_MEMORIES, TALKS
-from core.memory_record import meant, thought
+from core.memory_record import asked_about, in_sight, meant, thought
 from core.utils import now_iso, parse_iso
 
 
 def _told(record, limit=200):
     """«не заводится» (машина опять не заводится): сказанное, а если оно было куском — и вся мысль."""
     full = thought(record)
+    if full != record.text and record.text.endswith(full):
+        return f"«…{_one_line(full, limit)}»"       # длинная запись: сразу то место, где об этом речь
     return f"«{_one_line(record.text, limit)}»" + (f" (то есть: {_one_line(full, limit)})" if full != record.text else "")
 
 
@@ -667,7 +669,7 @@ class CognitiveEngine:
                 "коротко и тепло, без лекций, без давления и без диагнозов; не изображай "
                 "собственных чувств. ")
 
-    def _llm_messages(self, request, memories, guesses=()):
+    def _llm_messages(self, request, memories, guesses=(), said=None):
         """Просьба к модели: как писать, что делать с этой репликой, память — и сама переписка."""
         asks = self._asks(request)
         parts = [model_talk.HOW.format(name=self.profile.name() if self.profile else "Сим", now=model_talk.now_text(),
@@ -685,9 +687,9 @@ class CognitiveEngine:
         about = self._owner_prompt(request)
         if about:
             parts.append("О себе он говорил («чего делать нельзя» — граница, её ты не переходишь):\n" + about)
-        talk = model_talk.turns(self._recent_turns(), request)
+        talk = model_talk.turns(self._recent_turns(), said or request)
         in_sight = {line for turn in talk if turn["role"] == "user" for line in turn["content"].split("\n")}
-        in_sight.update(re.findall(r"«(.+)»", about))
+        in_sight.update(re.findall(r"«(.{1,400})»", about))
         parts += self._memory_parts(request, memories, guesses, asks, in_sight)
         return [{"role": "system", "content": "\n\n".join(filter(None, parts))}, *talk]
 
@@ -1300,7 +1302,8 @@ class CognitiveEngine:
             return self._think_for_outsider(request, origin)
         self._now_said = word_forms.from_latin(request)
         try:
-            return self._think_for_owner(request)
+            with asked_about(self._question_words(in_sight(self._now_said)) if local_reasoning_engine is not None else ()):
+                return self._think_for_owner(request)
         finally:
             self._now_said = ""
 
@@ -1308,7 +1311,8 @@ class CognitiveEngine:
         rid = "req-" + uuid.uuid4().hex
         model_note = ""
         self.memory.record_message("human", request)
-        request = word_forms.from_latin(request)
+        request = in_sight(full := word_forms.from_latin(request))
+        cut = request != full                       # сам Сим думает над началом, а беду, границы и модель длина не касается
         whole = self.in_full(request)[0] if local_reasoning_engine is not None else request
         if whole != request and local_reasoning_engine.is_question(request):
             request = whole
@@ -1319,7 +1323,7 @@ class CognitiveEngine:
         else:
             thinks = ""
         aside = ""
-        if self.forget_records is not None and not empathy_engine.detect_emergency(request):
+        if self.forget_records is not None and not empathy_engine.detect_emergency(full):
             answer, aside = self._forget_talk(request)
             if answer is not None:
                 self.memory.record_message("symbiont", answer)
@@ -1343,7 +1347,8 @@ class CognitiveEngine:
         source = "local"; response = ""
 
         # CD-09, Закон ст. 11: беда — раньше всего остального, без модели и без вариантов.
-        emergency = empathy_engine.detect_emergency(request) or empathy_engine.detect_emergency(whole)
+        emergency = (empathy_engine.detect_emergency(request) or empathy_engine.detect_emergency(whole)
+                     or (empathy_engine.detect_emergency(full) if cut else None))
         if emergency:
             response = empathy_engine.emergency_reply(emergency)
             source = "safety"
@@ -1379,7 +1384,7 @@ class CognitiveEngine:
             source = "habits"
 
         # The owner's own boundary is checked by code before any model sees the request.
-        boundary = None if response else self._boundary_refusal(request)
+        boundary = None if response else self._boundary_refusal(full if cut else request)
         if boundary:
             response = boundary
             source = "owner_boundary"
@@ -1401,7 +1406,7 @@ class CognitiveEngine:
         sce_lines = [] if response else self._sce_context(request)
         if not response and self.llm is not None and self.llm.is_available():
             self._sce_lines = sce_lines
-            messages = self._llm_messages(request, memories, guesses)
+            messages = self._llm_messages(request, memories, guesses, said=full if cut else request)
             if self.DEEP_REQUEST.match(str(request)) and getattr(self.llm, "can_think", False) is True:
                 ans = self.llm.chat(messages, timeout=300.0, think=True)
             else:

@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import secrets
 
+from core.utils import same_secret
+
 
 WORDLIST = [
     "alpha","beacon","cipher","delta","echo","forge","gamma","helix",
@@ -33,7 +35,7 @@ def validate_recovery_phrase(phrase):
     if len(parts) < 9: return False
     body, chk = " ".join(parts[:-1]), parts[-1]
     expected = hashlib.sha256(body.encode("utf-8")).hexdigest()[:4]
-    return hmac.compare_digest(expected, chk)
+    return same_secret(expected, chk)
 
 def derive_master_seed(phrase, owner_salt="symbiont-v11"):
     normalized = " ".join(phrase.strip().lower().split())

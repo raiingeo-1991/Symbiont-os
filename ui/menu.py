@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from core.local_reasoning import short_time
+from core.utils import safe_print as print
 
 # Пункт: (название, команда). Команда с «{}» сначала спросит, что подставить; имя с «!» — отчёт или запуск ниже.
 MENU = (

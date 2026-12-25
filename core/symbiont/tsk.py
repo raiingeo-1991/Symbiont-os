@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from core import provenance
 from core.symbiont import _core
+from core.utils import same_secret
 
 
 class TSKMixin:
@@ -76,7 +77,7 @@ class TSKMixin:
         try:
             doc = _core.json.loads(seal_path.read_text(encoding="utf-8"))
             expected = self._tsk_seal_mac(key, (self.root / "tsk_state.json").read_bytes())
-            ok = isinstance(doc, dict) and _core.hmac.compare_digest(str(doc.get("mac", "")), expected)
+            ok = isinstance(doc, dict) and same_secret(str(doc.get("mac", "")), expected)
         except Exception:
             ok = False
         if not ok:
@@ -103,7 +104,7 @@ class TSKMixin:
             raise _core.TSKPinError("TSK state has no pin in EventJournal")
         if (
             pin.get("node_id") != tsk.node_id()
-            or not _core.hmac.compare_digest(
+            or not same_secret(
                 str(pin.get("public_key_fingerprint", "")), tsk.public_key_fingerprint()
             )
         ):
@@ -148,9 +149,9 @@ class TSKMixin:
                 raise _core.TSKError("Recovery phrase checksum is invalid")
             ids = _core.derive_identity(_core.derive_master_seed(normalized))
             if not (
-                _core.hmac.compare_digest(ids["symbiont_id"], self.identity.id())
-                and _core.hmac.compare_digest(ids["public_key"], str(self.identity.public_key()))
-                and _core.hmac.compare_digest(ids["secret_key"], core_secret)
+                same_secret(ids["symbiont_id"], self.identity.id())
+                and same_secret(ids["public_key"], str(self.identity.public_key()))
+                and same_secret(ids["secret_key"], core_secret)
             ):
                 raise _core.TSKError("Recovery phrase does not belong to this Symbiont")
             method = "core_secret_confirmed_by_phrase"

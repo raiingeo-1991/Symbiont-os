@@ -98,12 +98,12 @@ def read(text):
         asks, colon, rest = left.partition(":")
         if not colon:
             asks, rest = "", left
-        when = re.findall(r"[(\[]([^)\]]*)[)\]]", rest)
+        when = re.findall(r"[(\[]([^)\]]{0,200})[)\]]", rest)
         line = _Line(frozenset(_WORD.findall(asks)),
                      frozenset(key for word in _WORD.findall(" ".join(when)) for key in _keys(word)), "[" in rest,
                      right.startswith(">"), tuple(_WORD.findall(right)) + ((FREE,) if FREE in right else ()),
                      NAMED if "[" in rest else KIND)
-        left = _WORD.findall(re.sub(r"[(\[][^)\]]*[)\]]", " ", rest))
+        left = _WORD.findall(re.sub(r"[(\[][^)\]]{0,200}[)\]]", " ", rest))
         for word in left:
             for key in _keys(word):
                 lines[key].append(line)

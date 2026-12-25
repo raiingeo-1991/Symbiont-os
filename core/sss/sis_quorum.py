@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from core.sss.sis_witness import Anchor, WitnessError
+from core.utils import same_secret
 
 
 def canonical(value: object) -> bytes:
@@ -138,7 +139,7 @@ class QuorumVerifier:
             expected = hmac.new(
                 self._keys[witness_id], canonical(payload), hashlib.sha256
             ).hexdigest()
-            if hmac.compare_digest(expected, item.mac):
+            if same_secret(expected, item.mac):
                 accepted.add(witness_id)
 
         valid_witnesses = sorted(accepted)

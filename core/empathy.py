@@ -231,7 +231,7 @@ def own_words(text: str) -> str:
     return REPORTED.sub(lambda m: m.group(0)[:m.start(2) - m.start(0)], _norm(text))
 
 
-_CLAUSE = re.compile(r"[,.;:!?\n—]+|\s+(?:а|но|зато|потому что)\s+")
+_CLAUSE = re.compile(r"[,.;:!?\n—]+|\s{1,20}(?:а|но|зато|потому что)\s+")
 
 
 def owner_feelings(text: str) -> List[Feeling]:

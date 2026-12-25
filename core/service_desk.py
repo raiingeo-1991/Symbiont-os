@@ -25,7 +25,7 @@ from pathlib import Path
 
 from core.income_ledger import format_amount
 from core.provenance import CLIENT as _CLIENT, acting_as as _acting_as, guard as _provenance_guard
-from core.utils import atomic_write, now_iso, quarantine_file
+from core.utils import atomic_write, now_iso, quarantine_file, small_file, whole_text
 
 MAX_FAILED = 500
 from core.work import STATUS_RU, WorkError
@@ -134,10 +134,8 @@ class ServiceDesk:
         done = 0
         for path in sorted(self.inbox.glob("*.json")):
             try:
-                if path.stat().st_size > MAX_FILE:
-                    raise ValueError("слишком большой файл")
-                msg = json.loads(path.read_text(encoding="utf-8"))
-                self.handle(msg)
+                msg = json.loads(small_file(path, MAX_FILE).read_text(encoding="utf-8"))
+                self.handle({key: whole_text(value) if isinstance(value, str) else value for key, value in msg.items()})
             except Exception as exc:
                 self.last_error = f"{path.name}: {type(exc).__name__}: {exc}"
                 self._event("service.desk.bad_message", {"file": path.name, "error": type(exc).__name__})

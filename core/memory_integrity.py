@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.utils import same_secret
+
 
 class MemoryIntegrityError(Exception):
     """Ошибка целостности MemoryVault."""
@@ -682,7 +684,7 @@ class MemoryIntegrity:
             supplied = document.pop("mac")
         except Exception as exc:
             raise MemoryIntegrityError(f"{what} повреждён(а)") from exc
-        if not isinstance(supplied, str) or not hmac.compare_digest(
+        if not isinstance(supplied, str) or not same_secret(
             supplied, self._mac(document)
         ):
             raise MemoryIntegrityError(
@@ -730,7 +732,7 @@ class MemoryIntegrity:
                 # Not sealed yet, but lines written with the key are still checked.
                 for entry in entries:
                     mac = entry.get("mac")
-                    if mac is not None and not hmac.compare_digest(
+                    if mac is not None and not same_secret(
                         mac, self._mac(self._entry_seal_payload(entry))
                     ):
                         forged.add(entry["memory_id"])
@@ -764,7 +766,7 @@ class MemoryIntegrity:
         sealed_records = seal["records"]
         for memory_id, fingerprint in expected["records"].items():
             mac = sealed_records.get(memory_id)
-            if not isinstance(mac, str) or not hmac.compare_digest(
+            if not isinstance(mac, str) or not same_secret(
                 mac, self._mac(self._record_seal_payload(memory_id, fingerprint))
             ):
                 forged.add(memory_id)
@@ -782,7 +784,7 @@ class MemoryIntegrity:
                     # Unsealed, but it waits for the owner anyway.
                     continue
                 forged.add(entry["memory_id"])
-            elif not hmac.compare_digest(
+            elif not same_secret(
                 str(mac), self._mac(self._entry_seal_payload(entry))
             ):
                 forged.add(entry["memory_id"])

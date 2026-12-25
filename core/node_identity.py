@@ -8,6 +8,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from core.utils import same_secret
+
 
 class NodeIdentity:
     """Ed25519 node identity with an authenticated recovery capsule.
@@ -154,7 +156,7 @@ class NodeIdentity:
 
     def _validate_keypair(self, private_key, public_key):
         derived_public = self._public_from_private(private_key)
-        if not hmac.compare_digest(derived_public, public_key):
+        if not same_secret(derived_public, public_key):
             raise RuntimeError("NodeIdentity private/public key mismatch")
         with tempfile.TemporaryDirectory() as tmp:
             key_path = Path(tmp) / "key.pem"
@@ -268,7 +270,7 @@ class NodeIdentity:
             expected_mac = hmac.new(
                 mac_key, self._canonical(capsule), hashlib.sha256
             ).hexdigest()
-            if not hmac.compare_digest(supplied_mac, expected_mac):
+            if not same_secret(supplied_mac, expected_mac):
                 raise RuntimeError("NodeIdentity recovery capsule authentication failed")
             if capsule.get("version") != self.RECOVERY_VERSION:
                 raise RuntimeError("Unsupported NodeIdentity recovery capsule version")
@@ -285,7 +287,7 @@ class NodeIdentity:
                 capsule["encrypted_private_key"], validate=True
             )
             fingerprint = hashlib.sha256(public_key).hexdigest()
-            if not hmac.compare_digest(
+            if not same_secret(
                 fingerprint, str(capsule.get("public_key_sha256", ""))
             ):
                 raise RuntimeError("NodeIdentity recovery public-key fingerprint mismatch")

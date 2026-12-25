@@ -6,6 +6,7 @@ import json
 import urllib.request
 
 from core.constants import DEFAULT_LLM_MODEL, DEFAULT_LLM_URL
+from core.utils import model_text, read_reply
 
 
 class LLMProvider:
@@ -32,22 +33,22 @@ class OllamaProvider(LLMProvider):
                 data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                return json.loads(read_reply(resp, timeout))
         except Exception: return None
 
     def _get(self, path, timeout=5.0):
         try:
             req = urllib.request.Request(self.url + path, method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                return json.loads(read_reply(resp, timeout))
         except Exception: return None
 
     def is_available(self): return self._get("/api/tags", timeout=3.0) is not None
 
     def list_models(self):
         d = self._get("/api/tags")
-        if not d: return []
-        return [m.get("name", "?") for m in d.get("models", [])]
+        models = d.get("models") if isinstance(d, dict) else None
+        return [str(m.get("name", "?")) for m in models if isinstance(m, dict)] if isinstance(models, list) else []
 
     def chat(self, messages, timeout=60.0, max_tokens=None, temperature=None, think=None):
         payload = {"model": self.model, "messages": messages, "stream": False}
@@ -62,10 +63,11 @@ class OllamaProvider(LLMProvider):
         if t is not None: options["temperature"] = t
         if options: payload["options"] = options
         d = self._post("/api/chat", payload, timeout)
-        if not d:
+        message = d.get("message") if isinstance(d, dict) else None
+        if not isinstance(message, dict):
             self.last_problem = "no_answer"
             return None
-        answer = d.get("message", {}).get("content", "")
-        if not str(answer).strip():
+        answer = model_text(message.get("content"))
+        if not answer.strip():
             self.last_problem = "limit" if d.get("done_reason") == "length" else "no_answer"
         return answer

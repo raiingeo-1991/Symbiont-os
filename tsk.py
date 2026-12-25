@@ -34,6 +34,7 @@ from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from core.provenance import guard as _provenance_guard
+from core.utils import same_secret
 
 
 # ============================================================
@@ -750,7 +751,7 @@ class TrustedSecurityKernel:
         node_fp = hashlib.sha256(public_pem).hexdigest()
 
         expected = f"BIND {core_id} TO NODE {node_id}"
-        if not secrets.compare_digest(str(owner_confirmation), expected):
+        if not same_secret(str(owner_confirmation), expected):
             raise TSKError(f"Owner confirmation must exactly match: {expected}")
 
         record = {
@@ -858,7 +859,7 @@ class TrustedSecurityKernel:
             f"NETWORK {network_id} POLICY {policy_epoch}:{policy_hash} "
             f"FOR SYMBIONT {symbiont_id}"
         )
-        if not secrets.compare_digest(str(owner_confirmation), expected):
+        if not same_secret(str(owner_confirmation), expected):
             raise TSKError(f"Owner confirmation must exactly match: {expected}")
         record = {
             "status": "owner_confirmed",
@@ -1040,7 +1041,7 @@ class TrustedSecurityKernel:
             f"AUTHORIZE WITNESS {witness_id} FOR NETWORK {network_id} "
             f"KEY {key_id} SCOPES {','.join(scopes)}"
         )
-        if not secrets.compare_digest(str(owner_confirmation), expected):
+        if not same_secret(str(owner_confirmation), expected):
             raise TSKError(f"Owner confirmation must exactly match: {expected}")
 
         record_id = self._witness_record_id(witness_id, key_id)
@@ -1144,7 +1145,7 @@ class TrustedSecurityKernel:
                 f"ROTATE WITNESS {witness_id} FOR NETWORK {network_id} "
                 f"FROM KEY {old_key_id} TO KEY {new_key_id}"
             )
-            if not secrets.compare_digest(str(owner_confirmation), expected):
+            if not same_secret(str(owner_confirmation), expected):
                 raise TSKError(f"Owner confirmation must exactly match: {expected}")
 
             old_record = dict(old)
@@ -1193,7 +1194,7 @@ class TrustedSecurityKernel:
         expected = f"REVOKE WITNESS {witness_id} FOR NETWORK {network_id}"
         if key_id:
             expected += f" KEY {str(key_id).strip()}"
-        if not secrets.compare_digest(str(owner_confirmation), expected):
+        if not same_secret(str(owner_confirmation), expected):
             raise TSKError(f"Owner confirmation must exactly match: {expected}")
         with self._lock:
             matches = [(rid, dict(r)) for rid, r in self._witness_authorities.items()
@@ -1629,7 +1630,7 @@ class TrustedSecurityKernel:
                         "TSK recovery marker is invalid"
                     ) from exc
 
-                if not hmac.compare_digest(
+                if not same_secret(
                     str(marker.get("binding", "")), binding
                 ):
                     raise TSKRecoveryError(

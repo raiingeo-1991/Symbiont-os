@@ -265,7 +265,7 @@ class Onboarding:
                     break
                 if raw in NO_WORDS or raw in STOP_WORDS:
                     raise Stop()
-                if raw.isdigit() and 1 <= int(raw) <= len(lines):
+                if raw.isdecimal() and 1 <= int(raw) <= len(lines):
                     key = lines[int(raw) - 1][0]
                     step_for[key]()
                     continue

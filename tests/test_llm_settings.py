@@ -1,5 +1,6 @@
 """Настраиваемый LLM (этап 1): ключ из переменной окружения, длина ответа, температура."""
 
+import io
 import json
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +13,7 @@ from core.llm_provider import OllamaProvider
 def response(payload):
     r = MagicMock()
     r.status = 200
-    r.read.return_value = json.dumps(payload).encode("utf-8")
+    r.read1.side_effect = io.BytesIO(json.dumps(payload).encode("utf-8")).read1
     r.__enter__.return_value = r
     return r
 

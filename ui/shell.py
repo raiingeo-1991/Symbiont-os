@@ -36,7 +36,8 @@ from core.mandates import MandateError
 from core.onboarding import Onboarding, extract_name, style_for
 from core.service_rules import ServiceRulesError
 from core.utils import (
-    atomic_write, clean_input, erase_whole_letters, human_ago, seconds_ago, terminal_safe, unix_time, whole_text,
+    atomic_write, clean_input, erase_whole_letters, human_ago, safe_print as print, seconds_ago, terminal_safe, unix_time,
+    whole_text,
 )
 from core.work import STATUS_RU as WORK_STATUS_RU, WorkError
 
@@ -405,7 +406,7 @@ class Shell:
 
     def _ask_owner(self, question):
         try:
-            return whole_text(input(f"{self.sym.profile.name()}: {question}\n> "))
+            return whole_text(input(terminal_safe(f"{self.sym.profile.name()}: {question}\n> ")))
         except (EOFError, KeyboardInterrupt):
             print()
             return "стоп"
@@ -478,7 +479,7 @@ class Shell:
         owner = self.sym.owner
         lines = owner.summary_lines()
         if words and words[0].lower() in ("забыть", "удалить", "forget"):
-            if len(words) != 2 or not words[1].isdigit() or not 1 <= int(words[1]) <= len(lines):
+            if len(words) != 2 or not words[1].isdecimal() or not 1 <= int(words[1]) <= len(lines):
                 print("Напиши номер пункта: «обо мне забыть 3». Список — «обо мне».")
                 return True
             _, key, label, value = lines[int(words[1]) - 1]
@@ -538,7 +539,7 @@ class Shell:
         sub = words[0] if words else ""
         if sub in ("статья", "article") and len(words) > 1:
             sub = words[1]
-        if sub.isdigit():
+        if sub.isdecimal() and len(sub) < 4:
             text = self.sym.law.book.article_text(int(sub))
             print(text if text else f"Статьи {sub} в Законе нет.")
             return True
@@ -641,13 +642,13 @@ class Shell:
             return self._cmd_pgi_joint_map(module="pgi.sandbox.attacks", title="полигон атак")
         if sub.split(" ", 1)[0] in ("life", "жизнь"):
             days = sub.partition(" ")[2].strip() or "30"
-            if not days.isdigit() or int(days) < 3:
+            if not days.isdecimal() or int(days) < 3:
                 print("Usage: pgi жизнь [дней, не меньше 3]"); return True
             return self._cmd_pgi_joint_map(module="pgi.sandbox.life", title="полигон жизни",
                                            args=("--days", days))
         if sub.split(" ", 1)[0] in ("talk", "речь"):
             days = sub.partition(" ")[2].strip() or "30"
-            if not days.isdigit() or int(days) < 14:
+            if not days.isdecimal() or int(days) < 14:
                 print("Usage: pgi речь [дней, не меньше 14]"); return True
             return self._cmd_pgi_joint_map(module="pgi.sandbox.talk", title="полигон живой речи",
                                            args=("--days", days))
@@ -1605,7 +1606,7 @@ class Shell:
             print("[иммунитет] Атак, которые ждут твоего решения, нет.")
             return True
         verdicts = {"верно": True, "верная": True, "ложная": False, "ложно": False}
-        if len(words) == 2 and words[0].isdigit() and int(words[0]) in waiting and words[1] in verdicts:
+        if len(words) == 2 and words[0].isdecimal() and int(words[0]) in waiting and words[1] in verdicts:
             (pid, item), confirmed = waiting[int(words[0])], verdicts[words[1]]
             learner.decide(pid, confirmed=confirmed)
             then = "О таком скажу каждый раз." if item["pattern"] not in THRESHOLDS else \
@@ -1635,7 +1636,7 @@ class Shell:
         rerun = bool(words) and words[0].lower() in ("повтор", "rerun")
         count, modules = 20, []
         for w in ([] if rerun else words):
-            if w.isdigit():
+            if w.isdecimal():
                 count = max(1, min(int(w), 500))
             else:
                 modules.append(w)
@@ -1742,14 +1743,14 @@ class Shell:
             if sub in ("отклонить", "reject"):
                 lab.reject(cid)
                 print(f"[лечение] {cid} отклонён."); return True
-            if sub and not sub.isdigit():
+            if sub and not sub.isdecimal():
                 print("Usage: immunity heal [N] | список | показать <id> | применить <id> | отклонить <id>")
                 return True
         except Exception as exc:
             print(f"[лечение] {exc}")
             return True
 
-        count = int(sub) if sub.isdigit() else 3
+        count = int(sub) if sub.isdecimal() else 3
         open_items = self.sym.heal_open_findings()
         if not open_items:
             print("[лечение] Лечить нечего: нет пропущенных поломок без кандидата. Сначала: immunity mutate")
@@ -1995,7 +1996,7 @@ class Shell:
             print("Запомнить: listen запомнить <номер>. Забыть: listen забыть [номер].\n" if heard
                   else "Ничего не жду.\n")
             return True
-        if word in ("запомнить", "remember", "забыть", "forget") and (rest.isdigit() or not rest):
+        if word in ("запомнить", "remember", "забыть", "forget") and (rest.isdecimal() or not rest):
             if word in ("забыть", "forget"):
                 print(f"Забыто: {self.sym.listener.forget(int(rest) if rest else None)}.\n"); return True
             text = self.sym.listener.take(int(rest)) if rest else None
@@ -2005,7 +2006,7 @@ class Shell:
             print("Запомнил как услышанное, не как твои слова.\n"); return True
         if word in ("звук", "шум", "sound"):
             from core import hearing
-            file = "" if rest.isdigit() else arg.strip().partition(" ")[2].strip()      # имя файла — как написано, с большими буквами
+            file = "" if rest.isdecimal() else arg.strip().partition(" ")[2].strip()      # имя файла — как написано, с большими буквами
             if not file and not self.sym.permissions.check("microphone"):
                 print("Микрофон закрыт. Открыть: permission allow microphone. Закрыть снова: permission deny microphone\n"); return True
             try:
@@ -3295,7 +3296,8 @@ class Shell:
             yield
         finally:
             if shown:
-                print("\r" + " " * len(line) + "\r", end="", flush=True)
+                sys.stdout.write("\r" + " " * len(line) + "\r")
+                sys.stdout.flush()
 
     def _converse(self, raw):
         # Если не команда — как разговор

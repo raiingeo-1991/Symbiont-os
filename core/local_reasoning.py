@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 
 from core import empathy, word_forms
+from core.memory_record import in_sight, thought
 from core.asking import is_question, news  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
 
 # ------------------------------------------------------------
@@ -393,7 +394,7 @@ def parse_condition_part(text, known):
 
 
 def split_conditions(text):
-    parts = re.split(r"\s+и\s+|\s+а также\s+", text)
+    parts = re.split(r"\s{1,20}и\s+|\s{1,20}а также\s+", text)
     return [p for p in (x.strip(" ,") for x in parts) if p]
 
 
@@ -409,15 +410,15 @@ COURTESY_CONDITION = re.compile(
     re.IGNORECASE)
 RULE_HEAD = re.compile(r"^\s*(если|когда|в случае,? если|в случае|при)\s+", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[^\d\s][.!?…])\s+|\n+")
-RULE_TAIL = re.compile(r"^(.+?),?\s+(?:если|когда)\s+(.+)$", re.IGNORECASE)
+RULE_TAIL = re.compile(r"^(.+?),?\s{1,20}(?:если|когда)\s+(.+)$", re.IGNORECASE)
 STORY_WORDS = re.compile(r"\b(когда|при)\b", re.IGNORECASE)
 # «Не люблю, когда звонят после десяти» — о вкусе, а не правило, что из чего следует.
 TASTE = re.compile(r"^(?:(?:я|мне|больше всего|очень|так|прямо|жутко|не|терпеть не могу)\s+)*"
                    r"(?:люблю|обожаю|ненавижу|нравится|терпеть|переношу|выношу|рад|рада|приятно|жаль|жалко|бесит|раздражает)\b")
-_PAST_ENDING = re.compile(r"[а-я]{2,}(л|ла|ло|ли)(ся|сь)?$")
+_PAST_ENDING = re.compile(r"[а-я]{2,40}(л|ла|ло|ли)(ся|сь)?$")
 LOOKS_PAST = frozenset("""стол пол угол отдел канал журнал вокзал футбол металл материал персонал сигнал узел орел
     козел мел мыло дело тело село масло весло одеяло зеркало начало школа пчела скала сила игла метла смола""".split())
-_ACTION_ENDING = re.compile(r"[а-я]{2,}(ть|ти|чь)(ся)?$")
+_ACTION_ENDING = re.compile(r"[а-я]{2,40}(ть|ти|чь)(ся)?$")
 
 
 def _verb_kind(word):
@@ -496,7 +497,7 @@ def _split_sentence(text):
     head = RULE_HEAD.match(raw)
     if head:
         rest = raw[head.end():]
-        m = re.search(r",\s*то\s+|\s+то\s+", rest)
+        m = re.search(r",\s{0,20}то\s+|\s{1,20}то\s+", rest)
         if m:
             return rest[:m.start()], rest[m.end():]
         # Запятая внутри числа («ниже 1,5 бар») — не граница условия.
@@ -604,6 +605,7 @@ def extract_facts(text, created_at, known, ref=None, derived_from=None, only_num
             if ent:
                 name_idx.add(ent[1] - 1 - start)
             low = [norm(t) for t in seg]
+            said = content_words(seg, name_idx)
             measurements = []
             for i, t in enumerate(low):
                 if not is_number(t) or i in name_idx:
@@ -613,12 +615,11 @@ def extract_facts(text, created_at, known, ref=None, derived_from=None, only_num
                 # «Гасим в 22», «обошёл 4 раза», «18 тысяч голов» — не градусы и не бары.
                 other = unit is None and (low[max(0, i - 1):i] in (["в"], ["к"]) or after.startswith(COUNTED)
                                           or str(getattr(word_forms.best_tag(after or "и"), "POS", "")) == "NOUN")
-                qty = [w for k, w in content_words(seg[:i], name_idx)]
+                qty = [w for k, w in said if k < i]
                 if not qty and i + 1 < len(low) and low[i + 1].startswith(COUNTED):
                     continue        # «2 дня температура 39»: двойка — это дни
                 if not qty:
-                    qty = [w for k, w in content_words(seg, name_idx)
-                           if k != i + 1 and not unit_of(w)]
+                    qty = [w for k, w in said if k != i + 1 and not unit_of(w)]
                 measurements.append({"value": to_float(t), "unit": unit, "quantity": qty, "other": other})
             if only_numbers and not measurements:
                 continue
@@ -884,7 +885,7 @@ def _rec(record, name, default=""):
 
 def _says(record):
     """Что этой записью сказано: мысль целиком, если сама запись — кусок или написана латиницей."""
-    return str(_rec(record, "whole") or _rec(record, "text"))
+    return in_sight(_rec(record, "whole") or _rec(record, "text") if isinstance(record, dict) else thought(record))
 
 
 DOCUMENT = 1000         # знаков: длиннее — это уже документ, а не рассказ о случившемся

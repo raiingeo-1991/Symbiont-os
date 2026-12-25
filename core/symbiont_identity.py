@@ -10,7 +10,7 @@ import os
 import threading
 
 from core.recovery_phrase import derive_identity, derive_master_seed, generate_recovery_phrase, validate_recovery_phrase
-from core.utils import atomic_write, canonical_json, now_iso
+from core.utils import atomic_write, canonical_json, now_iso, same_secret
 
 
 class IdentityError(RuntimeError):
@@ -206,10 +206,10 @@ class Identity:
             return False
         if not isinstance(public_key, str):
             return False
-        if not hmac.compare_digest(public_key, self.public_key()):
+        if not same_secret(public_key, self.public_key()):
             return False
         try:
             expected = self.sign(payload)
         except (IdentityError, TypeError, ValueError):
             return False
-        return hmac.compare_digest(expected, signature.lower())
+        return same_secret(expected, signature.lower())

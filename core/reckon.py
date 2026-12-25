@@ -21,7 +21,7 @@ SHIFT = {"позавчера": -2, "вчера": -1, "сегодня": 0, "за�
 SHOWN = 10
 _MONTH = "|".join(MONTHS)
 _DATE = re.compile(rf"\b(\d{{1,2}})(?:-?го)?\s+({_MONTH})(?:\s+(\d{{4}}))?", re.IGNORECASE)
-_MONEY = re.compile(r"(\d[\d ]*(?:[.,]\d+)?)\s*(злот\w*|зл\b|pln|руб\w*|евро|доллар\w*|грив\w*|тенге)", re.IGNORECASE)
+_MONEY = re.compile(r"(\d[\d ]{0,30}(?:[.,]\d{1,30})?)\s{0,9}(злот\w*|зл\b|pln|руб\w*|евро|доллар\w*|грив\w*|тенге)", re.IGNORECASE)
 _SPENT = re.compile(r"\b(?:потратил\w*|истратил\w*|заплатил\w*|отдал\w*|ушло|вышло)\b", re.IGNORECASE)
 _BACK = re.compile(r"\b(?:вернул\w*|получил\w*|заработал\w*|продал\w*|зарплат\w*|долг\w*)\b", re.IGNORECASE)
 _LAST = re.compile(r"\b(?:в\s+)?последн(?:ий|юю)\s+раз\b|\bдавно\s+ли\b", re.IGNORECASE)
@@ -112,8 +112,8 @@ def _arithmetic(text, now, find, said):
     if asked:
         low = re.sub(r"^(\d+) на (\d+)$", r"\1 * \2", low)       # «сколько будет 7 на 8»
     low = re.sub(r"(?<=\d) (?=\d{3}\b)", "", low.replace(",", "."))
-    low = re.sub(r"(\d+(?:\.\d+)?)\s*(?:%|процент\w*)\s+(?:от|с|из)\s+(\d+(?:\.\d+)?)", r"(\1/100*\2)", low)
-    low = re.sub(r"(\d+(?:\.\d+)?)\s*([+-]|плюс|минус)\s*(\d+(?:\.\d+)?)\s*(?:%|процент\w*)", lambda m: f"({m[1]}{'-' if m[2] in ('-', 'минус') else '+'}{m[1]}*{m[3]}/100)", low)
+    low = re.sub(r"(\d{1,30}(?:\.\d{1,30})?)\s{0,9}(?:%|процент\w*)\s+(?:от|с|из)\s+(\d+(?:\.\d+)?)", r"(\1/100*\2)", low)
+    low = re.sub(r"(\d{1,30}(?:\.\d{1,30})?)\s{0,9}([+-]|плюс|минус)\s{0,9}(\d{1,30}(?:\.\d{1,30})?)\s{0,9}(?:%|процент\w*)", lambda m: f"({m[1]}{'-' if m[2] in ('-', 'минус') else '+'}{m[1]}*{m[3]}/100)", low)
     for words, sign in _SIGNS:
         low = re.sub(words, sign, low)
     low = low.strip(" =?")

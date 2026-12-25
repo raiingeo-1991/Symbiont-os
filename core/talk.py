@@ -76,7 +76,7 @@ def correction(text):
         return ""
     rest = text[mark.end():].strip(" .,!-—")
     # «Нет хлеба» — не поправка: после голого «нет» нужна пауза, а перед ним — «ой».
-    if mark[1].lower() in ("нет", "не так") and "," not in mark[2] and not re.match(r"\W*(ой|а|стоп)\b", text, re.I):
+    if mark[1].lower() in ("нет", "не так") and "," not in mark[2] and not re.match(r"\W{0,20}(ой|а|стоп)\b", text, re.I):
         return ""
     return rest if 0 < len(words_of(rest)) <= 5 else ""
 
@@ -267,7 +267,7 @@ def whole(text, earlier, lately=(), people=(), known=frozenset()):
             if who is None:
                 return text
             told, rest = text[:match.start()] + who, text[match.end():]
-            also = re.match(r"(\s+)(его|её|ее|их|ему|ей|им)\b", rest, re.IGNORECASE)       # «она его уронила»
+            also = re.match(r"(\s{1,20})(его|её|ее|их|ему|ей|им)\b", rest, re.IGNORECASE)       # «она его уронила»
             if also and (other := _named(told + rest, re.compile(also[2]).search(told + rest, len(told)), also[2].lower().replace("ё", "е"),
                                          earlier, lately, people, known)):
                 rest = also[1] + other + rest[also.end():]
@@ -369,7 +369,7 @@ def _complete(text):
 
 def _oops(text, before):
     """«Ой, за 140» после «купил за 120»: без глагола и о том же — поправка."""
-    match = re.match(r"\W*(?:ой|тьфу|то есть|стоп|погоди)\b\W*(.+)$", text, re.IGNORECASE)
+    match = re.match(r"\W{0,20}(?:ой|тьфу|то есть|стоп|погоди)\b\W*(.+)$", text, re.IGNORECASE)
     rest = match[1].strip(" .!") if match else ""
     return rest if rest and _said(rest)[1] is None and _fits(_slots(rest), before) else ""
 
@@ -393,7 +393,7 @@ def in_full(text, now, said, is_question, is_rule, answer="", known=frozenset(),
         last, full = at, words
         asks = is_question(words)
         if len(words) <= LONG and not is_rule(words) and not (asks and not HE.keys() & set(words_of(words.replace("ё", "е")))):
-            quoted = re.findall(r"«([^»]+)»", answer)[:1] if asks and at == now and goes_on else []
+            quoted = re.findall(r"«([^»]{1,400})»", answer)[:1] if asks and at == now and goes_on else []
             lately = [t for when, t, *_ in told[-AT_HAND:] if at - when <= RETURN]
             people = [t for _, t, alive, *_ in told if alive][-AT_HAND:]
             full = whole(words, tuple([t for t, _ in line[-AT_HAND:]] + quoted), tuple(lately), tuple(people), known)
@@ -410,7 +410,7 @@ def in_full(text, now, said, is_question, is_rule, answer="", known=frozenset(),
 
 def _instead(text, before):
     """«Не хлеб, а булку» — «булку», если про хлеб только что сказали."""
-    match = re.match(r"\W*(?:ой\W+)?не\s+([а-яёa-z0-9 ]{2,30}?),?\s+а\s+(.{2,40})$", text, re.IGNORECASE)
+    match = re.match(r"\W{0,20}(?:ой\W{1,20})?не\s+([а-яёa-z0-9 ]{2,30}?),?\s+а\s+(.{2,40})$", text, re.IGNORECASE)
     if match and {word_forms.lemma(word) for word in words_of(match[1])} & {word_forms.lemma(word) for word in words_of(before)}:
         return match[2].strip(" .!")
     return ""

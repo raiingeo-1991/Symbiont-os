@@ -1,3 +1,4 @@
+import io
 import json
 import unittest
 from unittest.mock import MagicMock, patch
@@ -10,7 +11,7 @@ class OpenAIProviderTests(unittest.TestCase):
     def response(payload, status=200):
         response = MagicMock()
         response.status = status
-        response.read.return_value = json.dumps(payload).encode("utf-8")
+        response.read1.side_effect = io.BytesIO(json.dumps(payload).encode("utf-8")).read1
         response.__enter__.return_value = response
         return response
 

@@ -361,7 +361,7 @@ def main(argv=None):
     parser.add_argument("--root", default="symbiont_data")
     args = parser.parse_args(argv)
     token = os.environ.get("SYMBIONT_TG_TOKEN", "").strip()
-    if not re.fullmatch(r"\d+:[\w-]{30,}", token):
+    if not re.fullmatch(r"\d{1,20}:[\w-]{30,}", token):
         print("Нет токена бота. В Termux (не в чате): export SYMBIONT_TG_TOKEN=<токен от @BotFather>")
         return 2
     try:
