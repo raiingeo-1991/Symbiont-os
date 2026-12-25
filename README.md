@@ -35,10 +35,11 @@ python3 symbiont_core.py
 
 On the first start it shows a **recovery phrase once**. Write it down on paper and share it with
 no one. Your memory and keys are stored in `symbiont_data/` inside the folder you start it from:
-back it up
-with the `копия` command (one encrypted file, checked by a trial start) and never publish it.
+back it up with the `копия` command (one encrypted file, checked by a trial start) and never
+publish it.
 
-Type `меню` (or `help`) for a numbered menu, `help all` for every command and `exit` to leave. More in [QUICKSTART.md](QUICKSTART.md).
+Type `меню` (or `help`) for a numbered menu, `help all` for every command and `exit` to leave.
+More in [QUICKSTART.md](QUICKSTART.md).
 
 ### Give it a language model
 
@@ -83,6 +84,8 @@ A remote model is blocked until the owner allows it with `permission allow exter
   coincidence, asks once whether to remind you, and obeys the answer (`закономерности`).
 - **Only you are answered from your memory.** A task from another Symbiont is done without it, and
   nothing in that task becomes your memory or your rule.
+- **It forgets on request.** "Forget about the passport": it shows what it found and deletes only after a
+  clear "yes".
 - **Russian word forms.** «ребёнок» finds «дети», «пёс» finds «псом», with or without the letter «ё».
 
 ## The idea
@@ -106,6 +109,8 @@ Symbiont is an experiment, built by one person and under active development.
 | Answers and rules without a model | Works |
 | Local and remote language models | Works, needs setup |
 | Permissions and integrity checks | Works, not independently audited |
+| Attack range: Symbiont attacks its own throwaway copy and reports what got through | Works; one attack still gets through, and the report says so |
+| Cage for code written by a model or sent as a fix | Works on Linux and Android; not a virtual machine |
 | Links between devices (P2P) | Experimental, off by default, traffic is not encrypted |
 | Quests and economy | Experimental: the owner reviews a result before paying, there is no independent proof |
 | Startup guard with witnesses | In development, not connected to startup |
@@ -114,11 +119,15 @@ Symbiont is an experiment, built by one person and under active development.
 
 - Search by meaning is new and optional: it needs a word map on disk and still misses many questions
   asked in other words.
-- A single memory cannot be deleted by command yet, although the Law requires it.
+- Forgetting removes a record from memory. The words themselves stay in the conversation log, night
+  reports, the history of the thinking engine and old backups.
+- The microphone does not tell the owner's voice from others, so nothing it hears is written to disk
+  without the owner's "yes".
+- Memory moves to another device as a whole; two devices do not share it both ways yet.
 - The cryptography has not been reviewed by an independent specialist. Do not trust it with real
   money or other people's data.
 
-More than 2,400 automated tests cover the project:
+More than 3,800 automated tests cover the project:
 
 ```bash
 python3 -m pip install pytest pytest-xdist

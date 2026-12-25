@@ -236,6 +236,8 @@ Current escrow transitions produce events including:
 - `economy.escrow_released`
 - `economy.escrow_refunded`
 - `economy.escrow_frozen`
+- `economy.escrow_payment_finalized`
+- `economy.payment_received` (on the Worker's side)
 
 When SCA-1 Shadow is enabled, these events can also be observed by the
 continuity layer and represented in its independent continuity ledger.

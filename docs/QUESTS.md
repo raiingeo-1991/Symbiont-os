@@ -155,6 +155,10 @@ assignee
 created_at
 completed_at
 required_rank
+work_id          действие, если квест делегирован
+steps            действия, если квест свой
+result_sha256    отпечаток результата, который видел владелец
+verified_at      когда владелец его подтвердил
 ```
 
 `required_rank` уже передаётся вместе с `QUEST_OFFER`, однако полноценной

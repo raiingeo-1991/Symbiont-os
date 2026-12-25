@@ -57,6 +57,7 @@ Represents a significant state transition such as:
 - `BODY_ATTACHED`
 - `BODY_DETACHED`
 - `BODY_HANDOFF`
+- `BODY_RECONCILED`
 - `BODY_REVOKED`
 - `STATE_ROLLBACK`
 - future memory/economy/quest/knowledge events

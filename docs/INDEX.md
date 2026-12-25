@@ -32,7 +32,7 @@
 | [EVIDENCE_DELIVERY](EVIDENCE_DELIVERY.md), [SAR_SHADOW](SAR_SHADOW.md) | Доказательства и устойчивость |
 | [QUESTS](QUESTS.md), [ECONOMY](docs/ECONOMY.md) | Квесты и экономика |
 | [SERVICE](SERVICE.md) | Сервис переводов |
-| [PGI](pgi/README_RU.md) | Диагностика PGI |
+| [PGI](pgi/README_RU.md) | Диагностика, полигон атак, учения и клетка для чужого кода |
 
 ## В разработке, к запуску не подключено
 
@@ -48,4 +48,5 @@
 
 [Закон 1.0](law-archive/LAW-v1.0.md) ·
 [память и мышление, 9 декабря 2026](DECOMPILATION_MEMORY_COGNITION_2026-12-09.md) ·
-[Memory V2, 9 декабря 2026](DECOMPILATION_MEMORY_V2_REFRESH_RECONCILIATION_2026-12-09.md)
+[Memory V2, 9 декабря 2026](DECOMPILATION_MEMORY_V2_REFRESH_RECONCILIATION_2026-12-09.md) ·
+[как PGI переезжал в проект](pgi/MIGRATION_RU.md)

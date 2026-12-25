@@ -134,9 +134,11 @@ make that node trusted.
 
 ## P2P Integration — Stage 1B
 
-The optional integration is enabled with:
+The network is off by default. It is enabled with:
 
 `SYMBIONT_SCP1_P2P=1`
+
+and also needs the owner's permissions `network_send` and `network_receive`.
 
 Stage 1B extends the authenticated SCP-1 envelope with a mutual TCP handshake and explicit binding between a Symbiont Core identity and a Node identity.
 
@@ -265,8 +267,8 @@ cryptographic envelope around the existing P2P packet.
 The integration adds mutual TCP handshake, peer and session checks, and
 Core-to-Node trust binding without replacing the existing P2P transport.
 
-When the feature flag is disabled, the existing P2P transport path remains
-available without the SCP-1 envelope.
+When the feature flag is disabled, the network stays off. There is no transport without the SCP-1
+envelope: an incoming TCP connection is answered with `scp1_required`, and nothing is sent.
 
 ---
 
@@ -278,6 +280,7 @@ The current reference implementation is located in:
 - `core/scp1_zerotrust.py`
 - `core/node_handshake.py`
 - `core/peer_security.py`
+- `core/p2p_network.py`
 - `symbiont_core.py`
 
 Node identity is implemented in:
