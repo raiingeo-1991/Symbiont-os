@@ -1,0 +1,951 @@
+{
+  "experiment": "temporal_retrieval_abc_v01",
+  "source": "actual MemoryVault.search() from supplied Symbiont source archive",
+  "now_virtual": "2026-12-24T20:00:00+00:00",
+  "records": 33,
+  "queries": 11,
+  "top_k": 3,
+  "arms": {
+    "A": "Current production _decay; no source changes",
+    "B": "Per-kind exponential availability half-lives; provisional",
+    "C": "B plus a 30-day half-life reinforcement bonus from last_recall; provisional"
+  },
+  "candidate_half_life_days": {
+    "context": 0.5,
+    "dialog": 0.5,
+    "general": 0.5,
+    "observation": 2.0,
+    "open_loop": 21.0,
+    "experience": 45.0,
+    "fact": 180.0,
+    "preference": 365.0,
+    "principle": null,
+    "rule": null
+  },
+  "default_half_life_days": 30.0,
+  "reinforcement_half_life_days": 30.0,
+  "summary": {
+    "A": {
+      "cases": 11,
+      "precision_at_1": 0.7273,
+      "mean_reciprocal_rank": 0.8333,
+      "recall_at_3": 1.0,
+      "top1_accuracy": 0.7273,
+      "top1_intrusions": 3
+    },
+    "B": {
+      "cases": 11,
+      "precision_at_1": 0.9091,
+      "mean_reciprocal_rank": 0.9545,
+      "recall_at_3": 1.0,
+      "top1_accuracy": 0.9091,
+      "top1_intrusions": 1
+    },
+    "C": {
+      "cases": 11,
+      "precision_at_1": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "recall_at_3": 1.0,
+      "top1_accuracy": 1.0,
+      "top1_intrusions": 0
+    }
+  },
+  "per_case": {
+    "temporary_context": {
+      "A": {
+        "top1": "temporary_context-current",
+        "retrieved": [
+          "temporary_context-current",
+          "temporary_context-noise",
+          "temporary_context-stale"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "temporary_context-current",
+        "retrieved": [
+          "temporary_context-current",
+          "temporary_context-noise",
+          "temporary_context-stale"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "temporary_context-current",
+        "retrieved": [
+          "temporary_context-current",
+          "temporary_context-noise",
+          "temporary_context-stale"
+        ],
+        "top1_hit": true
+      }
+    },
+    "open_loop": {
+      "A": {
+        "top1": "open_loop-active",
+        "retrieved": [
+          "open_loop-active",
+          "open_loop-noise",
+          "open_loop-closed"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "open_loop-active",
+        "retrieved": [
+          "open_loop-active",
+          "open_loop-closed",
+          "open_loop-noise"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "open_loop-active",
+        "retrieved": [
+          "open_loop-active",
+          "open_loop-closed",
+          "open_loop-noise"
+        ],
+        "top1_hit": true
+      }
+    },
+    "episodic": {
+      "A": {
+        "top1": "episodic-recent",
+        "retrieved": [
+          "episodic-recent",
+          "episodic-noise",
+          "episodic-old"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "episodic-recent",
+        "retrieved": [
+          "episodic-recent",
+          "episodic-old",
+          "episodic-noise"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "episodic-recent",
+        "retrieved": [
+          "episodic-recent",
+          "episodic-old",
+          "episodic-noise"
+        ],
+        "top1_hit": true
+      }
+    },
+    "semantic_update": {
+      "A": {
+        "top1": "semantic_update-current",
+        "retrieved": [
+          "semantic_update-current",
+          "semantic_update-noise",
+          "semantic_update-obsolete"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "semantic_update-current",
+        "retrieved": [
+          "semantic_update-current",
+          "semantic_update-obsolete",
+          "semantic_update-noise"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "semantic_update-current",
+        "retrieved": [
+          "semantic_update-current",
+          "semantic_update-obsolete",
+          "semantic_update-noise"
+        ],
+        "top1_hit": true
+      }
+    },
+    "preference_update": {
+      "A": {
+        "top1": "preference_update-current",
+        "retrieved": [
+          "preference_update-current",
+          "preference_update-old",
+          "preference_update-noise"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "preference_update-current",
+        "retrieved": [
+          "preference_update-current",
+          "preference_update-old",
+          "preference_update-noise"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "preference_update-current",
+        "retrieved": [
+          "preference_update-current",
+          "preference_update-old",
+          "preference_update-noise"
+        ],
+        "top1_hit": true
+      }
+    },
+    "stable_fact": {
+      "A": {
+        "top1": "stable_fact-noise",
+        "retrieved": [
+          "stable_fact-noise",
+          "stable_fact-noise2",
+          "stable_fact-true"
+        ],
+        "top1_hit": false
+      },
+      "B": {
+        "top1": "stable_fact-true",
+        "retrieved": [
+          "stable_fact-true",
+          "stable_fact-noise2",
+          "stable_fact-noise"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "stable_fact-true",
+        "retrieved": [
+          "stable_fact-true",
+          "stable_fact-noise2",
+          "stable_fact-noise"
+        ],
+        "top1_hit": true
+      }
+    },
+    "stable_preference": {
+      "A": {
+        "top1": "stable_preference-true",
+        "retrieved": [
+          "stable_preference-true",
+          "stable_preference-noise",
+          "stable_preference-noise2"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "stable_preference-true",
+        "retrieved": [
+          "stable_preference-true",
+          "stable_preference-noise",
+          "stable_preference-noise2"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "stable_preference-true",
+        "retrieved": [
+          "stable_preference-true",
+          "stable_preference-noise",
+          "stable_preference-noise2"
+        ],
+        "top1_hit": true
+      }
+    },
+    "principle": {
+      "A": {
+        "top1": "principle-true",
+        "retrieved": [
+          "principle-true",
+          "principle-noise",
+          "principle-noise2"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "principle-true",
+        "retrieved": [
+          "principle-true",
+          "principle-noise",
+          "principle-noise2"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "principle-true",
+        "retrieved": [
+          "principle-true",
+          "principle-noise",
+          "principle-noise2"
+        ],
+        "top1_hit": true
+      }
+    },
+    "reinforced_fact": {
+      "A": {
+        "top1": "reinforced_fact-new_noise",
+        "retrieved": [
+          "reinforced_fact-new_noise",
+          "reinforced_fact-reinforced",
+          "reinforced_fact-old_noise"
+        ],
+        "top1_hit": false
+      },
+      "B": {
+        "top1": "reinforced_fact-new_noise",
+        "retrieved": [
+          "reinforced_fact-new_noise",
+          "reinforced_fact-reinforced",
+          "reinforced_fact-old_noise"
+        ],
+        "top1_hit": false
+      },
+      "C": {
+        "top1": "reinforced_fact-reinforced",
+        "retrieved": [
+          "reinforced_fact-reinforced",
+          "reinforced_fact-new_noise",
+          "reinforced_fact-old_noise"
+        ],
+        "top1_hit": true
+      }
+    },
+    "unreinforced_context": {
+      "A": {
+        "top1": "unreinforced_context-current",
+        "retrieved": [
+          "unreinforced_context-current",
+          "unreinforced_context-noise",
+          "unreinforced_context-stale"
+        ],
+        "top1_hit": true
+      },
+      "B": {
+        "top1": "unreinforced_context-current",
+        "retrieved": [
+          "unreinforced_context-current",
+          "unreinforced_context-noise",
+          "unreinforced_context-stale"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "unreinforced_context-current",
+        "retrieved": [
+          "unreinforced_context-current",
+          "unreinforced_context-noise",
+          "unreinforced_context-stale"
+        ],
+        "top1_hit": true
+      }
+    },
+    "long_term_experience": {
+      "A": {
+        "top1": "long_term_experience-noise",
+        "retrieved": [
+          "long_term_experience-noise",
+          "long_term_experience-noise2",
+          "long_term_experience-true"
+        ],
+        "top1_hit": false
+      },
+      "B": {
+        "top1": "long_term_experience-true",
+        "retrieved": [
+          "long_term_experience-true",
+          "long_term_experience-noise2",
+          "long_term_experience-noise"
+        ],
+        "top1_hit": true
+      },
+      "C": {
+        "top1": "long_term_experience-true",
+        "retrieved": [
+          "long_term_experience-true",
+          "long_term_experience-noise2",
+          "long_term_experience-noise"
+        ],
+        "top1_hit": true
+      }
+    }
+  },
+  "details": {
+    "A": {
+      "temporary_context": {
+        "query": "temporary desk location",
+        "relevant": [
+          "temporary_context-current"
+        ],
+        "retrieved": [
+          "temporary_context-current",
+          "temporary_context-noise",
+          "temporary_context-stale"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "open_loop": {
+        "query": "passport renewal deadline",
+        "relevant": [
+          "open_loop-active"
+        ],
+        "retrieved": [
+          "open_loop-active",
+          "open_loop-noise",
+          "open_loop-closed"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "episodic": {
+        "query": "train station incident",
+        "relevant": [
+          "episodic-recent"
+        ],
+        "retrieved": [
+          "episodic-recent",
+          "episodic-noise",
+          "episodic-old"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "semantic_update": {
+        "query": "project codename",
+        "relevant": [
+          "semantic_update-current"
+        ],
+        "retrieved": [
+          "semantic_update-current",
+          "semantic_update-noise",
+          "semantic_update-obsolete"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "preference_update": {
+        "query": "coffee preference",
+        "relevant": [
+          "preference_update-current"
+        ],
+        "retrieved": [
+          "preference_update-current",
+          "preference_update-old",
+          "preference_update-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "stable_fact": {
+        "query": "birth city",
+        "relevant": [
+          "stable_fact-true"
+        ],
+        "retrieved": [
+          "stable_fact-noise",
+          "stable_fact-noise2",
+          "stable_fact-true"
+        ],
+        "hits": 1,
+        "precision_at_1": 0.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 3,
+        "reciprocal_rank": 0.3333333333333333,
+        "top1_hit": false
+      },
+      "stable_preference": {
+        "query": "preferred writing language",
+        "relevant": [
+          "stable_preference-true"
+        ],
+        "retrieved": [
+          "stable_preference-true",
+          "stable_preference-noise",
+          "stable_preference-noise2"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "principle": {
+        "query": "privacy principle",
+        "relevant": [
+          "principle-true"
+        ],
+        "retrieved": [
+          "principle-true",
+          "principle-noise",
+          "principle-noise2"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "reinforced_fact": {
+        "query": "garden gate code",
+        "relevant": [
+          "reinforced_fact-reinforced"
+        ],
+        "retrieved": [
+          "reinforced_fact-new_noise",
+          "reinforced_fact-reinforced",
+          "reinforced_fact-old_noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 0.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 2,
+        "reciprocal_rank": 0.5,
+        "top1_hit": false
+      },
+      "unreinforced_context": {
+        "query": "delivery address context",
+        "relevant": [
+          "unreinforced_context-current"
+        ],
+        "retrieved": [
+          "unreinforced_context-current",
+          "unreinforced_context-noise",
+          "unreinforced_context-stale"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "long_term_experience": {
+        "query": "mountain trip memory",
+        "relevant": [
+          "long_term_experience-true"
+        ],
+        "retrieved": [
+          "long_term_experience-noise",
+          "long_term_experience-noise2",
+          "long_term_experience-true"
+        ],
+        "hits": 1,
+        "precision_at_1": 0.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 3,
+        "reciprocal_rank": 0.3333333333333333,
+        "top1_hit": false
+      }
+    },
+    "B": {
+      "temporary_context": {
+        "query": "temporary desk location",
+        "relevant": [
+          "temporary_context-current"
+        ],
+        "retrieved": [
+          "temporary_context-current",
+          "temporary_context-noise",
+          "temporary_context-stale"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "open_loop": {
+        "query": "passport renewal deadline",
+        "relevant": [
+          "open_loop-active"
+        ],
+        "retrieved": [
+          "open_loop-active",
+          "open_loop-closed",
+          "open_loop-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "episodic": {
+        "query": "train station incident",
+        "relevant": [
+          "episodic-recent"
+        ],
+        "retrieved": [
+          "episodic-recent",
+          "episodic-old",
+          "episodic-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "semantic_update": {
+        "query": "project codename",
+        "relevant": [
+          "semantic_update-current"
+        ],
+        "retrieved": [
+          "semantic_update-current",
+          "semantic_update-obsolete",
+          "semantic_update-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "preference_update": {
+        "query": "coffee preference",
+        "relevant": [
+          "preference_update-current"
+        ],
+        "retrieved": [
+          "preference_update-current",
+          "preference_update-old",
+          "preference_update-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "stable_fact": {
+        "query": "birth city",
+        "relevant": [
+          "stable_fact-true"
+        ],
+        "retrieved": [
+          "stable_fact-true",
+          "stable_fact-noise2",
+          "stable_fact-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "stable_preference": {
+        "query": "preferred writing language",
+        "relevant": [
+          "stable_preference-true"
+        ],
+        "retrieved": [
+          "stable_preference-true",
+          "stable_preference-noise",
+          "stable_preference-noise2"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "principle": {
+        "query": "privacy principle",
+        "relevant": [
+          "principle-true"
+        ],
+        "retrieved": [
+          "principle-true",
+          "principle-noise",
+          "principle-noise2"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "reinforced_fact": {
+        "query": "garden gate code",
+        "relevant": [
+          "reinforced_fact-reinforced"
+        ],
+        "retrieved": [
+          "reinforced_fact-new_noise",
+          "reinforced_fact-reinforced",
+          "reinforced_fact-old_noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 0.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 2,
+        "reciprocal_rank": 0.5,
+        "top1_hit": false
+      },
+      "unreinforced_context": {
+        "query": "delivery address context",
+        "relevant": [
+          "unreinforced_context-current"
+        ],
+        "retrieved": [
+          "unreinforced_context-current",
+          "unreinforced_context-noise",
+          "unreinforced_context-stale"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "long_term_experience": {
+        "query": "mountain trip memory",
+        "relevant": [
+          "long_term_experience-true"
+        ],
+        "retrieved": [
+          "long_term_experience-true",
+          "long_term_experience-noise2",
+          "long_term_experience-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      }
+    },
+    "C": {
+      "temporary_context": {
+        "query": "temporary desk location",
+        "relevant": [
+          "temporary_context-current"
+        ],
+        "retrieved": [
+          "temporary_context-current",
+          "temporary_context-noise",
+          "temporary_context-stale"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "open_loop": {
+        "query": "passport renewal deadline",
+        "relevant": [
+          "open_loop-active"
+        ],
+        "retrieved": [
+          "open_loop-active",
+          "open_loop-closed",
+          "open_loop-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "episodic": {
+        "query": "train station incident",
+        "relevant": [
+          "episodic-recent"
+        ],
+        "retrieved": [
+          "episodic-recent",
+          "episodic-old",
+          "episodic-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "semantic_update": {
+        "query": "project codename",
+        "relevant": [
+          "semantic_update-current"
+        ],
+        "retrieved": [
+          "semantic_update-current",
+          "semantic_update-obsolete",
+          "semantic_update-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "preference_update": {
+        "query": "coffee preference",
+        "relevant": [
+          "preference_update-current"
+        ],
+        "retrieved": [
+          "preference_update-current",
+          "preference_update-old",
+          "preference_update-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "stable_fact": {
+        "query": "birth city",
+        "relevant": [
+          "stable_fact-true"
+        ],
+        "retrieved": [
+          "stable_fact-true",
+          "stable_fact-noise2",
+          "stable_fact-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "stable_preference": {
+        "query": "preferred writing language",
+        "relevant": [
+          "stable_preference-true"
+        ],
+        "retrieved": [
+          "stable_preference-true",
+          "stable_preference-noise",
+          "stable_preference-noise2"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "principle": {
+        "query": "privacy principle",
+        "relevant": [
+          "principle-true"
+        ],
+        "retrieved": [
+          "principle-true",
+          "principle-noise",
+          "principle-noise2"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "reinforced_fact": {
+        "query": "garden gate code",
+        "relevant": [
+          "reinforced_fact-reinforced"
+        ],
+        "retrieved": [
+          "reinforced_fact-reinforced",
+          "reinforced_fact-new_noise",
+          "reinforced_fact-old_noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "unreinforced_context": {
+        "query": "delivery address context",
+        "relevant": [
+          "unreinforced_context-current"
+        ],
+        "retrieved": [
+          "unreinforced_context-current",
+          "unreinforced_context-noise",
+          "unreinforced_context-stale"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      },
+      "long_term_experience": {
+        "query": "mountain trip memory",
+        "relevant": [
+          "long_term_experience-true"
+        ],
+        "retrieved": [
+          "long_term_experience-true",
+          "long_term_experience-noise2",
+          "long_term_experience-noise"
+        ],
+        "hits": 1,
+        "precision_at_1": 1.0,
+        "recall_at_3": 1.0,
+        "first_relevant_rank": 1,
+        "reciprocal_rank": 1.0,
+        "top1_hit": true
+      }
+    }
+  },
+  "limitations": [
+    "Synthetic, hand-authored corpus and answer keys; not a representative owner memory corpus.",
+    "All arms use real MemoryVault.search() and isolated SQLite databases, but B/C replace only the instance _decay scorer.",
+    "Exact lexical matches remain retrievable by design; recall@3 is expected to be high because each query has three lexical candidates. Top-1 accuracy and MRR are the discriminating ranking metrics.",
+    "The category-to-kind mapping and half-lives are provisional hypotheses, not approved production policy.",
+    "The reinforcement rule is an experimental scoring bonus and does not change created_at or last_recall.",
+    "No LLM, user database, network, or production source mutation is involved."
+  ]
+}

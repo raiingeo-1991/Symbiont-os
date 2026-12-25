@@ -116,6 +116,86 @@ def causal(ctx: Context) -> List[Insight]:
     return _cap(out)
 
 
+def causal_evidence(ctx: Context) -> List[Insight]:
+    """Оценивает независимость причинных маршрутов без языковой модели.
+
+    Одна цепочка остаётся вопросом для проверки. Гипотеза о транзитивном
+    влиянии предлагается только когда найдены два простых маршрута с
+    непересекающимися корневыми источниками. Собственный вывод не становится
+    доказательством: здесь используются только roots исходных связей.
+    """
+    v, out = ctx.view, []
+    for start in _foci(ctx):
+        by_end = {}
+        # (nodes, link_ids, roots)
+        frontier = [(start, (start,), (), frozenset())]
+        for _depth in range(MAX_DEPTH):
+            nxt = []
+            for node, nodes, link_ids, roots in frontier:
+                for edge in sorted(v.effects_of(node), key=lambda x: x.link_id):
+                    target = edge.b
+                    if target in nodes:
+                        continue
+                    new_nodes = nodes + (target,)
+                    new_links = link_ids + (edge.link_id,)
+                    new_roots = roots | frozenset(edge.roots)
+                    nxt.append((target, new_nodes, new_links, new_roots))
+                    if len(new_links) >= 2:
+                        by_end.setdefault(target, []).append((new_nodes, new_links, new_roots))
+            frontier = nxt
+
+        for target, paths in sorted(by_end.items()):
+            # Уже записанная прямая связь должна проверяться отдельно,
+            # а не порождать дублирующую транзитивную гипотезу.
+            if any(edge.causal and edge.a == start and edge.b == target
+                   for edge in v.links.values()):
+                continue
+            # Убираем дубликаты маршрутов, сохраняя порядок.
+            unique = {}
+            for nodes, link_ids, roots in paths:
+                unique[tuple(link_ids)] = (nodes, link_ids, roots)
+            paths = list(unique.values())
+            independent = None
+            for i, first in enumerate(paths):
+                if not first[2]:
+                    continue
+                for second in paths[i + 1:]:
+                    if second[2] and first[2].isdisjoint(second[2]):
+                        independent = (first, second)
+                        break
+                if independent:
+                    break
+
+            all_links = tuple(dict.fromkeys(lid for _, lids, _ in paths for lid in lids))
+            if independent:
+                first, second = independent
+                roots_a = ", ".join(sorted(first[2]))
+                roots_b = ", ".join(sorted(second[2]))
+                out.append(Insight(
+                    "causal_evidence", "hypothesis",
+                    f"Влияние «{v.name(start)}» на «{v.name(target)}» поддерживают "
+                    "два причинных маршрута с независимыми корневыми источниками",
+                    (start, target), all_links, (start, target), causal=True,
+                    basis=f"маршруты: {' → '.join(v.name(x) for x in first[0])}; "
+                          f"{' → '.join(v.name(x) for x in second[0])}; "
+                          f"корни не пересекаются ({roots_a}) / ({roots_b})",
+                ))
+            else:
+                has_overlap = any(
+                    a[2] and b[2] and not a[2].isdisjoint(b[2])
+                    for i, a in enumerate(paths) for b in paths[i + 1:]
+                )
+                reason = ("несколько маршрутов зависят от общего корневого источника"
+                          if has_overlap else
+                          "независимое подтверждение причинного маршрута пока не найдено")
+                out.append(Insight(
+                    "causal_evidence", "question",
+                    f"Проверить влияние «{v.name(start)}» на «{v.name(target)}»: {reason}",
+                    (start, target), all_links, basis=reason,
+                ))
+    return _cap(out)
+
+
 def backward(ctx: Context) -> List[Insight]:
     """Обратный анализ: от результата к возможным причинам."""
     v, out = ctx.view, []
@@ -282,6 +362,9 @@ def llm_proposer(ctx: Context) -> List[Insight]:
 BUILTIN: Tuple[Strategy, ...] = (
     Strategy("associative", "Ассоциативное", "общий сосед двух понятий", associative, proposes_links=True),
     Strategy("causal", "Причинно-следственное", "цепочки причин A→B→C", causal, proposes_links=True),
+    Strategy("causal_evidence", "Проверка причинных оснований",
+             "независимость корневых источников на альтернативных причинных маршрутах",
+             causal_evidence, proposes_links=True),
     Strategy("analogy", "Аналогии", "похожие понятия делят связи", analogy, proposes_links=True),
     Strategy("patterns", "Поиск закономерностей", "повторения без подтверждения", patterns),
     Strategy("contradictions", "Проверка противоречий", "оспоренные связи и расходящиеся описания", contradictions),

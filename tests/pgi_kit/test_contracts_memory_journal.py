@@ -265,3 +265,55 @@ def test_observed_delays_feed_a_baseline():
     delays = probe(v, j, w=None).observed_delays()
     t = baseline_threshold(delays, unit="seconds", multiplier=10)
     assert t.value == pytest.approx(0.5)
+
+def test_duplicate_receipts_are_reported_without_selecting_one():
+    v, j = FakeVault(), FakeJournal()
+    v.memory("m1", 0)
+
+    v.db.execute(
+        "INSERT INTO journal_outbox VALUES (?, 'memory.created', ?, ?, ?)",
+        (
+            "receipt-2",
+            json.dumps({"memory_id": "m1"}),
+            iso(0.01),
+            0,
+        ),
+    )
+    v.db.commit()
+    j.event("m1", 0.02)
+
+    before = v.db.total_changes
+    r = probe(v, j).check(now=T0 + timedelta(seconds=10), include_pass=True)
+    f = by_id(r)["m1"]
+
+    assert f["status"] == "DEVIATION"
+    assert f["reason"] == "DUPLICATE_RECEIPTS"
+    assert sorted(f["evidence"]["outbox_ids"]) == ["m1", "receipt-2"]
+    assert f["acknowledged"] is False
+    assert f["acknowledged_receipts"] == 1
+    assert f["pending_receipts"] == 1
+    assert r["receipts_checked"] == 2
+    assert r["delay_summary"]["samples"] == 0
+    assert r["action"] == "NONE"
+    assert f["event_count"] == 1
+    assert v.db.total_changes == before
+    assert j.appended is False
+
+
+def test_duplicate_receipts_still_establish_contract_start():
+    v, j = FakeVault(), FakeJournal()
+    v.memory("m1", 0)
+    v.db.execute(
+        "INSERT INTO journal_outbox VALUES (?, 'memory.created', ?, ?, ?)",
+        ("receipt-2", json.dumps({"memory_id": "m1"}), iso(0.01), 1),
+    )
+    v.db.commit()
+    v.memory("m2", 5, receipt=False)
+
+    r = probe(v, j).check(now=T0 + timedelta(seconds=10), include_pass=True)
+    findings = by_id(r)
+
+    assert r["contract_start"] == iso(0)
+    assert findings["m1"]["reason"] == "DUPLICATE_RECEIPTS"
+    assert findings["m2"]["reason"] == "RECORD_BYPASSED_OUTBOX_EVENT_MISSING"
+    assert findings["m2"]["status"] == "SUSPECTED"

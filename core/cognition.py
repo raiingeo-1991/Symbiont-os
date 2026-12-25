@@ -70,6 +70,7 @@ class CognitiveEngine:
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
         self._sce_lines = None
+        self._sce_hypotheses = None
         self.sce = None   # SCE подключает ядро; без него разговор работает как раньше
         self.forget_records = None          # удаляет записи; тоже подключает ядро
         self._to_forget = None              # (вопрос «удалить?», что под какими номерами)
@@ -93,6 +94,176 @@ class CognitiveEngine:
         try:
             return dialogue.context_for(request)
         except Exception:
+            return []
+
+    def _sce_deep_assist(self, request):
+        """Run a bounded SCE exploration for an explicit deep-thinking request.
+
+        ContextBus supplies the work direction; SCE supplies graph-based
+        hypotheses. Results remain hypotheses and never become Core facts.
+        """
+        if not self.DEEP_REQUEST.match(str(request or "")):
+            return []
+        sce = getattr(self, "sce", None)
+        if sce is None:
+            return []
+
+        try:
+            # Refresh the SCE knowledge view from the canonical Vault snapshot.
+            # The observer is read-only against MemoryVault and idempotent.
+            if getattr(sce, "memory_path", None) is not None:
+                sce.observe()
+
+            dialogue = getattr(sce, "dialogue", None)
+            if dialogue is None:
+                return []
+
+            snapshot = self.context.snapshot() if self.context is not None else {}
+            view = sce.view()
+            scores = {}
+
+            def collect(text, priority):
+                if not text:
+                    return
+                try:
+                    concept_ids = dialogue.concepts_in(str(text))
+                except Exception:
+                    concept_ids = []
+                for concept_id in concept_ids:
+                    scores[concept_id] = max(scores.get(concept_id, 0), priority)
+
+            # The explicit request wins. Restored goals and open loops are
+            # fallback focus hints, not new objectives invented by SCE.
+            collect(request, 100)
+            collect(snapshot.get("next_step"), 60)
+            for item in (snapshot.get("open_loops") or [])[:8]:
+                collect(item, 50)
+            for item in (snapshot.get("goal") or [])[:6]:
+                collect(item, 40)
+            for item in (snapshot.get("project") or [])[:4]:
+                collect(item, 20)
+
+            if not scores:
+                return []
+
+            focus = sorted(
+                scores,
+                key=lambda cid: (
+                    -scores[cid],
+                    -len(view.links_of(cid)),
+                    view.name(cid).lower(),
+                    cid,
+                ),
+            )[0]
+
+            # Select methods only when the graph contains the evidence they need.
+            # An empty strategy run consumes budget but cannot improve the answer.
+            focus_links = view.links_of(focus, usable_only=False)
+            has_conflict = any(link.status == "CONFLICT" for link in focus_links)
+            has_single_root_repeat = any(
+                link.observations >= 2 and len(link.roots) == 1 for link in focus_links
+            )
+            has_repeated_weak = any(
+                link.observations >= 2 and not link.established for link in focus_links
+            )
+            has_causal_out = any(link.causal and link.a == focus for link in focus_links)
+            has_causal_in = any(link.causal and link.b == focus for link in focus_links)
+            strategy_sequence = []
+
+            # Adaptive routing: each evidence gap is considered independently.
+            # A contradiction must not suppress a separate causal investigation.
+            if has_conflict:
+                strategy_sequence.append("contradictions")
+            if has_single_root_repeat:
+                strategy_sequence.append("assumptions")
+            if has_repeated_weak:
+                strategy_sequence.append("patterns")
+
+            if has_causal_out:
+                outgoing = view.effects_of(focus)
+                two_hop_targets = {}
+                for first in outgoing:
+                    for second in view.effects_of(first.b):
+                        if second.b != focus and second.b != first.b:
+                            two_hop_targets.setdefault(second.b, set()).add(first.b)
+                has_causal_chain = bool(two_hop_targets)
+                has_alternative_causal_paths = any(len(mids) >= 2 for mids in two_hop_targets.values())
+                if has_alternative_causal_paths and sce.strategies.is_active("causal_evidence"):
+                    strategy_sequence.append("causal_evidence")
+                else:
+                    strategy_sequence.append("causal" if has_causal_chain else "thought_experiment")
+
+            # A focus can have both causes and effects. Explore both directions.
+            if has_causal_in:
+                strategy_sequence.append("backward")
+
+            # Associative exploration requires a real two-hop path through
+            # independently supported, usable links, not merely two direct edges.
+            has_two_hop_association = False
+            for first in focus_links:
+                if first.causal or not first.usable or len(first.roots) < 2:
+                    continue
+                middle = first.b if first.a == focus else first.a
+                for second in view.links_of(middle, usable_only=True):
+                    if second.causal or len(second.roots) < 2:
+                        continue
+                    other = second.b if second.a == middle else second.a
+                    if other != focus and not view.connected(focus, other):
+                        has_two_hop_association = True
+                        break
+                if has_two_hop_association:
+                    break
+            if has_two_hop_association:
+                strategy_sequence.append("associative")
+
+            # Stable priority order, no duplicate strategies, strict SCE budget.
+            strategy_sequence = list(dict.fromkeys(strategy_sequence))[:3]
+
+            thoughts = []
+            executed_strategies = []
+            for strategy_name in strategy_sequence:
+                if not sce.strategies.is_active(strategy_name):
+                    continue
+                if sce.budget_left() <= 0:
+                    break
+                executed_strategies.append(strategy_name)
+                thoughts.extend(sce.think(
+                    steps=1,
+                    background=False,
+                    focus=focus,
+                    strategy=strategy_name,
+                ))
+
+            result = []
+            for thought in thoughts or []:
+                insights = [str(value).strip() for value in getattr(thought, "insights", []) if str(value).strip()]
+                if insights:
+                    result.append({
+                        "strategy": str(getattr(thought, "strategy", "SCE")),
+                        "focus": str(getattr(thought, "focus_name", view.name(focus))),
+                        "insights": insights[:4],
+                    })
+
+            if result:
+                try:
+                    self.journal.append("cognition.sce_hybrid_assist", {
+                        "focus": focus,
+                        "steps": len(thoughts or []),
+                        "strategies": executed_strategies,
+                        "productive_strategies": [item["strategy"] for item in result],
+                        "insights": sum(len(item["insights"]) for item in result),
+                        "authority": "hypothesis_only",
+                    })
+                except Exception:
+                    pass
+            return result
+        except Exception as exc:
+            try:
+                self.journal.append("cognition.sce_hybrid_assist_failed", {
+                    "error_type": type(exc).__name__,
+                })
+            except Exception:
+                pass
             return []
 
     def _semantic_extract(self, records):
@@ -585,6 +756,55 @@ class CognitiveEngine:
         if sure and asks:           # на рассказ проверять нечего: он только что это сказал
             parts.append("Надёжность знаний по теме (оценка SCE). Передай честно, что подтверждено, что известно "
                          "только с его слов, что оспорено:\n" + "\n".join(f"- {line}" for line in sure))
+
+        # ContextBus is a reconstructed working snapshot, not another memory
+        # store. Feed its compact state to the synthesizer as continuity context.
+        snapshot = self.context.snapshot() if self.context is not None else {}
+        context_labels = {
+            "project": "Проект",
+            "goal": "Цели",
+            "open_loops": "Открытые задачи",
+            "principles": "Принципы",
+            "constraints": "Ограничения",
+            "preferences": "Предпочтения",
+            "recent_work": "Недавняя работа",
+        }
+        context_lines = []
+        for key, label in context_labels.items():
+            values = snapshot.get(key) or []
+            if not isinstance(values, (list, tuple)):
+                values = [values]
+            clean = []
+            for value in values:
+                if isinstance(value, dict):
+                    value = value.get("text", "")
+                value = " ".join(str(value or "").split())
+                if value and value not in clean:
+                    clean.append(value[:180])
+                if len(clean) >= 3:
+                    break
+            if clean:
+                context_lines.append(f"{label}: " + " | ".join(clean))
+        next_step = " ".join(str(snapshot.get("next_step") or "").split())
+        if next_step and not any(next_step[:80] in line for line in context_lines):
+            context_lines.append("Следующий шаг: " + next_step[:180])
+        if context_lines:
+            parts.append(
+                "Восстановленный контекст текущей работы (ориентир, не новые факты):\n"
+                + "\n".join(context_lines)
+            )
+
+        hypotheses, self._sce_hypotheses = getattr(self, "_sce_hypotheses", None) or [], None
+        if hypotheses:
+            lines = []
+            for item in hypotheses:
+                for insight in item["insights"]:
+                    lines.append(f"- [{item['strategy']}; фокус: {item['focus']}] {insight}")
+            parts.append(
+                "Исследовательские гипотезы SCE. Это НЕ факты и НЕ доказательства. "
+                "Используй их только как варианты для проверки; укажи неопределённость "
+                "и не превращай их в утверждения:\n" + "\n".join(lines)
+            )
         about = self._owner_prompt(request)
         if about:
             parts.append("О себе он говорил («чего делать нельзя» — граница, её ты не переходишь):\n" + about)
@@ -1268,6 +1488,8 @@ class CognitiveEngine:
             response = rule_note + ("\n\n" + response if response else "")
             source = "local_reasoning"
 
+        sce_hypotheses = [] if response else self._sce_deep_assist(request)
+        self._sce_hypotheses = sce_hypotheses
         sce_lines = [] if response else self._sce_context(request)
         if not response and self.llm is not None and self.llm.is_available():
             self._sce_lines = sce_lines
@@ -1287,12 +1509,31 @@ class CognitiveEngine:
         if not response:
             response = self._local(request, owner_memories, guesses)
             source = "local"
+            if self.DEEP_REQUEST.match(str(request)) and response == "Запомнил.":
+                if sce_hypotheses:
+                    response = "Провёл ограниченный разбор по сохранённым данным. Ниже — гипотезы для проверки."
+                else:
+                    response = (
+                        "Пока недостаточно связанных данных, чтобы выдвинуть полезные гипотезы. "
+                        "Нужны дополнительные наблюдения или связи."
+                    )
             asked = (local_reasoning_engine is not None
                      and local_reasoning_engine.is_question(request))
             if sce_lines and asked:
                 response += ("\n\nЧто я об этом знаю и насколько надёжно:\n"
                              + "\n".join(f"• {line}" for line in sce_lines))
+            if sce_hypotheses:
+                lines = [
+                    f"• [{item['strategy']}; фокус: {item['focus']}] {insight}"
+                    for item in sce_hypotheses
+                    for insight in item["insights"]
+                ]
+                response += (
+                    "\n\nГипотезы SCE для проверки (не подтверждённые факты):\n"
+                    + "\n".join(lines)
+                )
         self._sce_lines = None
+        self._sce_hypotheses = None
 
         # CD-09: без модели — коротко откликнуться на названное чувство, словами владельца.
         if source == "local":

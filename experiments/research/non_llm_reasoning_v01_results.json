@@ -1,0 +1,812 @@
+{
+  "cases": [
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p0-2) / (p0-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p1-2) / (p1-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p2-2) / (p2-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p3-2) / (p3-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p4-2) / (p4-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p5-2) / (p5-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p6-2) / (p6-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p7-2) / (p7-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p8-2) / (p8-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p9-2) / (p9-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p10-2) / (p10-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p11-2) / (p11-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p12-2) / (p12-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p13-2) / (p13-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p14-2) / (p14-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p15-2) / (p15-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p16-2) / (p16-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p17-2) / (p17-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p18-2) / (p18-1)"
+    },
+    {
+      "case": "independent_routes",
+      "expected": "independent",
+      "predicted": "independent",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "hypothesis",
+      "candidate_basis": "маршруты: A → C → D; A → B → D; корни не пересекаются (p19-2) / (p19-1)"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "shared_source_routes",
+      "expected": "shared_source",
+      "predicted": "shared_source",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "несколько маршрутов зависят от общего корневого источника"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "single_route",
+      "expected": "single_route",
+      "predicted": "single_route",
+      "baseline_transitive_hypothesis": true,
+      "candidate_kind": "question",
+      "candidate_basis": "независимое подтверждение причинного маршрута пока не найдено"
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "no_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    },
+    {
+      "case": "conflicted_route",
+      "expected": "none",
+      "predicted": "none",
+      "baseline_transitive_hypothesis": false,
+      "candidate_kind": "none",
+      "candidate_basis": ""
+    }
+  ],
+  "summary": {
+    "total": 100,
+    "correct": 100,
+    "accuracy": 1.0,
+    "baseline_transitive_hypotheses": 60,
+    "baseline_unqualified_hypotheses_on_non_independent_cases": 40,
+    "llm_calls": 0
+  }
+}

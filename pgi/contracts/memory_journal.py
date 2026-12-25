@@ -133,7 +133,7 @@ class MemoryJournalProbe:
         expected = self.contract.expected_event_type
         key = self.contract.correlation_key
 
-        receipts = {}
+        receipt_groups = defaultdict(list)
         bad_receipts = []
         for outbox_id, event_type, payload, created_at, delivered in outbox_rows:
             if event_type != expected:
@@ -146,11 +146,23 @@ class MemoryJournalProbe:
             if not record_id:
                 bad_receipts.append(outbox_id)
                 continue
-            receipts[record_id] = {
+            receipt_groups[record_id].append({
                 "outbox_id": outbox_id,
                 "created_at": created_at,
                 "delivered": bool(delivered),
-            }
+            })
+
+        # Ambiguous groups are excluded from normal timing analysis.
+        receipts = {
+            record_id: group[0]
+            for record_id, group in receipt_groups.items()
+            if len(group) == 1
+        }
+        duplicate_receipts = {
+            record_id: group
+            for record_id, group in receipt_groups.items()
+            if len(group) > 1
+        }
 
         journal_events = defaultdict(list)
         forgotten = {
@@ -174,6 +186,7 @@ class MemoryJournalProbe:
         return {
             "memories": dict(memories),
             "receipts": receipts,
+            "duplicate_receipts": duplicate_receipts,
             "bad_receipts": bad_receipts,
             "events": journal_events,
             "forgotten": forgotten,
@@ -205,7 +218,13 @@ class MemoryJournalProbe:
                     "reason": "JOURNAL_INTEGRITY_FAILED", "counts": {}, "findings": []}
 
         memories, receipts, events = data["memories"], data["receipts"], data["events"]
-        receipt_times = [t for t in (_parse_time(r["created_at"]) for r in receipts.values()) if t]
+        duplicate_receipts = data["duplicate_receipts"]
+        all_receipts = list(receipts.values())
+        for group in duplicate_receipts.values():
+            all_receipts.extend(group)
+        receipt_times = [
+            t for t in (_parse_time(r["created_at"]) for r in all_receipts) if t
+        ]
         contract_start = min(receipt_times) if receipt_times else None
 
         findings = []
@@ -217,6 +236,25 @@ class MemoryJournalProbe:
             found = events.get(record_id, [])
             receipt = receipts.get(record_id)
             evidence = {"event_ids": [e.get("event_id") for e in found]}
+
+            duplicates = duplicate_receipts.get(record_id)
+            if duplicates:
+                evidence["outbox_ids"] = sorted(
+                    item["outbox_id"] for item in duplicates
+                )
+                acknowledged_count = sum(item["delivered"] for item in duplicates)
+                add(
+                    record_id,
+                    TransitionStatus.DEVIATION,
+                    "DUPLICATE_RECEIPTS",
+                    acknowledged=acknowledged_count == len(duplicates),
+                    acknowledged_receipts=acknowledged_count,
+                    pending_receipts=len(duplicates) - acknowledged_count,
+                    event_present=bool(found),
+                    event_count=len(found),
+                    evidence=evidence,
+                )
+                continue
 
             if receipt is None:
                 created = _parse_time(created_at)
@@ -322,7 +360,10 @@ class MemoryJournalProbe:
             "status": status.value,
             "counts": dict(counts),
             "records_checked": len(memories),
-            "receipts_checked": len(receipts),
+            "receipts_checked": (
+                len(receipts)
+                + sum(len(group) for group in duplicate_receipts.values())
+            ),
             "contract_start": contract_start.isoformat() if contract_start else None,
             "delay_summary": {
                 "samples": len(delays),

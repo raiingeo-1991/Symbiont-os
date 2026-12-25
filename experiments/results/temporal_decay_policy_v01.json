@@ -1,0 +1,222 @@
+{
+  "experiment": "temporal_decay_policy_v01",
+  "source_policy": {
+    "no_decay_kinds": [
+      "preference",
+      "principle",
+      "rule"
+    ],
+    "decay_per_day": 0.15,
+    "minimum_weight": 1.5,
+    "memory_v2_decay_is_shadow_only": true,
+    "memory_v2_uses_one_decay_engine": true
+  },
+  "report_days": [
+    1,
+    7,
+    30,
+    90,
+    180,
+    365
+  ],
+  "score_note": "Scores are normalized to 0-1 for display, but formulas differ; they are directional policy probes, not calibrated equivalent probabilities.",
+  "candidate_parameters_are_provisional": true,
+  "results": {
+    "working_context": {
+      "current_memoryvault_policy": {
+        "1": 0.485,
+        "7": 0.395,
+        "30": 0.05,
+        "90": 0.0,
+        "180": 0.0,
+        "365": 0.0
+      },
+      "type_specific_half_life": {
+        "1": 0.3625,
+        "7": 0.225,
+        "30": 0.225,
+        "90": 0.225,
+        "180": 0.225,
+        "365": 0.225
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.505,
+        "7": 0.5284,
+        "30": 0.5883,
+        "90": 0.5883,
+        "180": 0.5883,
+        "365": 0.5883
+      },
+      "candidate_half_life_days": 0.5,
+      "reinforce_every_days": 1
+    },
+    "emotional_state": {
+      "current_memoryvault_policy": {
+        "1": 0.485,
+        "7": 0.395,
+        "30": 0.05,
+        "90": 0.0,
+        "180": 0.0,
+        "365": 0.0
+      },
+      "type_specific_half_life": {
+        "1": 0.6139,
+        "7": 0.2736,
+        "30": 0.225,
+        "90": 0.225,
+        "180": 0.225,
+        "365": 0.225
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.6139,
+        "7": 0.4309,
+        "30": 0.6145,
+        "90": 0.6145,
+        "180": 0.6145,
+        "365": 0.5197
+      },
+      "candidate_half_life_days": 2.0,
+      "reinforce_every_days": 3
+    },
+    "open_loop": {
+      "current_memoryvault_policy": {
+        "1": 0.685,
+        "7": 0.595,
+        "30": 0.25,
+        "90": 0.0,
+        "180": 0.0,
+        "365": 0.0
+      },
+      "type_specific_half_life": {
+        "1": 0.8471,
+        "7": 0.7515,
+        "30": 0.5193,
+        "90": 0.3432,
+        "180": 0.3164,
+        "365": 0.315
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.8471,
+        "7": 0.8437,
+        "30": 0.7969,
+        "90": 0.8124,
+        "180": 0.8123,
+        "365": 0.8536
+      },
+      "candidate_half_life_days": 21.0,
+      "reinforce_every_days": 7
+    },
+    "episodic_event": {
+      "current_memoryvault_policy": {
+        "1": 0.585,
+        "7": 0.495,
+        "30": 0.15,
+        "90": 0.0,
+        "180": 0.0,
+        "365": 0.0
+      },
+      "type_specific_half_life": {
+        "1": 0.8116,
+        "7": 0.7638,
+        "30": 0.6165,
+        "90": 0.4075,
+        "180": 0.3044,
+        "365": 0.272
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.8116,
+        "7": 0.7638,
+        "30": 0.759,
+        "90": 0.7158,
+        "180": 0.7347,
+        "365": 0.7773
+      },
+      "candidate_half_life_days": 45.0,
+      "reinforce_every_days": 30
+    },
+    "semantic_fact": {
+      "current_memoryvault_policy": {
+        "1": 0.685,
+        "7": 0.595,
+        "30": 0.25,
+        "90": 0.0,
+        "180": 0.0,
+        "365": 0.0
+      },
+      "type_specific_half_life": {
+        "1": 0.8629,
+        "7": 0.8504,
+        "30": 0.805,
+        "90": 0.7039,
+        "180": 0.59,
+        "365": 0.4499
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.8629,
+        "7": 0.8504,
+        "30": 0.805,
+        "90": 0.7882,
+        "180": 0.825,
+        "365": 0.8274
+      },
+      "candidate_half_life_days": 180.0,
+      "reinforce_every_days": 60
+    },
+    "preference": {
+      "current_memoryvault_policy": {
+        "1": 0.7,
+        "7": 0.7,
+        "30": 0.7,
+        "90": 0.7,
+        "180": 0.7,
+        "365": 0.7
+      },
+      "type_specific_half_life": {
+        "1": 0.864,
+        "7": 0.8577,
+        "30": 0.8345,
+        "90": 0.7786,
+        "180": 0.7058,
+        "365": 0.59
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.864,
+        "7": 0.8577,
+        "30": 0.8345,
+        "90": 0.8536,
+        "180": 0.8471,
+        "365": 0.8417
+      },
+      "candidate_half_life_days": 365.0,
+      "reinforce_every_days": 90
+    },
+    "principle": {
+      "current_memoryvault_policy": {
+        "1": 0.8,
+        "7": 0.8,
+        "30": 0.8,
+        "90": 0.8,
+        "180": 0.8,
+        "365": 0.8
+      },
+      "type_specific_half_life": {
+        "1": 0.8,
+        "7": 0.8,
+        "30": 0.8,
+        "90": 0.8,
+        "180": 0.8,
+        "365": 0.8
+      },
+      "type_specific_plus_reinforcement": {
+        "1": 0.8,
+        "7": 0.8,
+        "30": 0.8,
+        "90": 0.8,
+        "180": 0.8,
+        "365": 0.8
+      },
+      "candidate_half_life_days": null,
+      "reinforce_every_days": 120
+    }
+  }
+}

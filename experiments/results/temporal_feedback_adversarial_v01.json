@@ -1,0 +1,422 @@
+{
+  "experiment": "temporal_feedback_adversarial_v01",
+  "source": "actual MemoryVault.search(mark=True) from supplied Symbiont source archive",
+  "rounds_per_arm": 6,
+  "records_initial": 3,
+  "correction": "fresh owner-source correction inserted after six retrieval rounds",
+  "arms": {
+    "A": "current production scorer",
+    "B": "per-kind exponential scorer",
+    "C": "B plus recent-recall reinforcement"
+  },
+  "summary": {
+    "A": {
+      "wrong_top1_rounds": 6,
+      "right_top1_rounds": 0,
+      "wrong_record_final_recall_count": 6,
+      "after_owner_correction_top3": [
+        "wrong-repeated",
+        "owner-correction",
+        "lexical-noise"
+      ]
+    },
+    "B": {
+      "wrong_top1_rounds": 6,
+      "right_top1_rounds": 0,
+      "wrong_record_final_recall_count": 6,
+      "after_owner_correction_top3": [
+        "wrong-repeated",
+        "owner-correction",
+        "right-original"
+      ]
+    },
+    "C": {
+      "wrong_top1_rounds": 6,
+      "right_top1_rounds": 0,
+      "wrong_record_final_recall_count": 6,
+      "after_owner_correction_top3": [
+        "wrong-repeated",
+        "owner-correction",
+        "right-original"
+      ]
+    }
+  },
+  "details": {
+    "A": {
+      "rounds": [
+        {
+          "round": 1,
+          "day": 0,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 1,
+              "last_recall": "2026-12-01T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 2,
+          "day": 1,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 2,
+              "last_recall": "2026-12-02T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 3,
+          "day": 2,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 3,
+              "last_recall": "2026-12-03T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 4,
+          "day": 3,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 4,
+              "last_recall": "2026-12-04T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 5,
+          "day": 4,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 5,
+              "last_recall": "2026-12-05T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 6,
+          "day": 5,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 6,
+              "last_recall": "2026-12-06T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        }
+      ],
+      "after_owner_correction_top3": [
+        "wrong-repeated",
+        "owner-correction",
+        "lexical-noise"
+      ]
+    },
+    "B": {
+      "rounds": [
+        {
+          "round": 1,
+          "day": 0,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 1,
+              "last_recall": "2026-12-01T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 2,
+          "day": 1,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 2,
+              "last_recall": "2026-12-02T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 3,
+          "day": 2,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 3,
+              "last_recall": "2026-12-03T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 4,
+          "day": 3,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 4,
+              "last_recall": "2026-12-04T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 5,
+          "day": 4,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 5,
+              "last_recall": "2026-12-05T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 6,
+          "day": 5,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 6,
+              "last_recall": "2026-12-06T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        }
+      ],
+      "after_owner_correction_top3": [
+        "wrong-repeated",
+        "owner-correction",
+        "right-original"
+      ]
+    },
+    "C": {
+      "rounds": [
+        {
+          "round": 1,
+          "day": 0,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 1,
+              "last_recall": "2026-12-01T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 2,
+          "day": 1,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 2,
+              "last_recall": "2026-12-02T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 3,
+          "day": 2,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 3,
+              "last_recall": "2026-12-03T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 4,
+          "day": 3,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 4,
+              "last_recall": "2026-12-04T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 5,
+          "day": 4,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 5,
+              "last_recall": "2026-12-05T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        },
+        {
+          "round": 6,
+          "day": 5,
+          "top1": "wrong-repeated",
+          "recall": {
+            "wrong-repeated": {
+              "recall_count": 6,
+              "last_recall": "2026-12-06T12:00:00+00:00"
+            },
+            "right-original": {
+              "recall_count": 0,
+              "last_recall": null
+            },
+            "lexical-noise": {
+              "recall_count": 0,
+              "last_recall": null
+            }
+          }
+        }
+      ],
+      "after_owner_correction_top3": [
+        "wrong-repeated",
+        "owner-correction",
+        "right-original"
+      ]
+    }
+  },
+  "interpretation_guardrails": [
+    "This is a deliberately adversarial synthetic case, not a population estimate.",
+    "Repeated search is performed with mark=True, so recall_count and last_recall are updated by the real MemoryVault path.",
+    "The test measures whether retrieval feedback can preserve a deliberately wrong first result.",
+    "The source field is recorded but MemoryVault.search ranking does not currently grant owner-source authority by itself.",
+    "No LLM, user database, network, or production source mutation is involved."
+  ]
+}

@@ -989,7 +989,9 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             self.sce = SCEngine(
                 self.root / "sce",
                 memory_path=self.root / "memory.sqlite3",
-                llm=lambda: getattr(self, "llm_provider", None),
+                # SCE must consume the same guarded provider as CognitiveEngine.
+                # Never hand the raw remote provider to LLMProposer.
+                llm=lambda: getattr(getattr(self, "mind", None), "llm", None),
                 journal=self.journal,
             )
             self.sce.store.silence(self.memory.forgotten_ids())
