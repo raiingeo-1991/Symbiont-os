@@ -37,7 +37,7 @@ class TwoSides(Doubter):
         super().__init__()
         self.opposite = {}
         self.turns = {}             # пара слов -> {случай: да или нет}
-        self.told = {}              # случай -> (фраза, вопрос) теми словами, какими их сказали
+        self.told = {}              # (пара слов, случай) -> (фраза, вопрос) теми словами, какими их сказали
         self.ideas = {}             # пара слов -> подтверждённая мысль
         self.dropped = {}           # мысль -> почему неверна
         self.idea = None            # о какой мысли Сим сейчас спросил
@@ -53,7 +53,7 @@ class TwoSides(Doubter):
         pair, case, yes, told = case
         self.waiting = self.doubt = None
         self.turns.setdefault(pair, {})[case] = yes
-        self.told[case] = told
+        self.told[pair, case] = told
         return self._think_turn(pair)
 
     def _turned_case(self, text):
@@ -82,9 +82,9 @@ class TwoSides(Doubter):
             return f"«{pair[0]}» и «{pair[1]}» — не перевёртыши."
         if few:
             self._forget(pair)
-            if len(few) == 1 and len(many) >= lesson2.ENOUGH and few[0] not in self.checked:
+            if len(few) == 1 and len(many) >= lesson2.ENOUGH and (pair, few[0]) not in self.checked:
                 self.strange = (pair, few[0])
-                said, question = self.told[few[0]]
+                said, question = self.told[pair, few[0]]
                 return (f"Странно: один пример спорит с остальными (их {len(many)}): "
                         f"«{said} → {question}? {'да' if cases[few[0]] else 'нет'}». Он точно верный? (да / нет)")
             return f"Бывает по-разному, правила тут нет: {self._pair(pair)}."
@@ -128,7 +128,7 @@ class TwoSides(Doubter):
             self.dropped[idea] = f"«{found[0]}», но «{found[1]}»" if idea.kind != "одна сторона" else \
                 f"«{found[0]}» и «{found[1]}»"
             return f"Нашёл сам, где это ломается: {self.dropped[idea]}. Значит, неверно, что {self.say(idea)}."
-        said, question = self.told[case]
+        said, question = self.told[idea.words, case]
         who, relation, whom = question.split()
         if idea.kind == "одна сторона":
             self.asked = f"{inside(said)} и при этом {inside(question)}"
@@ -175,7 +175,7 @@ class TwoSides(Doubter):
         if self.strange:
             (pair, case), self.strange = self.strange, None
             if yes:
-                self.checked.add(case)
+                self.checked.add((pair, case))
                 return f"Тогда бывает по-разному, правила тут нет: {self._pair(pair)}."
             del self.turns[pair][case]
             return f"Хорошо, тот пример забыл. {self._think_turn(pair)}"

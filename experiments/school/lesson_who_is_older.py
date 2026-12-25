@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import namedtuple
+from functools import lru_cache
 
 from core import word_forms
 
@@ -40,6 +41,12 @@ HOW_MUCH = re.compile(r"\b(?:намного|гораздо|значительн�
                       re.IGNORECASE)
 
 
+@lru_cache(maxsize=65536)
+def same_word(first, second):
+    """Спросить словарь один раз: с каждым новым знакомым таких вопросов становится больше."""
+    return word_forms.same_word(first, second)
+
+
 def words(text):
     return re.findall(r"[а-яa-z]+", str(text).lower().replace("ё", "е"))
 
@@ -51,6 +58,7 @@ class Lesson:
         self.mutual = set()             # что верно сразу в обе стороны
         self.chains = set(CHAINS)       # что складывается в цепочку
         self.one_way = set(CHAINS)      # «А старше Б» значит, что Б не старше А
+        self._map = None                # карта: кто с кем связан (см. links)
         self.names = {}         # «аня» -> «Аня»: имена, которые мы видели в начальной форме
 
     # ---------------------------------------------------------- 1. читать
@@ -106,11 +114,12 @@ class Lesson:
         if word in self.names:
             return word
         for known in self.names:
-            if word_forms.same_word(known, word):
+            if same_word(known, word):
                 return known
         return self.base(word)
 
     @staticmethod
+    @lru_cache(maxsize=8192)
     def base(word):
         """Начальная форма: «Ани» -> «аня», «сарая» -> «сарай»."""
         if word[-1] in "иыюуе":                 # словарь не уверен, что «Ани» — это «Аня»: примеряем имя сами
@@ -133,17 +142,26 @@ class Lesson:
 
     # ---------------------------------------------------------- 3. складывать
 
+    def links(self, relation):
+        """{кто: [(кого, факт), …]}. Карту рисуем один раз и перерисовываем, только когда что-то изменилось."""
+        now = (self.facts, self.opposite, self.mutual, self.names)
+        if self._map is None or self._map[0] != now:
+            drawn = {}
+            for fact in self.facts:
+                who, rel, whom = self.turned(*fact[:3])
+                drawn.setdefault(rel, {}).setdefault(who, []).append((whom, fact))
+                if rel in self.mutual:
+                    drawn[rel].setdefault(whom, []).append((who, fact))
+            self._map = tuple(part.copy() for part in now), drawn
+        return self._map[1].get(relation, {})
+
     def path(self, start, relation, end):
         """Цепочка фактов от start до end или None. Идём от соседа к соседу и никуда не заходим дважды."""
+        links = self.links(relation)
         queue, seen = [(start, [])], {start}
         while queue:
             here, steps = queue.pop(0)
-            for fact in self.facts:
-                who, rel, whom = self.turned(*fact[:3])
-                if relation in self.mutual and whom == here:
-                    who, whom = whom, who
-                if rel != relation or who != here:
-                    continue
+            for whom, fact in links.get(here, ()):
                 if whom == end:
                     return steps + [fact]
                 if relation in self.chains and whom not in seen:     # «любит» дальше одного шага не ведёт
