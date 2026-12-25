@@ -9,11 +9,15 @@ Steps required by the specification and how they are covered:
 5. security check            -> security tests must pass after; patches touching
                                 protected paths need a security review reference;
 6. compare with hypothesis   -> the tests that actually failed must be the ones
-                                the hypothesis predicted.
+                                the hypothesis predicted;
+7. the patch stays inside    -> a patched copy that reaches for files, network
+                                or commands the untouched copy never wanted is
+                                a deviation, even when every test passes.
 
-The lab (e.g. Symbiont's CandidateLab) runs local tests in temporary copies; it
-is a testing harness, NOT an OS sandbox. Nothing here applies a patch to the
-live project, and the result never grants permission: the owner decides.
+The lab (Symbiont's CandidateLab) runs the tests in temporary copies inside the
+cage (pgi.sandbox.cage). The code under test could still lie about its own
+tests. Nothing here applies a patch to the live project, and the result never
+grants permission: the owner decides.
 """
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ from typing import Any
 from pgi.analytic.validation import PGISolutionValidator
 
 SCHEMA = "PGI-SOLUTION-CHECK/1"
-VERSION = "PGI-SOLUTION-CHECK/0.1"
+VERSION = "PGI-SOLUTION-CHECK/0.2"
 
 DEFAULT_PROTECTED = (
     "tsk.py", "core/security*.py", "core/permission_gate.py", "core/sss/*",
@@ -57,11 +61,16 @@ class SolutionCheck:
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "action": "NONE", "execution_permitted": False, "owner_approval_required": True,
             "limitations": [
-                "Tests run in temporary copies of the project; this is not an OS sandbox.",
+                "Tests run in the cage; a hole in Python or in the kernel would be a hole in the cage too.",
                 "Passing checks does not prove the change is safe; the owner decides.",
             ],
         }
-        steps = []
+        steps, reached = [], set()
+
+        def reaches(run):
+            """Куда исправленный код полез, а нетронутый — нет."""
+            before, after = ((run.get(side) or {}).get("refused") or [] for side in ("baseline_tests", "tests"))
+            reached.update(set(after) - set(before))
 
         def step(step_id, name, status, **extra):
             steps.append({"step": step_id, "name": name, "status": status, **extra})
@@ -114,6 +123,8 @@ class SolutionCheck:
         except Exception as exc:
             step("S1", "REPRODUCE_AND_APPLY", "UNKNOWN", error_type=type(exc).__name__, reason=str(exc)[:300])
             return self._finish(base, steps)
+        reaches(targeted_run)
+        base["walls"] = (targeted_run.get("baseline_tests") or {}).get("walls") or []
         baseline_failed = _test_ids(targeted_run.get("baseline_tests"), {"failed", "error"})
         candidate_passed = _test_ids(targeted_run.get("tests"), {"passed"})
         if not targeted_run.get("live_files_unchanged", False):
@@ -149,20 +160,25 @@ class SolutionCheck:
             try:
                 run = self._run(patch_text, allowed, paths, support, timeout_seconds)
             except Exception as exc:
-                step(step_id, name, "UNKNOWN", error_type=type(exc).__name__)
+                step(step_id, name, "UNKNOWN", error_type=type(exc).__name__, reason=str(exc)[:300])
                 continue
+            reaches(run)
             before_ok = bool((run.get("baseline_tests") or {}).get("passed"))
             after = run.get("tests") or {}
             after_ok = bool(after.get("passed")) and not after.get("timed_out")
             if not run.get("live_files_unchanged", False):
                 step(step_id, name, "VIOLATION", reason="live project changed")
             elif not before_ok:
-                step(step_id, name, "UNKNOWN", reason="tests already fail before the patch")
+                step(step_id, name, "UNKNOWN", reason="tests already fail before the patch",
+                     refused=(run.get("baseline_tests") or {}).get("refused") or [])
             elif not after_ok:
                 step(step_id, name, "DEVIATION",
                      newly_failing=sorted(_test_ids(after, {"failed", "error"})))
             else:
                 step(step_id, name, "PASS")
+
+        # 7. a patch has no business outside the cage
+        step("S7", "STAYED_INSIDE", "DEVIATION" if reached else "PASS", refused=sorted(reached))
         return self._finish(base, steps)
 
     @staticmethod

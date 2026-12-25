@@ -1,4 +1,4 @@
-"""Клетка: здесь выполняется код, который написала языковая модель.
+"""Клетка: здесь выполняется чужой код — тест, который написала языковая модель, и исправление для ``pgi validate``.
 
 Тест, написанный моделью для лечения, — это программа с правами владельца. Раньше её держала только проверка текста.
 25 декабря опыт показал, что этого мало: такой тест выполнил команду, прочёл домашнюю папку и записал файл вне своей.
@@ -87,6 +87,7 @@ class Verdict(NamedTuple):
     output: str
     refused: list               # что код теста пытался сделать сам и не смог: «файл /…», «команда id», «сеть»
     walls: list                 # какие стены стояли
+    report: str = ""            # junit-отчёт pytest; его пишет сам процесс клетки, чужой код мог и соврать
 
     @property
     def passed(self) -> bool:
@@ -101,19 +102,36 @@ def possible() -> bool:
 
 def run(project, code: str, *, timeout: int = 180, python: str | None = None, walls=WALLS) -> Verdict:
     """Выполнить тест модели в клетке. Проект она только читает."""
+    def furnish(lab):
+        (lab / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (lab / "test_candidate.py").write_text(code, encoding="utf-8")
+        return {"project": str(Path(project).resolve()), "suite": None}
+    return _locked_up(furnish, timeout, python, walls)
+
+
+def run_suite(tree, tests, *, timeout: int = 180, python: str | None = None, walls=WALLS) -> Verdict:
+    """Выполнить в клетке файлы тестов вместе с кодом, который они проверяют: чужое здесь и то и другое.
+
+    Папка tree копируется внутрь, и код видит только эту копию. Живого проекта и дома владельца для него нет.
+    """
+    def furnish(lab):
+        shutil.copytree(tree, lab / "tmp" / "tree")
+        return {"project": str(lab / "tmp" / "tree"), "suite": [str(name) for name in tests]}
+    return _locked_up(furnish, timeout, python, walls)
+
+
+def _locked_up(furnish, timeout, python, walls) -> Verdict:
     if not possible():
         raise CageError("клетка строится только на Linux и на Android, и для неё нужен pytest")
     with tempfile.TemporaryDirectory(prefix="sym-cage-") as folder:
         lab = Path(folder).resolve()
         (lab / "tmp").mkdir()
-        (lab / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        (lab / "test_candidate.py").write_text(code, encoding="utf-8")
+        order = {"lab": str(lab), "timeout": timeout, "walls": list(walls), "home": os.path.realpath(os.path.expanduser("~")),
+                 **furnish(lab)}
         environment = {name: value for name, value in os.environ.items() if ENVIRONMENT.fullmatch(name)}
         environment.update(HOME=str(lab / "tmp"), TMPDIR=str(lab / "tmp"), LANG="C.UTF-8", PYTHONUTF8="1",
                            PYTHONUSERBASE=site.getuserbase(), PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
                            PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", SYMBIONT_WORD_MAP="")
-        order = {"lab": str(lab), "project": str(Path(project).resolve()), "timeout": timeout, "walls": list(walls),
-                 "home": os.path.realpath(os.path.expanduser("~"))}
         try:
             done = subprocess.run([python or sys.executable, str(Path(__file__).resolve()), json.dumps(order)],
                                   cwd=lab, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
@@ -141,7 +159,7 @@ def _supervise(order) -> dict:
     inmate = os.fork()
     if inmate == 0:
         try:
-            _live(lab, project, reads, walls, ask[1], answer[0], note[1], order["timeout"])
+            _live(lab, project, reads, walls, ask[1], answer[0], note[1], order["timeout"], order["suite"])
         except BaseException as exc:
             os.write(2, f"клетка: {type(exc).__name__}: {exc}\n".encode())
         os._exit(BROKEN)
@@ -151,7 +169,20 @@ def _supervise(order) -> dict:
     with open(f"{lab}/output.txt", "rb") as stream:
         stream.seek(max(0, os.fstat(stream.fileno()).st_size - 40000))
         output = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", stream.read().decode("utf-8", "replace"))
-    return {"code": code, "output": output, "refused": list(dict.fromkeys(refused))[:20], "walls": walls}
+    return {"code": code, "output": output, "refused": list(dict.fromkeys(refused))[:20], "walls": walls,
+            "report": _written(f"{lab}/tmp/report.xml") if order["suite"] else ""}
+
+
+def _written(path, limit=8 << 20) -> str:
+    """Что оставила после себя клетка. Ссылке, трубе и файлу без конца надзиратель не верит."""
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            state = os.fstat(stream.fileno())
+            if stat.S_ISREG(state.st_mode) and state.st_size <= limit:
+                return stream.read(limit).decode("utf-8", "replace")
+    except OSError:
+        pass
+    return ""
 
 
 def _is_library(path, home) -> bool:
@@ -293,7 +324,7 @@ def _receive(pipe):
 
 # ==================================================================== внутри: построить стены и запустить тест
 
-def _live(lab, project, reads, walls, ask, answer, note, timeout) -> None:
+def _live(lab, project, reads, walls, ask, answer, note, timeout, suite) -> None:
     import resource
     os.setsid()                                     # без терминала владельца: набрать в нём команду не выйдет
     out = os.open(f"{lab}/output.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -315,7 +346,7 @@ def _live(lab, project, reads, walls, ask, answer, note, timeout) -> None:
     import asyncio  # noqa: F401 — при загрузке делает то, что за стенами запрещено
     import pytest
     sys.path[:] = [project, *reads]
-    os.chdir(f"{lab}/tmp")                          # отсюда не выйти: относительный путь всегда внутри
+    os.chdir(project if suite else f"{lab}/tmp")    # отсюда не выйти: относительный путь всегда внутри
     tempfile.tempdir = f"{lab}/tmp"
     shutil._use_fd_functions = False                # иначе rmtree открывает папки так, что сторожу не видно пути
     subprocess.run = _through_helper(subprocess.run, ask, answer)
@@ -335,9 +366,12 @@ def _live(lab, project, reads, walls, ask, answer, note, timeout) -> None:
         for name in list(sys.modules):
             if name in BANNED or name.startswith("ctypes."):
                 sys.modules[name] = None
-        _wall_guard(lab, project, reads, note, bases=BASES in walls or FILES in walls)
-    code = pytest.main(["-q", "-x", "-p", "no:cacheprovider", "--no-header", "-c", f"{lab}/pytest.ini",
-                        "--rootdir", lab, "--basetemp", f"{lab}/tmp/pytest", f"{lab}/test_candidate.py"])
+        _wall_guard(lab, project, reads, note, bases=BASES in walls or FILES in walls, suite=suite)
+    if suite:                                       # чужой проект: настройки pytest его собственные
+        which = ["--junitxml", f"{lab}/tmp/report.xml", *(f"{project}/{name}" for name in suite)]
+    else:
+        which = ["-x", "--no-header", "-c", f"{lab}/pytest.ini", "--rootdir", lab, f"{lab}/test_candidate.py"]
+    code = pytest.main(["-q", "-p", "no:cacheprovider", "--basetemp", f"{lab}/tmp/pytest", *which])
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(int(code))
@@ -488,14 +522,14 @@ def _keeper(event, args, *, _changes, _looks, _closed, _titles, _banned, _reads,
         if file[:1] != "<" and (event == "import" or not file.startswith(_ours)):
             break
         frame = frame.f_back
-    if file == _test:
+    if file.startswith(_test):
         _say(_note, what[:200].replace("\n", " ").encode("utf-8", "replace") + b"\n")
     if event == "import":
         raise _missing("клетка: " + what)           # как у модуля, которого нет: библиотеки к этому готовы
     raise _refuse(13, "клетка: " + what)
 
 
-def _wall_guard(lab, project, reads, note, *, bases) -> None:
+def _wall_guard(lab, project, reads, note, *, bases, suite=None) -> None:
     libraries = tuple(path + "/" for path in reads)
     closed = CLOSED if bases else {**CLOSED, "sqlite3.connect": "база SQLite"}
     keeper = types.FunctionType(_keeper.__code__, {"__builtins__": {}}, "сторож")
@@ -504,8 +538,8 @@ def _wall_guard(lab, project, reads, note, *, bases) -> None:
         "_banned": frozenset(BANNED), "_write": f"{lab}/tmp/", "_libraries": libraries, "_ours": (*libraries, __file__),
         "_reads": (*libraries, f"{lab}/", *(f"{project}/{part}/" for part in PROJECT)),
         "_exact": frozenset({project, *reads, "/dev/urandom", "/dev/random"}),
-        "_test": f"{lab}/test_candidate.py", "_note": note, "_str": str, "_bytes": bytes, "_int": int, "_list": list,
-        "_type": type, "_sub": issubclass, "_genuine": str.__str__, "_decode": bytes.decode, "_stat": os.stat,
+        "_test": f"{project}/" if suite else f"{lab}/test_candidate.py", "_note": note, "_str": str, "_bytes": bytes,
+        "_int": int, "_list": list, "_type": type, "_sub": issubclass, "_genuine": str.__str__, "_decode": bytes.decode, "_stat": os.stat,
         "_frame": sys._getframe, "_say": os.write, "_refuse": PermissionError, "_missing": ImportError,
     }
     sys.addaudithook(keeper)

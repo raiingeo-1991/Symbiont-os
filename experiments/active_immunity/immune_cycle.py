@@ -493,11 +493,7 @@ class ImmuneCycle:
         timeout_seconds: int = 120,
         allow_local_execution: bool = False,
     ) -> dict[str, Any]:
-        """Evaluate explicitly trusted local code in disposable copies.
-
-        This is not a security sandbox. Untrusted or remote candidate patches
-        must not be executed until an OS-level sandbox is integrated.
-        """
+        """Evaluate a candidate patch in disposable copies, inside the cage (pgi.sandbox.cage)."""
         return CandidateLab(self.root).evaluate_unified_diff(
             patch_text=patch_text,
             allowed_files=allowed_files,

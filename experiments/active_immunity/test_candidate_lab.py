@@ -114,34 +114,22 @@ def test_failed_patch_reports_live_files_unchanged(tmp_path):
     assert (tmp_path / "app.py").read_bytes() == original
 
 
-def test_patch_timeout_is_handled_and_live_files_remain_unchanged(
-    tmp_path, monkeypatch
-):
-    import subprocess
-    from experiments.active_immunity import candidate_lab as candidate_module
-
+def test_endless_tests_are_stopped_and_live_files_remain_unchanged(tmp_path):
     make_project(tmp_path)
+    (tmp_path / "test_app.py").write_text("def test_value():\n    while True:\n        pass\n", encoding="utf-8")
     original = (tmp_path / "app.py").read_bytes()
-    real_run = subprocess.run
-
-    def timeout_patch(command, *args, **kwargs):
-        if command and command[0] == "patch":
-            raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 1))
-        return real_run(command, *args, **kwargs)
-
-    monkeypatch.setattr(candidate_module.subprocess, "run", timeout_patch)
 
     result = CandidateLab(tmp_path).evaluate_unified_diff(
         valid_patch(),
         allowed_files=["app.py"],
         test_paths=["test_app.py"],
-        timeout_seconds=2,
+        timeout_seconds=3,
         allow_local_execution=True,
     )
 
     assert result["accepted"] is False
-    assert result["reason"] == "patch_application_timed_out"
-    assert result["patch_timed_out"] is True
+    assert result["reason"] == "baseline_tests_timed_out"
+    assert result["baseline_tests"]["timed_out"] is True and result["baseline_tests"]["cases"] == {}
     assert result["sandbox_discarded"] is True
     assert result["live_files_unchanged"] is True
     assert (tmp_path / "app.py").read_bytes() == original

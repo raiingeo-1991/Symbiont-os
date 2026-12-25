@@ -968,8 +968,22 @@ class Shell:
         ),
     }
 
+    VALIDATE_RU = {
+        "PROPOSAL_METADATA": "Предложение заполнено", "PROTECTED_PATHS_REVIEW": "Защищённые файлы не тронуты или проверены",
+        "INPUTS": "Указано всё, что нужно для проверки", "LOCAL_EXECUTION": "Владелец разрешил запуск",
+        "REPRODUCE_AND_APPLY": "Проверка выполнилась", "LIVE_PROJECT_UNTOUCHED": "Живые файлы на месте",
+        "ROOT_CAUSE_REPRODUCED": "До исправления беда есть", "TARGETED_TESTS_AFTER_PATCH": "После исправления беды нет",
+        "MATCHES_HYPOTHESIS": "Упали те тесты, которых ждали", "REGRESSION_TESTS": "Остальное не сломалось",
+        "SECURITY_TESTS": "Тесты защиты проходят", "STAYED_INSIDE": "Исправление не лезло за границу клетки",
+    }
+    VALIDATE_WHY_RU = {
+        "reason": "почему", "lab_reason": "почему", "issues": "что не так", "missing": "не указано",
+        "protected_files": "защищённые файлы", "failing_tests": "упали", "unexpected": "упали нежданно",
+        "not_reproduced": "не упали", "newly_failing": "сломались", "refused": "клетка не пустила",
+    }
+
     def _cmd_pgi_validate(self, args):
-        """Owner-triggered isolated check of a proposed patch (specification, section 10)."""
+        """Проверка исправления по просьбе владельца: в копии проекта и в клетке."""
         path_text = (args[0] if args else "").strip()
         if not path_text:
             print("Usage: pgi validate <proposal.json>")
@@ -996,19 +1010,26 @@ class Shell:
         except Exception as exc:
             print(f"[PGI] Предложение не прочитано: {type(exc).__name__}")
             return True
-        print("[PGI] Проверка решения в изоляции")
-        print("  Тесты будут запущены во временных копиях проекта. Живые файлы не меняются.")
-        print("  Это не песочница ОС: запускай только своё доверенное исправление.")
+        print("[PGI] Проверка исправления в клетке")
+        print("  Исправление и его тесты выполнятся в копии: без сети, без команд, без твоих файлов и ключей.")
+        print("  Живые файлы не меняются. Применять исправление или нет, решишь ты.")
         if str(self._ask_owner("Запустить проверку? Напиши «да»")).strip().lower() != "да":
             print("  Отменено.")
             return True
         result = _core.PGISolutionCheck(CandidateLab(project)).check(
             proposal, patch_text, allow_local_execution=True,
         )
-        labels = {"PASS": "ok", "DEVIATION": "отклонение", "UNKNOWN": "неизвестно",
-                  "VIOLATION": "НАРУШЕНИЕ"}
+        labels = {"PASS": "да", "DEVIATION": "НЕТ", "UNKNOWN": "неизвестно", "VIOLATION": "НАРУШЕНИЕ"}
         for item in result["steps"]:
-            print(f"  {item['step']} {item['name']}: {labels.get(item['status'], item['status'])}")
+            print(f"  {self.VALIDATE_RU.get(item['name'], item['name'])}: {labels.get(item['status'], item['status'])}")
+            if item["status"] != "PASS":
+                for name in ("reason", "lab_reason", "issues", "missing", "protected_files", "failing_tests", "unexpected",
+                             "not_reproduced", "newly_failing", "refused"):
+                    if item.get(name):
+                        value = item[name]
+                        print(f"      {self.VALIDATE_WHY_RU[name]}: {value if isinstance(value, str) else ', '.join(map(str, value))}")
+        if result.get("walls"):
+            print(f"  Стены клетки: {', '.join(result['walls'])}")
         decisions = {
             "READY_FOR_OWNER_REVIEW": "готово к твоему решению (сам PGI ничего не применяет)",
             "NOT_READY": "не готово",
@@ -3364,7 +3385,7 @@ class Shell:
   pgi continuity      — проверка зеркала EventJournal -> SCA-1 Shadow (без сохранения)
   pgi permissions     — проверка разрешений PermissionGate -> журнал / SMSA (без сохранения)
   pgi all             — все проверки цепочек подряд (без сохранения)
-  pgi validate <файл> — проверка исправления во временных копиях (по подтверждению)
+  pgi validate <файл> — проверка исправления в клетке, на копии (по подтверждению)
   tsk status          — состояние корня доверия TSK (только чтение)
   tsk enable          — включить TSK (из secret.key, фраза — по желанию; один раз)
   memory-integrity baseline confirm — создать исходный манифест (однократно)

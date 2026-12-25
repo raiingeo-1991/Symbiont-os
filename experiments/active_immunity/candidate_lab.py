@@ -1,28 +1,122 @@
 """Isolated candidate-patch evaluation for SSS Active Immunity.
 
-The evaluator never applies candidate patches to the live project tree.
-It is a testing harness, not a security boundary for hostile code.
+The evaluator never applies candidate patches to the live project tree. The
+patch and its tests are somebody's code, so they run only in the cage
+(pgi.sandbox.cage): no network, no commands, no files or keys of the owner. No
+cage on this system means the code is not run at all.
+
+The patch is applied here, by apply_diff(), and not by the ``patch`` program:
+that one also understands renames and other formats, so a patch could touch
+files that nobody allowed.
+
+A cage is not proof of honesty: the candidate runs in the same process as its
+tests and could lie about them. The owner decides.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
-import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    from pgi.sandbox import cage
+except ModuleNotFoundError:             # запущен как скрипт из своей папки
+    sys.path.append(str(Path(__file__).resolve().parents[2]))
+    from pgi.sandbox import cage
+
+HUNK = re.compile(r"@@ -(\d{1,9})(?:,(\d{1,9}))? \+(\d{1,9})(?:,(\d{1,9}))? @@")
+NOT_AN_EDIT = re.compile(r"(rename|copy|similarity|dissimilarity) |(new|deleted) file mode|(old|new) mode|GIT binary patch|Binary files ")
+
 
 class CandidateRejected(ValueError):
     """A candidate is invalid or cannot be safely evaluated."""
 
 
+def read_diff(patch_text: str) -> list[tuple[str, str, list]]:
+    """[(old name, new name, [(old start, old lines, new lines)])] of a unified diff; anything unclear is rejected."""
+    lines, files, at = patch_text.removesuffix("\n").split("\n"), [], 0
+    while at < len(lines):
+        line = lines[at]
+        at += 1
+        if line.startswith("--- "):
+            if at == len(lines) or not lines[at].startswith("+++ "):
+                raise CandidateRejected("Diff has an unmatched old-file header")
+            files.append((line[4:], lines[at][4:], []))
+            at += 1
+        elif line.startswith("+++ "):
+            raise CandidateRejected("Diff has a new-file header without an old-file header")
+        elif line.startswith("@@"):
+            head = HUNK.match(line)
+            if head is None or not files:
+                raise CandidateRejected(f"Unreadable hunk header: {line[:60]}")
+            start, left, _, right = (int(value) if value else 1 for value in head.groups())
+            old, new, last = [], [], ()
+            while left or right or lines[at:at + 1] and lines[at].startswith("\\"):
+                line = lines[at] if at < len(lines) else "?"
+                at += 1
+                sign, text = line[:1] or " ", line[1:] + "\n"
+                if sign == "\\":                                         # «нет перевода строки в конце файла»
+                    for side in last:
+                        side[-1] = side[-1].removesuffix("\n")
+                    continue
+                last = {" ": (old, new), "-": (old,), "+": (new,)}.get(sign, ())
+                left, right = left - (sign in " -"), right - (sign in " +")
+                if not last or left < 0 or right < 0:
+                    raise CandidateRejected("Hunk does not match its own line counts")
+                for side in last:
+                    side.append(text)
+            files[-1][2].append((start, old, new))
+        elif NOT_AN_EDIT.match(line):
+            raise CandidateRejected("Creating, deleting, renaming files and changing modes is not allowed")
+        elif files and line[:1] in ("+", "-") and line.rstrip() != "--":
+            raise CandidateRejected("Hunk does not match its own line counts")
+    if any(not hunks for _, _, hunks in files):
+        raise CandidateRejected("Diff has a file without changes")
+    return files
+
+
+def read_report(report: str) -> tuple[dict[str, str], bool]:
+    """({test: outcome}, whether something went wrong before the tests) from a junit report written inside the cage."""
+    if not report:
+        return {}, False
+    cases: dict[str, str] = {}
+    try:
+        if "<!DOCTYPE" in report or "<!ENTITY" in report:           # pytest такого не пишет, а разбор может съесть память
+            raise ET.ParseError("not a pytest report")
+        root = ET.fromstring(report)
+    except (ET.ParseError, ValueError):
+        return {}, True
+    for case in root.iter("testcase"):
+        outcomes = [name for tag, name in (("failure", "failed"), ("error", "error"), ("skipped", "skipped"))
+                    if case.find(tag) is not None]
+        cases[f"{case.get('classname', '')}::{case.get('name', '')}"] = (outcomes or ["passed"])[0]
+    return cases, any(suite.get("errors", "0") not in ("0", "") for suite in root.iter("testsuite"))
+
+
+def apply_diff(text: str, hunks: list) -> str | None:
+    """Text with the hunks applied, or None when the lines they expect are not there."""
+    lines, done, shift = re.findall(r"[^\n]*\n|[^\n]+", text), 0, 0
+    for start, old, new in hunks:
+        wanted = start + shift - (1 if old else 0)
+        places = [at for at in range(done, len(lines) - len(old) + 1) if lines[at:at + len(old)] == old] if old else [wanted]
+        if not places or not done <= wanted <= len(lines) and not old:
+            return None
+        at = min(places, key=lambda place: abs(place - wanted))
+        lines[at:at + len(old)] = new
+        done, shift = at + len(new), at - (start - (1 if old else 0)) + len(new) - len(old)
+    return "".join(lines)
+
+
 class CandidateLab:
-    VERSION = "SSS-CANDIDATE-LAB/0.1"
+    VERSION = "SSS-CANDIDATE-LAB/0.2"
 
     def __init__(self, project_root: str | Path):
         self.root = Path(project_root).resolve()
@@ -52,13 +146,12 @@ class CandidateLab:
     ) -> dict[str, Any]:
         """Compare baseline and patched tests in separate disposable copies.
 
-        This protects the project tree from accidental patch/test writes. It is
-        not an OS sandbox and must not be used to execute hostile candidate code.
+        Both runs happen in the cage. It still takes the owner's explicit consent:
+        a hole in Python or in the kernel would be a hole in the cage too.
         """
         if not allow_local_execution:
             raise CandidateRejected(
-                "Candidate execution is disabled by default; explicitly enable trusted local code only. "
-                "This evaluator is not an OS sandbox and must never run untrusted patches."
+                "Candidate execution is disabled by default: it takes the owner's explicit consent, even in the cage."
             )
         if not isinstance(patch_text, str) or not patch_text.strip():
             raise CandidateRejected("Patch text must not be empty")
@@ -114,10 +207,8 @@ class CandidateLab:
         originals = {name: self._sha256(path.read_bytes()) for name, path in copy_map.items()}
         patch_hash = self._sha256(patch_text.encode("utf-8"))
 
-        patch_targets: set[str] = set()
-        pending_old: str | None = None
-        def normalize_header(line: str) -> str:
-            name = line[4:].split("\t", 1)[0].strip()
+        def normalize_header(header: str) -> str:
+            name = header.split("\t", 1)[0].strip()
             if name == "/dev/null":
                 raise CandidateRejected("Creating or deleting files is not allowed")
             if name.startswith(("a/", "b/")):
@@ -128,22 +219,13 @@ class CandidateLab:
                 raise CandidateRejected(f"Patch cannot target test/support file: {name}")
             return name
 
-        for line in patch_text.splitlines():
-            if line.startswith("--- "):
-                if pending_old is not None:
-                    raise CandidateRejected("Diff has an unmatched old-file header")
-                pending_old = normalize_header(line)
-                patch_targets.add(pending_old)
-            elif line.startswith("+++ "):
-                if pending_old is None:
-                    raise CandidateRejected("Diff has a new-file header without an old-file header")
-                new_name = normalize_header(line)
-                patch_targets.add(new_name)
-                if pending_old != new_name:
-                    raise CandidateRejected(f"Mismatched diff header paths: {pending_old} != {new_name}")
-                pending_old = None
-        if pending_old is not None:
-            raise CandidateRejected("Diff has an unmatched old-file header")
+        changes = []
+        for old_header, new_header, hunks in read_diff(patch_text):
+            old_name, new_name = normalize_header(old_header), normalize_header(new_header)
+            if old_name != new_name:
+                raise CandidateRejected(f"Mismatched diff header paths: {old_name} != {new_name}")
+            changes.append((new_name, hunks))
+        patch_targets = {name for name, _ in changes}
         if not patch_targets:
             raise CandidateRejected("No unified-diff file headers found")
 
@@ -169,66 +251,27 @@ class CandidateLab:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
 
-        def run_tests(cwd: Path, label: str) -> dict[str, Any]:
-            report_path = temp_root / f"{label}-junit.xml"
-            command = [
-                __import__("sys").executable, "-m", "pytest", "-q",
-                "--junitxml", str(report_path), *tests,
-            ]
-            try:
-                completed = subprocess.run(
-                    command, cwd=cwd, capture_output=True, text=True,
-                    timeout=timeout_seconds, check=False,
-                )
-                cases: dict[str, str] = {}
-                collection_errors = False
-                if report_path.is_file():
-                    try:
-                        root = ET.parse(report_path).getroot()
-                        for case in root.iter("testcase"):
-                            node_id = f"{case.get('classname', '')}::{case.get('name', '')}"
-                            if case.find("failure") is not None:
-                                outcome = "failed"
-                            elif case.find("error") is not None:
-                                outcome = "error"
-                            elif case.find("skipped") is not None:
-                                outcome = "skipped"
-                            else:
-                                outcome = "passed"
-                            cases[node_id] = outcome
-                        collection_errors = any(
-                            suite.get("errors", "0") not in ("0", "")
-                            for suite in root.iter("testsuite")
-                        )
-                    except (ET.ParseError, OSError):
-                        collection_errors = True
-                actual_passed = sum(value == "passed" for value in cases.values())
-                actual_failed = sum(value in {"failed", "error"} for value in cases.values())
-                actual_skipped = sum(value == "skipped" for value in cases.values())
-                return {
-                    "returncode": completed.returncode,
-                    "passed": completed.returncode == 0 and actual_passed > 0
-                        and actual_failed == 0 and not collection_errors,
-                    "stdout": completed.stdout[-12000:],
-                    "stderr": completed.stderr[-12000:],
-                    "timed_out": False,
-                    "cases": cases,
-                    "passed_count": actual_passed,
-                    "failed_count": actual_failed,
-                    "skipped_count": actual_skipped,
-                    "collection_errors": collection_errors,
-                    "junit_report_present": report_path.is_file(),
-                }
-            except subprocess.TimeoutExpired as exc:
-                return {
-                    "returncode": None, "passed": False,
-                    "stdout": str(exc.stdout or "")[-12000:],
-                    "stderr": str(exc.stderr or "")[-12000:],
-                    "timed_out": True,
-                    "cases": {}, "passed_count": 0, "failed_count": 0,
-                    "skipped_count": 0, "collection_errors": False,
-                    "junit_report_present": False,
-                }
+        def run_tests(cwd: Path) -> dict[str, Any]:
+            verdict = cage.run_suite(cwd, tests, timeout=timeout_seconds)
+            cases, collection_errors = read_report(verdict.report)
+            actual_passed = sum(value == "passed" for value in cases.values())
+            actual_failed = sum(value in {"failed", "error"} for value in cases.values())
+            timed_out = verdict.code == cage.TIMEOUT
+            return {
+                "returncode": None if timed_out else verdict.code,
+                "passed": verdict.code == 0 and actual_passed > 0 and actual_failed == 0 and not collection_errors,
+                "stdout": verdict.output[-12000:],
+                "timed_out": timed_out,
+                "too_much_memory": verdict.code == cage.GREEDY,
+                "cases": {} if timed_out else cases,
+                "passed_count": actual_passed,
+                "failed_count": actual_failed,
+                "skipped_count": sum(value == "skipped" for value in cases.values()),
+                "collection_errors": collection_errors,
+                "junit_report_present": bool(verdict.report),
+                "refused": verdict.refused,
+                "walls": verdict.walls,
+            }
 
         with tempfile.TemporaryDirectory(prefix="sym-candidate-lab-") as temp:
             temp_root = Path(temp)
@@ -236,32 +279,17 @@ class CandidateLab:
             candidate_dir = temp_root / "candidate"
             make_copy(baseline_dir)
             make_copy(candidate_dir)
-            result["baseline_tests"] = run_tests(baseline_dir, "baseline")
+            result["baseline_tests"] = run_tests(baseline_dir)
 
-            patch_file = temp_root / "candidate.patch"
-            patch_file.write_text(patch_text, encoding="utf-8")
-            try:
-                applied = subprocess.run(
-                    ["patch", "--batch", "--forward", "-p1", "-i", str(patch_file)],
-                    cwd=candidate_dir, capture_output=True, text=True,
-                    timeout=timeout_seconds, check=False,
-                )
-                result["patch_returncode"] = applied.returncode
-                result["patch_stdout"] = applied.stdout[-6000:]
-                result["patch_stderr"] = applied.stderr[-6000:]
-            except subprocess.TimeoutExpired as exc:
-                applied = None
-                result["reason"] = "patch_application_timed_out"
-                result["patch_returncode"] = None
-                result["patch_stdout"] = str(exc.stdout or "")[-6000:]
-                result["patch_stderr"] = str(exc.stderr or "")[-6000:]
-                result["patch_timed_out"] = True
-            except OSError as exc:
-                applied = None
-                result["reason"] = f"patch_tool_unavailable: {type(exc).__name__}: {exc}"
-
-            if applied is not None and applied.returncode == 0:
-                result["tests"] = run_tests(candidate_dir, "candidate")
+            applied = True
+            for name, hunks in changes:
+                target = candidate_dir / name
+                patched = apply_diff(target.read_bytes().decode("utf-8", "surrogateescape"), hunks)
+                applied = applied and patched is not None
+                if applied:
+                    target.write_bytes(patched.encode("utf-8", "surrogateescape"))
+            if applied:
+                result["tests"] = run_tests(candidate_dir)
                 baseline = result["baseline_tests"]
                 candidate = result["tests"]
                 baseline_cases = baseline.get("cases", {})
@@ -311,7 +339,7 @@ class CandidateLab:
                     result["reason"] = "candidate_increased_skipped_tests"
                 else:
                     result["reason"] = "candidate_tests_failed_or_timed_out"
-            elif applied is not None:
+            else:
                 result["reason"] = "patch_application_failed"
             result["sandbox_discarded"] = True
 

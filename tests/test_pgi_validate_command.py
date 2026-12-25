@@ -1,14 +1,12 @@
 import json
-import shutil
 from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("pgi.contracts")
-if shutil.which("patch") is None:
-    pytest.skip("patch tool not installed", allow_module_level=True)
-
+from pgi.sandbox import cage
 from symbiont_core import Shell
+
+pytestmark = pytest.mark.skipif(not cage.possible(), reason="клетка бывает только на Linux и на Android")
 
 PATCH = """--- a/calc.py
 +++ b/calc.py
@@ -53,7 +51,8 @@ def test_validate_good_fix_is_ready_and_live_file_untouched(tmp_path, monkeypatc
     original = (tmp_path / "calc.py").read_text()
     shell(tmp_path).execute("pgi validate proposal.json")
     out = capsys.readouterr().out
-    assert "Итог: готово к твоему решению" in out, out
+    assert "Итог: готово к твоему решению" in out and "Стены клетки: сторож" in out, out
+    assert "НЕТ" not in out and "неизвестно" not in out, out
     assert (tmp_path / "calc.py").read_text() == original
 
 
@@ -62,7 +61,8 @@ def test_validate_wrong_hypothesis_is_not_ready(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt="": "да")
     shell(tmp_path).execute("pgi validate proposal.json")
     out = capsys.readouterr().out
-    assert "MATCHES_HYPOTHESIS: отклонение" in out
+    assert "Упали те тесты, которых ждали: НЕТ" in out
+    assert "упали нежданно: test_calc::test_add" in out and "не упали: test_calc::something_else" in out
     assert "Итог: не готово" in out
 
 
