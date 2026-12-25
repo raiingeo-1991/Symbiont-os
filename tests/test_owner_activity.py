@@ -49,7 +49,7 @@ def test_broken_device_registry_does_not_break_commands(capsys):
         def touch_owner(self):
             raise OSError("disk full")
     make(Broken()).execute("help")
-    assert "Команды" in capsys.readouterr().out
+    assert "Что сделать?" in capsys.readouterr().out
 
 
 def test_read_only_pgi_commands_do_not_write_activity():

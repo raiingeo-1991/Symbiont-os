@@ -6,6 +6,8 @@ Symbiont наследует ImmunityMixin, поэтому self здесь — э
 """
 from __future__ import annotations
 
+import threading
+
 from core.sss.evidence_cursor import (
     CATCH_UP_BATCH, STAGE_MEMORY_WRITE, EvidenceDeliveryError, deliver_evidence,
 )
@@ -142,9 +144,7 @@ class ImmunityMixin:
         # suspicions → vaccine drafts → owner decision. It detects; it never accepts a
         # risk and never fixes. Only what is new and undecided becomes an alert.
         try:
-            from pgi.sandbox.drill import ImmunityDrill
-            drill = ImmunityDrill(self.root, law_guard=self.law, immune_memory=self.immune_memory,
-                                  sis_integrity=self.sis_integrity, journal=self.journal).run()
+            drill = self.run_immunity_drill()
             if drill is not None:
                 summary["sandbox"] = drill
         except Exception as exc:
@@ -169,6 +169,15 @@ class ImmunityMixin:
         except Exception as exc:
             summary["sar"] = {"error": type(exc).__name__}
         return summary
+
+    _ONE_DRILL = threading.Lock()
+
+    def run_immunity_drill(self, *, force=False):
+        """Учения иммунитета. Сами идут раз в день и после правки кода; force — владелец просит сейчас."""
+        from pgi.sandbox.drill import ImmunityDrill
+        with self._ONE_DRILL:                       # фоновые и по просьбе владельца: только по очереди
+            return ImmunityDrill(self.root, law_guard=self.law, immune_memory=self.immune_memory,
+                                 sis_integrity=self.sis_integrity, journal=self.journal).run(force=force)
 
     def pgi_chain_reports(self):
         """Read-only: every PGI chain check this installation can run."""

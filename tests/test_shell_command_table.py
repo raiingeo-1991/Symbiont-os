@@ -6,7 +6,7 @@ from symbiont_core import Shell
 # Commands accepted by Shell.execute before it was turned into a table.
 # If you add or remove a command on purpose, update this set.
 EXPECTED_COMMANDS = {
-    "exit", "quit", "help", "status", "permission", "memory-integrity", "immunity",
+    "exit", "quit", "help", "меню", "помощь", "status", "permission", "memory-integrity", "immunity",
     "say", "remember", "memory", "recall", "pattern", "emotions", "today", "links",
     "night", "ночь", "morning", "утро", "proactive", "проактивно",
     "listen", "слушать", "llm", "name", "имя", "alias", "алиас", "style", "стиль",

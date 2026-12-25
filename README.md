@@ -38,7 +38,7 @@ no one. Your memory and keys are stored in `symbiont_data/` inside the folder yo
 back it up
 with the `копия` command (one encrypted file, checked by a trial start) and never publish it.
 
-Type `help` for commands and `exit` to leave. More in [QUICKSTART.md](QUICKSTART.md).
+Type `меню` (or `help`) for a numbered menu, `help all` for every command and `exit` to leave. More in [QUICKSTART.md](QUICKSTART.md).
 
 ### Give it a language model
 

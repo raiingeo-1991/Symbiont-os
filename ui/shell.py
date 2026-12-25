@@ -74,6 +74,8 @@ class Shell:
         'exit': "_cmd_exit",
         'quit': "_cmd_exit",
         'help': "_cmd_help",
+        'меню': "_cmd_menu",
+        'помощь': "_cmd_menu",
         'status': "_cmd_status",
         'pgi': "_cmd_pgi",
         'permission': "_cmd_permission",
@@ -216,7 +218,7 @@ class Shell:
         print(f" P2P: {len(self.sym.peers.alive())} пиров")
         print(f" Слушание: {'вкл' if self.sym.listener.is_active() else 'выкл'}"
               f" | Проактивность: {'вкл' if self.sym.mind.proactive else 'выкл'}")
-        print(" help — команды."); print()
+        print(" Просто пиши мне. Что я умею: меню"); print()
 
     def require_primary(self):
         if self.sym.devices.is_primary(): return True
@@ -304,7 +306,7 @@ class Shell:
     })
 
     # Что можно на устройстве, с которого симбионт уже передан.
-    TRANSFERRED_ALLOWED = frozenset({"help", "status", "exit", "quit", "перенос", "transfer", "verify"})
+    TRANSFERRED_ALLOWED = frozenset({"help", "меню", "помощь", "status", "exit", "quit", "перенос", "transfer", "verify"})
 
     def _transferred_guard(self, cmd):
         info = getattr(self.sym, "transferred_out", None)
@@ -342,6 +344,7 @@ class Shell:
 
     # Команды, которые обещают ничего не сохранять: активность владельца не пишется.
     READ_ONLY_COMMANDS = frozenset({"pgi"})
+    JUST_TALK = object()                            # «меню на неделю» — это не команда, а разговор
 
     def execute(self, raw):
         # Door: the owner's own terminal. Commands typed here are orders
@@ -362,13 +365,20 @@ class Shell:
         said = proactive.take_notice() if proactive is not None and hasattr(proactive, "take_notice") else None
         if said:
             print(said)
+        menu = self.__dict__.get("_menu")
+        if menu is not None and menu.at is not None:
+            if raw.isdecimal() and len(raw) < 3:
+                return menu.choose(raw)
+            menu.at = None                          # заговорил о другом — меню закрыто
         method_name = self.COMMANDS.get(cmd)
         if not self._transferred_guard(cmd if method_name is not None else ""):
             return True
         if method_name is not None:
             if not self._primary_guard(cmd):
                 return True
-            return getattr(self, method_name)(arg)
+            done = getattr(self, method_name)(arg)
+            if done is not self.JUST_TALK:
+                return done
         return self._converse(raw)
 
     @staticmethod
@@ -581,8 +591,22 @@ class Shell:
         return handle(self, arg)
 
     def _cmd_help(self, arg):
-        self.help()
+        """Меню; «help защита» — сразу тема, «help всё» — прежний полный список команд."""
+        from ui.menu import Menu, section
+        if arg.strip().lower() in ("всё", "все", "all"):
+            self.help()
+            return True
+        self._menu = Menu(self)
+        number = section(arg) if arg.strip() else None
+        self._menu.open(-1 if number is None else number)
         return True
+
+    def _cmd_menu(self, arg):
+        """«меню» и «помощь» — команды, только если за ними ничего нет или идёт название темы."""
+        from ui.menu import section
+        if arg.strip() and arg.strip().lower() not in ("всё", "все") and section(arg) is None:
+            return self.JUST_TALK
+        return self._cmd_help(arg)
 
     def _cmd_status(self, arg):
         print(json.dumps(self.sym.status(), ensure_ascii=False, indent=2)); return True
@@ -1525,6 +1549,28 @@ class Shell:
         ("immune.scan.", "просмотр кода"),
     )
 
+    # Что ищет просмотр кода. В иммунной памяти стоит имя правила, владельцу нужен смысл.
+    SCAN_RU = {
+        "PY-OPTIONAL-SECURITY-BOOTSTRAP-IMPORT": "Сим может запуститься без охраны запуска",
+        "PY-P2P-OPTIONAL-STARTUP-GUARD": "сеть может запуститься без проверки безопасности",
+        "PY-COARSE-BODY-AUTHORIZATION": "на все действия с телом одно общее разрешение",
+        "PY-CANDIDATE-EXECUTION-NOT-OPT-IN": "код-кандидат может выполниться без твоего «да»",
+        "PY-HARDCODED-CREDENTIAL-CANDIDATE": "похоже на пароль или ключ прямо в коде",
+        "PY-DYNAMIC-CODE-EXECUTION": "код собирается и выполняется на ходу",
+        "PY-OS-SHELL-COMMAND": "команда уходит прямо в систему",
+        "PY-SUBPROCESS-SHELL-TRUE": "команда уходит прямо в систему",
+        "PY-UNSAFE-DESERIALIZATION": "загрузка данных может выполнить чужой код",
+        "PY-YAML-LOAD-REVIEW": "загрузка данных может выполнить чужой код",
+        "PY-HTTP-TLS-VERIFY-DISABLED": "сайт на той стороне не проверяется",
+        "PY-TLS-CERTIFICATE-VERIFICATION-DISABLED": "сайт на той стороне не проверяется",
+        "PY-WEAK-HASH-ALGORITHM": "слабый отпечаток, его можно подделать",
+        "PY-INSECURE-TEMPFILE-NAME": "имя временного файла можно угадать",
+    }
+
+    def _suspicion_ru(self, summary):
+        rule, _, path = summary.removeprefix("Unconfirmed scan candidate: ").partition(" in ")
+        return f"{self.SCAN_RU[rule]}: {path}" if rule in self.SCAN_RU else summary
+
     def _cmd_immunity_suspicions(self):
         """Что иммунная память подозревает сейчас и сколько подозрений уже снято проверкой."""
         memory, sis = self.sym.immune_memory, self.sym.sis_integrity
@@ -1541,7 +1587,7 @@ class Shell:
             if items:
                 print(f"  {title}: {len(items)}")
                 for item in items[:5]:
-                    print(f"    - {short_time(item['observed_at'])}  {item['summary'][:110]}")
+                    print(f"    - {short_time(item['observed_at'])}  {self._suspicion_ru(item['summary'])[:110]}")
                 if len(items) > 5:
                     print(f"    ... и ещё {len(items) - 5}")
         return True
@@ -3269,7 +3315,7 @@ class Shell:
 
     def help(self):
         print("""
-Команды:
+Команды (короче и по темам — меню):
   say <text>          — сказать
   remember <text>     — запомнить
   memory [query]      — память

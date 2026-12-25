@@ -32,6 +32,7 @@ class ImmunityWorker:
         self.interval_seconds = max(0.01, float(interval_seconds))
         self.first_delay_seconds = max(0.0, float(first_delay_seconds))
         self._lock = threading.RLock()
+        self._cycle = threading.Lock()
         self._stop_event = threading.Event()
         self._thread = None
         self._last_run = None
@@ -92,7 +93,15 @@ class ImmunityWorker:
             if self._stop_event.wait(self.interval_seconds):
                 return
 
+    def busy(self):
+        return self._cycle.locked()
+
     def run_once(self):
+        """One cycle at a time: the owner may ask for one while the background thread is busy with its own."""
+        with self._cycle:
+            return self._run_cycle()
+
+    def _run_cycle(self):
         """One autonomous cycle; never raises into the background thread."""
         started = time.monotonic()
         try:
