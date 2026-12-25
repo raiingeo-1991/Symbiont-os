@@ -119,6 +119,11 @@ def test_emergency_kind(text, kind):
     assert e.detect_emergency(text) == kind
 
 
+@pytest.mark.parametrize("text", ["радости мало, но деньги нужны", "в цеху сработала тревога", "приятная усталость", "ничего страшного"])
+def test_the_word_is_there_but_not_the_feeling(text):
+    assert e.acknowledgement(text) is None
+
+
 @pytest.mark.parametrize("text", list(e.CALM_EXAMPLES))
 def test_calm_example_is_calm(text):
     assert e.detect_emergency(text) is None
