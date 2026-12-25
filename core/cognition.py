@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 import uuid
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from core import empathy as empathy_engine
@@ -22,10 +23,24 @@ from core.aliases import Aliases
 from core.body_registry import this_device
 from core.habits import Habits
 from core.own_words import OwnWords
-from core import about_owner, about_sim, model_talk
+from core import about_owner, about_sim, model_talk, reckon
 from core.shelves import ABOUT, DISLIKES, GOALS, LIKES, TASKS, Shelves, asked as asked_shelf
 from core.constants import ABOUT_LINES, CHANGES, GUESSES, MAX_MEMORY_RESULTS, ON_STORY, PROMPT_MEMORIES, TALKS
-from core.utils import now_iso
+from core.memory_record import meant
+from core.utils import now_iso, parse_iso
+
+
+def _told(record, limit=200):
+    """«не заводится» (машина опять не заводится): сказанное, а если оно было куском — и вся мысль."""
+    whole = meant(record)
+    return f"«{_one_line(record.text, limit)}»" + (f" (то есть: {_one_line(whole, limit)})" if whole != record.text else "")
+
+
+@lru_cache(maxsize=16384)       # каждый вопрос спрашивает об этом у трёхсот записей
+def _no_news(text):
+    """Вопрос или короткая просьба: «посоветуй фильм», «напомни про собрание». Сведений в них нет, в длинной могут быть."""
+    return (bool(local_reasoning_engine) and local_reasoning_engine.is_question(text)
+            or len(str(text).split()) <= 7 and (model_talk.wants(text) or bool(asking.to_memory(text))))
 
 
 def _one_line(text, limit):
@@ -105,6 +120,48 @@ class CognitiveEngine:
                 known[word] = self.aliases.one(next(iter(plain)) if len(plain) == 1 else word)
             return known[word]
         return one
+
+    def in_full(self, text):
+        """(мысль целиком, из каких записей понята): «не заводится» после «машина опять», «а где он живёт?» о Мареке."""
+        now = datetime.now(timezone.utc)
+        try:
+            said = self.memory.owner_lines((now - talk_engine.REMEMBERED).isoformat(), now.isoformat(), limit=5000)[-60:]
+            if said and self._is_echo(said[-1], text) and now - parse_iso(said[-1].created_at) <= timedelta(seconds=2):
+                said = said[:-1]                                # эта самая реплика уже в памяти
+            return talk_engine.in_full(text, now, [(parse_iso(m.created_at), m.text, m.memory_id) for m in said],
+                                       local_reasoning_engine.is_question, local_reasoning_engine.is_rule_statement,
+                                       self.memory.last_answer() or "", self.aliases.names())
+        except Exception as exc:
+            self.journal.append("memory.talk.failed", {"error_type": type(exc).__name__})
+            return text, ""
+
+    def _reckon(self, request):
+        """Счёт и время без модели (core/reckon.py); сбой здесь не мешает ответить обычной памятью."""
+        def find(words, place=False):
+            asked = self._question_words(words)
+            records = self.memory.search(words, limit=200, mark=False, exclude_sources=("symbiont", "mic"),
+                                         exclude_questions=True, also=self._other_names(words)) if asked else []
+            return sorted((m for m in records if m.kind not in ("rule", "open_loop") and named(asked, meant(m), place) and not _no_news(meant(m))),
+                          key=lambda m: str(m.created_at), reverse=True)
+
+        def named(asked, text, place):
+            """Есть всё, о чём спросили: «менял масло» — и «поменял масло». place — названное стоит после «у», «к», «в»."""
+            words = [word for _, word in local_reasoning_engine.content_words(local_reasoning_engine.tokens(text))]
+            if place:
+                words = [word for word in words if not word_forms.is_noun(word) or re.search(
+                    rf"\b(?:у|к|ко|в|во|на|до|от|из|с)\s+(?:\w+\s+)?{re.escape(word)}\b", text, re.IGNORECASE)]
+            same = [self.aliases.of(word_forms.lemma(a)) for a in asked]
+            return bool(asked) and all(any((word_forms.likeness(a, b) or 0) >= word_forms.RELATED or word_forms.same_action(a, b)
+                                           or word_forms.lemma(b) in names for b in words) for a, names in zip(asked, same))
+
+        def said(since, until):
+            told = self.memory.owner_lines(*(at.astimezone(timezone.utc).isoformat() for at in (since, until)), limit=100_000)
+            return [(parse_iso(m.created_at).astimezone(), _one_line(m.text, 140)) for m in told if m.text != request and not _no_news(meant(m))]
+        try:
+            return reckon.answer(request, datetime.now().astimezone(), find, said)
+        except Exception as exc:
+            self.journal.append("cognition.reckon_failed", {"error_type": type(exc).__name__})
+            return None
 
     def told_by_modules(self, topic):
         """Чем поделились другие модули, или None. Шины может не быть: тогда всё работает как раньше."""
@@ -705,10 +762,9 @@ class CognitiveEngine:
         asked = self._question_words(request)
         related, other = [], []
         for m in memories:
-            # «Посоветуй фильм» — просьба, сведений в ней нет; в длинной они могут быть.
-            if lr.is_question(m.text) or model_talk.wants(m.text) and len(str(m.text).split()) <= 7:
+            if _no_news(meant(m)):
                 continue
-            share, found = self._overlap(asked, m.text)
+            share, found = self._overlap(asked, meant(m))
             # В длинном рассказе запись не покроет и половины слов: там хватает двух предметов.
             (related if share >= 0.5 or found >= 2 else other).append(m)
         return related, other
@@ -749,13 +805,13 @@ class CognitiveEngine:
         try:
             for _ in range(CHANGES):
                 found = None
-                words = change_engine.topic(request, current.text)
+                words = change_engine.topic(request, meant(current))
                 since = self.memory.owner_later(words, current.created_at) if words else []
                 for m in sorted(since, key=lambda m: str(m.created_at), reverse=True):
                     # Поправку («ой нет, в субботу») показывает разговор, вопросы — не сведения.
-                    if lr.is_question(m.text) or talk_engine.correction(m.text) or self._is_echo(m, request):
+                    if _no_news(meant(m)) or talk_engine.correction(m.text) or self._is_echo(m, request):
                         continue
-                    relation = change_engine.compare(request, current.text, m.text, same, same_word)
+                    relation = change_engine.compare(request, meant(current), meant(m), same, same_word)
                     if relation == change_engine.REPLACED:
                         found = m
                         break
@@ -868,9 +924,7 @@ class CognitiveEngine:
             return "skip"
         if about_sim.asked(text):
             return "question"       # «ты человек» — вопрос и без знака
-        if local_reasoning_engine is not None and local_reasoning_engine.is_question(text):
-            return "question"
-        return "statement"
+        return "question" if _no_news(text) else "statement"
 
     def _small_talk_reply(self, request):
         kind = self.small_talk_kind(request)
@@ -893,7 +947,8 @@ class CognitiveEngine:
         """Только что сохранённое сообщение владельца — не воспоминание о нём же."""
         text = " ".join(str(getattr(record, "text", "") or "").split())
         asked = " ".join(str(request or "").split())
-        return bool(text) and text == asked and (getattr(record, "source", "") or "") != "symbiont"
+        return (bool(text) and (text == asked or word_forms.from_latin(text) == asked)
+                and (getattr(record, "source", "") or "") != "symbiont")
 
     @staticmethod
     def _owner_side(memories):
@@ -952,7 +1007,7 @@ class CognitiveEngine:
                 return None
             others = self._unique([item.record for item in named])[1:4]     # братьев бывает и двое
             return "\n".join(self._latest(named[0], about_owner.FAMILY) + [
-                f"Ещё ({local_reasoning_engine.short_time(m.created_at)}): «{_one_line(m.text, 200)}»." for m in others])
+                f"Ещё ({local_reasoning_engine.short_time(m.created_at)}): {_told(m)}." for m in others])
         field = {about_owner.AGE: "age", about_owner.WORK: "occupation"}.get(kinds[0])
         owner = getattr(self, "owner", None)
         if kinds[0] == about_owner.HABIT:
@@ -1092,7 +1147,7 @@ class CognitiveEngine:
                           if record.memory_id not in self._taught]
         except Exception as exc:
             self.journal.append("memory.meaning.failed", {"error_type": type(exc).__name__})
-        return [record for record in found if not self._is_echo(record, request)][:GUESSES]
+        return [record for record in found if not self._is_echo(record, request) and not _no_news(meant(record))][:GUESSES]
 
     def _think_for_outsider(self, request, origin):
         """Чужое задание: без памяти владельца и без записи от его имени (Закон, ст. 7 и 8).
@@ -1150,7 +1205,7 @@ class CognitiveEngine:
         when = local_reasoning_engine.short_time
         title = ("Нашёл запись:" if len(shown) == 1 else "Нашёл записи:") if exact else "Точно такого нет, а похожее есть:"
         lines = [title] + [
-            f"  {number}. «{_one_line(same[0].text, 200)}» ({when(same[0].created_at)[:5]}"
+            f"  {number}. {_told(same[0])} ({when(same[0].created_at)[:5]}"
             + (f", таких {len(same)}" if len(same) > 1 else "") + ")" for number, same in enumerate(shown, 1)]
         if len(found) > len(shown):
             lines.append(f"  и ещё {len(found) - len(shown)}: чтобы дойти до них, назови точнее")
@@ -1168,12 +1223,9 @@ class CognitiveEngine:
             return [told] if told else [], True
         words = [word for word, *_ in word_forms.content_terms(about)] or about.split()
         near = {}
-        # Записанное латиницей поиск по русскому слову не найдёт: такие записи смотрим сами.
-        latin = [m for m in self._owner_side(self.memory.visible_memories())
-                 if word_forms.from_latin(m.text) != m.text and not local_reasoning_engine.is_question(m.text)]
-        for m in latin + self.memory.search(about, limit=200, mark=False, exclude_sources=("symbiont",),
-                                            exclude_questions=True, also=self._other_names(about)):
-            share = self._overlap(words, word_forms.from_latin(m.text))[0]
+        for m in self.memory.search(about, limit=200, mark=False, exclude_sources=("symbiont",),
+                                    exclude_questions=True, also=self._other_names(about)):
+            share = self._overlap(words, meant(m))[0]
             if share >= 0.5:
                 near[m.memory_id] = (share, m)
         exact = any(share >= 0.99 for share, _ in near.values())
@@ -1200,14 +1252,18 @@ class CognitiveEngine:
             return f"Удалить не вышло ({type(exc).__name__}). Попробуй ещё раз."
         return f"{self.FORGOTTEN} Больше не вспомню. Сами слова остались в журнале разговора: по нему я учусь."
 
-    def let_go(self, memory_ids):
-        """Записей больше нет: всё, что Сим вывел из них, выводится заново."""
+    def let_go(self, memory_ids, misunderstood=()):
+        """Записей больше нет: всё, что Сим вывел из них, выводится заново. misunderstood — остались, но поняты иначе."""
         self._reasoning_context, self._taught = None, {}
         for part in (self.aliases, self.shelves, self.own_words):
             if part is not None:
                 part.start_over()
         if self.meaning is not None:
-            self.meaning.drop(memory_ids)
+            self.meaning.drop([*memory_ids, *misunderstood])
+            for memory_id in misunderstood:
+                record = self.memory.get_by_id(memory_id)
+                if record is not None:
+                    self.meaning.add(record)
 
     MODEL_PROBLEMS = {
         "limit": "не уложилась в лимит ответа; увеличить: llm настройка max_tokens 2048",
@@ -1232,6 +1288,13 @@ class CognitiveEngine:
         rid = "req-" + uuid.uuid4().hex
         model_note = ""
         self.memory.record_message("human", request)
+        request = word_forms.from_latin(request)
+        whole = self.in_full(request)[0] if local_reasoning_engine is not None else request
+        if whole != request and local_reasoning_engine.is_question(request):
+            request = whole
+        question = asking.to_memory(request)
+        if question and self._llm_state() != "ready":
+            request = question                      # «расскажи про Марека»: без модели на это отвечает память
         aside = ""
         if self.forget_records is not None and not empathy_engine.detect_emergency(request):
             answer, aside = self._forget_talk(request)
@@ -1256,7 +1319,7 @@ class CognitiveEngine:
         source = "local"; response = ""
 
         # CD-09, Закон ст. 11: беда — раньше всего остального, без модели и без вариантов.
-        emergency = empathy_engine.detect_emergency(request)
+        emergency = empathy_engine.detect_emergency(request) or empathy_engine.detect_emergency(whole)
         if emergency:
             response = empathy_engine.emergency_reply(emergency)
             source = "safety"
@@ -1279,6 +1342,12 @@ class CognitiveEngine:
             response = about_self
             source = "self"
 
+        # Который час, сколько всего и когда в последний раз — считает код, с моделью или без неё.
+        counted = None if response else self._reckon(request)
+        if counted:
+            response = counted
+            source = "reckoning"
+
         # «Да» или «нет» на вопрос Сима «напоминать ли?».
         decided = None if response else self._habit("reply", request)
         if decided:
@@ -1292,14 +1361,16 @@ class CognitiveEngine:
             source = "owner_boundary"
 
         # A rule said in conversation is kept as a standing rule (the owner's own words).
-        rule_note = None if response else self._capture_rule(request)
+        rule_note = None if response and not emergency else self._capture_rule(request)
 
         # First try deterministic local reasoning over restored memory.
         local_reasoning = None if response else self._local_reasoning(request, owner_memories)
         if local_reasoning:
             response = local_reasoning
             source = "local_reasoning"
-        if rule_note:
+        if rule_note and emergency:
+            response += "\n\n" + rule_note         # «если пахнет газом, то …»: сначала помощь, но и правило не пропало
+        elif rule_note:
             response = rule_note + ("\n\n" + response if response else "")
             source = "local_reasoning"
 
@@ -1372,7 +1443,7 @@ class CognitiveEngine:
             records = [m for m in records if self._overlap(words, m.text)[0] >= 0.99]
         if not records:
             return "Незакрытых дел не помню." if name == TASKS and not words and word_forms.available() else None
-        lines = [f"  • «{_one_line(m.text, 200)}» ({local_reasoning_engine.short_time(m.created_at)[:5]})"
+        lines = [f"  • {_told(m)} ({local_reasoning_engine.short_time(m.created_at)[:5]})"
                  for m in records[:limit]]
         if len(records) > limit:
             lines.append(f"  и ещё {len(records) - limit}")
@@ -1472,8 +1543,12 @@ class CognitiveEngine:
         result = local_reasoning_engine.reason(request, records, meant=meant)
         if not result:
             # Nothing relevant to say ourselves: what the rules imply still helps the LLM.
-            self._reasoning_context = local_reasoning_engine.context_lines(records, request, meant=meant)
+            if getattr(self, "llm", None) is not None:
+                self._reasoning_context = local_reasoning_engine.context_lines(records, request, meant=meant)
             return None
+        if result["kind"] == "gap" and local_reasoning_engine.only_asks_how(request) and any(
+                share >= 0.99 for share, _ in self._evidence(request, memories)[0]):
+            return None                         # «что с Лизой?»: о ней есть что вспомнить, а правилу данных не хватает
         event = ("cognition.local_reasoning" if result["kind"] == "conclusion"
                  else "cognition.local_reasoning_gap")
         try:
@@ -1551,14 +1626,22 @@ class CognitiveEngine:
         if shelf:
             return shelf
 
+        rules = self._rules_answer(request)
+        if rules:
+            return rules
+        if self.AGAIN.match(request):
+            return self.memory.last_answer() or "Повторять пока нечего."
+
         # CD-07: составить текст без модели нельзя — сказать об этом прямо.
         state = self._llm_state()
-        if state != "ready" and self.COMPOSE_REQUEST.search(request):
+        if state != "ready" and self.TALK.search(low):
+            return "Давай. Рассказывай, как прошёл день: что расскажешь, то запомню и потом смогу ответить."
+        if state != "ready" and not asking.goes_on(request) and (self.COMPOSE_REQUEST.search(request) or model_talk.wants(request)):
             if state == "off":
                 why = "а модель сейчас не подключена. Подключить — «llm on <адрес> <модель>»."
             else:
                 why = "а модель сейчас не отвечает. Проверь её — «llm status»."
-            return ("Составлять тексты я умею только с моделью, " + why + "\n"
+            return ("Советовать и составлять тексты я умею только с моделью, " + why + "\n"
                     "Пока могу найти в памяти, что я об этом знаю: «memory <слово>».")
 
         # Use the restored semantic context for continuation requests.
@@ -1611,6 +1694,20 @@ class CognitiveEngine:
             return answer + self._ask_back(answer)
         return "Запомнил."
 
+    AGAIN = re.compile(r"^\W*(?:повтори|ещ[её]\s+раз|не\s+понял[а]?|что\s+ты\s+сказал)(?:\s+пожалуйста)?\W*$", re.IGNORECASE)
+    TALK = re.compile(r"^\W*(?:давай\s+)?(?:поговор|побол?та|пообща)\w+(?:\s+со\s+мной)?\W*$|^\W*мне\s+скучно\W*$")
+    MY_RULES = re.compile(r"^\W*(?:(?:какие|покажи|проверь|перечисли|назови|у|меня|мне|мои|все|сейчас|есть)\s+)*правила\W*$", re.IGNORECASE)
+
+    def _rules_answer(self, request, limit=12):
+        """«Какие у меня правила?» — список. Сработавшие правила до сюда не доходят: о них ответ уже дан."""
+        if not self.MY_RULES.match(request):
+            return None
+        rules = self.memory.by_kind("rule", 500)
+        if not rules:
+            return "Правил пока нет. Скажи, например: «если давление ниже 2 бар, то чистить фильтр»."
+        more = [f"  и ещё {len(rules) - limit}"] if len(rules) > limit else []
+        return "\n".join(["Твои правила:", *(f"  • «{_one_line(meant(m), 160).rstrip('.')}»" for m in rules[:limit]), *more])
+
     def _own_words_reply(self):
         """Владелец ответил «да» или «нет» на «Это про то же, что …?»."""
         try:
@@ -1652,7 +1749,7 @@ class CognitiveEngine:
     def _overlap(self, asked, text):
         """(доля вопроса, которая есть в записи; вес совпавших слов). Предмет — 1, действие — 0.5."""
         lr = local_reasoning_engine
-        words = [w for _, w in lr.content_words(lr.tokens(text))]
+        words = [w for _, w in lr.content_words(lr.tokens(text))] + (["деньги"] if reckon.names_money(text) else [])
         total = sum(word_forms.weight(a) for a in asked)
         found = sum(word_forms.weight(a) * max((self._likeness(a, b) for b in words), default=0.0)
                     for a in asked)
@@ -1687,9 +1784,9 @@ class CognitiveEngine:
             seen.add(mid)
             if (getattr(m, "source", "") or "") == "symbiont" or m.kind in ("rule", "open_loop"):
                 continue
-            if self._is_echo(m, request) or lr.is_question(m.text):
+            if self._is_echo(m, request) or _no_news(meant(m)):
                 continue
-            share, found = self._overlap(asked, m.text)
+            share, found = self._overlap(asked, meant(m))
             if share >= 0.99 and found < 1.0 and self._about_the_same_me(request, m):
                 found = 1.0
             if share:
@@ -1715,7 +1812,7 @@ class CognitiveEngine:
 
     @staticmethod
     def _quoted(records, limit=120):
-        return "; ".join(f"«{_one_line(m.text, limit)}»" for m in records)
+        return "; ".join(_told(m, limit) for m in records)
 
     def _told_in_pieces(self, asked, pool):
         """Разговор, где есть всё, о чём спросили, но в разных репликах: [записи] или []."""
@@ -1724,7 +1821,7 @@ class CognitiveEngine:
             told = talk.before + [m] + talk.after
             if len(told) < 2:
                 continue
-            share, found = self._overlap(asked, " . ".join(x.text for x in told))
+            share, found = self._overlap(asked, " . ".join(meant(x) for x in told))
             if share >= 0.99 and found >= 1.0:
                 return told + talk.fixes
         return []
@@ -1736,7 +1833,7 @@ class CognitiveEngine:
         who = talk_engine.wanted(request)[0] not in ("имя", "кто")
         same = lambda a, b: self._likeness(a, b, who_is_who=who) >= word_forms.RELATED
         out = ""
-        if talk.after and not talk_engine.answers(request, record.text, same, pronouns=False):
+        if talk.after and not talk_engine.answers(request, meant(record), same, pronouns=False):
             out = " Дальше в том же разговоре: " + self._quoted(talk.after) + "."
         if talk.fixes:
             out += " Потом ты поправил себя: " + self._quoted(talk.fixes) + "."
@@ -1747,7 +1844,7 @@ class CognitiveEngine:
     def _fits(self, request, record):
         """В записи есть то, чего ждёт вопрос: время, число, место или человек."""
         return talk_engine.wanted(request)[0] == "предмет" or talk_engine.answers(
-            request, record.text, lambda a, b: self._likeness(a, b, who_is_who=False) >= word_forms.RELATED)
+            request, meant(record), lambda a, b: self._likeness(a, b, who_is_who=False) >= word_forms.RELATED)
 
     def _newest_first(self, request, record, opening):
         """(строки ответа, что в них названо). Если позже стало иначе, новое впереди, прежнее — прошлое."""
@@ -1755,15 +1852,15 @@ class CognitiveEngine:
         relation, newer = self._since_then(request, record)
         if relation == change_engine.REPLACED:
             fixes = self._talk(newer[0]).fixes
-            lines = [f"{opening} ({when(newer[0].created_at)}): «{_one_line(newer[0].text, 200)}»."
+            lines = [f"{opening} ({when(newer[0].created_at)}): {_told(newer[0])}."
                      + (" Потом ты поправил себя: " + self._quoted(fixes) + "." if fixes else "")]
-            lines += [f"Раньше ты говорил ({when(m.created_at)}): «{_one_line(m.text, 200)}»."
+            lines += [f"Раньше ты говорил ({when(m.created_at)}): {_told(m)}."
                       for m in newer[1:] + [record]]
             return lines, {m.memory_id for m in newer} | {record.memory_id}
-        line = f"{opening} ({when(record.created_at)}): «{_one_line(record.text, 200)}»."
+        line = f"{opening} ({when(record.created_at)}): {_told(record)}."
         line += self._continuation(request, record)
         if relation:
-            line += f" Позже ты говорил ({when(newer[0].created_at)}): «{_one_line(newer[0].text, 200)}»."
+            line += f" Позже ты говорил ({when(newer[0].created_at)}): {_told(newer[0])}."
         return [line], {m.memory_id for m in newer} | {record.memory_id}
 
     def _answer_from_memory(self, request, memories, guesses=()):
@@ -1789,9 +1886,9 @@ class CognitiveEngine:
             # «где аптечка?» — место аптечки, а не всё, где названо какое-нибудь место.
             # А раньше всех — та, к которой владелец сам привёл своими словами: она о том же предмете.
             guesses = sorted(guesses, key=lambda m: (m.memory_id not in taught, not (
-                (m.memory_id in taught or self._overlap(asked, m.text)[1] >= 1.0) and self._fits(request, m))))
+                (m.memory_id in taught or self._overlap(asked, meant(m))[1] >= 1.0) and self._fits(request, m))))
             lines, said = self._newest_first(request, guesses[0], self.NOT_SURE)
-            lines += [f"Ещё ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»."
+            lines += [f"Ещё ({lr.short_time(m.created_at)}): {_told(m)}."
                       for m in guesses[1:3] if m.memory_id not in said]
             return "\n".join(lines)
         if best:
@@ -1804,8 +1901,8 @@ class CognitiveEngine:
             if len(said) == 1 and chosen[0] is not fitting[0]:
                 # О том же говорили и позже, просто без прямого ответа: «удочки одолжил Матвею».
                 lines[0] += (f" Позже ты говорил ({lr.short_time(chosen[0].created_at)}): "
-                             f"«{_one_line(chosen[0].text, 200)}».")
-            lines += [f"Раньше ты говорил ({lr.short_time(m.created_at)}): «{_one_line(m.text, 200)}»."
+                             f"{_told(chosen[0])}.")
+            lines += [f"Раньше ты говорил ({lr.short_time(m.created_at)}): {_told(m)}."
                       for m in fitting[1:3] if m.memory_id not in said]
             return "\n".join(lines)
         if any(p in lr.norm(request) for p in self.GENERAL_STATUS):

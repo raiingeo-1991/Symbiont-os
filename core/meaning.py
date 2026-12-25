@@ -41,6 +41,7 @@ from pathlib import Path
 
 from core import talk, word_forms
 from core.asking import is_question
+from core.memory_record import meant
 
 RARITY = 0.4            # вес редкости; подобран на полигоне жизни
 SHARED = 0.4            # вес буквально совпавших слов
@@ -183,7 +184,7 @@ class MeaningIndex:
     def _add(self, record):
         if record.memory_id in self._entries or not self._is_statement(record):
             return
-        terms = word_forms.content_terms(record.text)
+        terms = word_forms.content_terms(meant(record))
         vector = self._sentence(terms)
         lemmas = frozenset(lemma for _, lemma, _ in terms)
         if vector is None or not lemmas:
@@ -234,9 +235,9 @@ class MeaningIndex:
         found, texts = [], set()
         for score, memory_id in scored:
             record = self.vault.get_by_id(memory_id)
-            if record is None or _key(record.text) in texts:
+            if record is None or _key(meant(record)) in texts:
                 continue
-            texts.add(_key(record.text))
+            texts.add(_key(meant(record)))
             found.append((score, record))
             if len(found) >= limit:
                 break
@@ -279,7 +280,7 @@ class MeaningIndex:
                 total += best * weight
             score += PAIRS * total / whole
             record = self.vault.get_by_id(memory_id) if waits else None
-            if record is not None and talk.found(question, record.text, same):
+            if record is not None and talk.found(question, meant(record), same):
                 score += WAITS
             out.append((score, memory_id))
         return sorted(out, reverse=True)

@@ -18,6 +18,12 @@ from core.memory_record import MemoryRecord
 from core.utils import human_ago, now_iso, seconds_ago
 
 
+def _read_latin(text):
+    """Русское чтение того, что сказано латиницей, или пусто."""
+    heard = word_forms.from_latin(text)
+    return heard if heard != text else ""
+
+
 class MemoryVault:
     TRUSTED_SOURCES = frozenset({
         "human", "owner", "symbiont", "internal", "reflection", "night_worker",
@@ -35,6 +41,7 @@ class MemoryVault:
         self._excluded_memory_ids_provider = None
         self.last_record_listener_errors = []
         self.last_link_listener_errors = []
+        self._thoughts = None                   # {номер записи: мысль целиком}, читается при первой нужде
         self._initialize()
 
     def pending_memory_ids(self):
@@ -217,8 +224,20 @@ class MemoryVault:
         self.db.execute("DELETE FROM memory_fts")
         self.db.execute(
             "INSERT INTO memory_fts(memory_id, text, kind, project, tags, metadata) "
-            "SELECT memory_id, text, kind, COALESCE(project, ''), tags, metadata FROM memories"
+            "SELECT m.memory_id, text, kind, COALESCE(project, ''), tags || ' ' || COALESCE(whole, ''), metadata "
+            "FROM memories m LEFT JOIN thoughts t ON t.memory_id = m.memory_id"
         )
+
+    def _read_old_latin(self):
+        """«Mashina ne zavoditsya», сказанное раньше, чем Сим научился читать латиницу: один раз, пока таблицы понятого нет."""
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'thoughts'").fetchone() is None:
+            self.db.execute("CREATE TABLE thoughts (memory_id TEXT PRIMARY KEY, whole TEXT NOT NULL, origin TEXT NOT NULL)")
+            rows = self.db.execute("SELECT memory_id, text FROM memories WHERE source = 'human' AND text GLOB '*[a-z]*' "
+                                   "AND NOT text GLOB '*[а-яА-Я]*'").fetchall()
+            read = [(row["memory_id"], whole) for row in rows if (whole := _read_latin(row["text"]))]
+            self.db.executemany("INSERT INTO thoughts (memory_id, whole, origin) VALUES (?, ?, '')", read)
+            return bool(read)
+        return False
 
     def _migrate(self):
         with self.lock:
@@ -231,6 +250,7 @@ class MemoryVault:
                 try: self.db.execute("ALTER TABLE memories ADD COLUMN last_recall TEXT")
                 except Exception: pass
 
+            read_again = self._read_old_latin()
             self.fts_available = self._fts5_available()
             if self.fts_available:
                 try:
@@ -242,7 +262,7 @@ class MemoryVault:
                     )
                     memory_count = int(self.db.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
                     fts_count = int(self.db.execute("SELECT COUNT(*) FROM memory_fts").fetchone()[0])
-                    if memory_count != fts_count:
+                    if read_again or memory_count != fts_count:
                         self._fts_rebuild()
                 except Exception:
                     self.fts_available = False
@@ -314,10 +334,12 @@ class MemoryVault:
         return max(0.0, imp + rc - age * DECAY_PER_DAY)
 
     def remember(self, text, kind="general", importance=5, project=None,
-                 tags=None, source="internal", metadata=None):
+                 tags=None, source="internal", metadata=None, whole="", origin=""):
+        """whole — мысль целиком, если сказано куском; origin — записи, без которых её не понять."""
         if not text or not text.strip(): raise ValueError("Пустая память")
         importance = max(1, min(10, int(importance)))
         mem_id = "mem-" + uuid.uuid4().hex; ts = now_iso()
+        whole = whole or (_read_latin(text) if source in ("human", "mic") else "")
         tags_json = json.dumps(list(tags or []), ensure_ascii=False)
         metadata_json = json.dumps(dict(metadata or {}), ensure_ascii=False)
         with self.lock:
@@ -331,7 +353,10 @@ class MemoryVault:
                     self.db.execute(
                         "INSERT INTO memory_fts(memory_id, text, kind, project, tags, metadata) "
                         "VALUES (?, ?, ?, ?, ?, ?)",
-                        (mem_id, text.strip(), kind, project or "", tags_json, metadata_json))
+                        (mem_id, text.strip(), kind, project or "", f"{tags_json} {whole}".strip(), metadata_json))
+                if whole:
+                    self.db.execute("INSERT INTO thoughts (memory_id, whole, origin) VALUES (?, ?, ?)", (mem_id, whole, str(origin)))
+                    self._wholes()[mem_id] = whole
                 event_payload = {
                     "memory_id": mem_id, "kind": kind, "importance": importance
                 }
@@ -503,6 +528,7 @@ class MemoryVault:
             text = flat(record.text).rstrip(" .,!?;:…")
             # Длинную запись Сим цитирует не целиком, короткую — до закрывающей кавычки.
             quotes.append(re.escape("«" + text[:100]) + ("" if len(text) > 100 else r"[ .,!?;:…]*»"))
+            quotes += [re.escape("(то есть: " + flat(row["whole"])[:100]) for row in self._thoughts_from(record.memory_id)]
         quoted = re.compile("|".join(quotes)) if quotes else None
         echoes = [record for record in own if record.memory_id in replies
                   or (quoted.search(flat(record.text)) if record.source == "symbiont" else flat(record.text) in copies)]
@@ -526,6 +552,7 @@ class MemoryVault:
                     self.db.execute("DELETE FROM memories WHERE memory_id = ?", (memory_id,))
                     if self.fts_available:
                         self.db.execute("DELETE FROM memory_fts WHERE memory_id = ?", (memory_id,))
+                    self._lose_thoughts(memory_id)
                     self.db.execute("DELETE FROM links WHERE from_id = ? OR to_id = ?", (memory_id, memory_id))
                     self.db.execute("DELETE FROM memory_review WHERE memory_id = ?", (memory_id,))
                     self.db.execute(
@@ -540,6 +567,34 @@ class MemoryVault:
                 raise
         self._flush_journal_outbox()
         return gone
+
+    def _wholes(self):
+        """{номер записи: мысль целиком}."""
+        if self._thoughts is None:
+            self._thoughts = {row["memory_id"]: row["whole"] for row in self.db.execute("SELECT memory_id, whole FROM thoughts")}
+        return self._thoughts
+
+    def _thoughts_from(self, memory_id):
+        """Мысли, которые без этой записи не понять."""
+        return self.db.execute("SELECT t.memory_id, whole, tags, text FROM thoughts t LEFT JOIN memories m ON m.memory_id = t.memory_id "
+                               "WHERE instr(origin, ?) OR t.memory_id = ?", (memory_id, memory_id)).fetchall()
+
+    def understood_from(self, memory_ids):
+        """Номера записей, понятых из этих."""
+        with self.lock:
+            return sorted({row["memory_id"] for number in memory_ids for row in self._thoughts_from(str(number))} - set(memory_ids))
+
+    def _lose_thoughts(self, memory_id):
+        """Забыли «Марина заболела» — «ей лучше» остаётся, но что это о Марине, Сим больше не знает."""
+        for row in self._thoughts_from(memory_id):
+            plain = _read_latin(row["text"] or "")
+            self.db.execute("DELETE FROM thoughts WHERE memory_id = ?", (row["memory_id"],))
+            if plain:
+                self.db.execute("INSERT INTO thoughts (memory_id, whole, origin) VALUES (?, ?, '')", (row["memory_id"], plain))
+            if self.fts_available:
+                self.db.execute("UPDATE memory_fts SET tags = ? WHERE memory_id = ?",
+                                (f"{row['tags'] or '[]'} {plain}".strip(), row["memory_id"]))
+        self._thoughts = None
 
     def forgotten_ids(self):
         """Номера записей, которые владелец забыл."""
@@ -971,7 +1026,7 @@ class MemoryVault:
 
     def _to_record(self, row):
         keys = row.keys()
-        return MemoryRecord(
+        record = MemoryRecord(
             memory_id=row["memory_id"], text=row["text"], kind=row["kind"],
             importance=row["importance"], created_at=row["created_at"],
             updated_at=row["updated_at"], source=row["source"],
@@ -979,6 +1034,10 @@ class MemoryVault:
             metadata=json.loads(row["metadata"]),
             recall_count=int(row["recall_count"]) if "recall_count" in keys else 0,
             last_recall=row["last_recall"] if "last_recall" in keys else None)
+        whole = self._wholes().get(record.memory_id)
+        if whole:
+            record.whole = whole
+        return record
 
     def close(self):
         with self.lock: self.db.close()

@@ -18,6 +18,14 @@ class MemoryRecord:
     metadata: Dict[str, Any] = field(default_factory=dict)
     recall_count: int = 0
     last_recall: Optional[str] = None
+    # Мысль целиком, если сказано куском или латиницей: «машина опять не заводится». Это не запись, а понятое рядом
+    # с ней: наружу не уходит и стирается, когда владелец забывает то, из чего понято (таблица thoughts).
+    whole = ""
 
     def export(self):
         return asdict(self)
+
+
+def meant(record):
+    """Что этой записью сказано: мысль целиком, а если она и так целая — сами слова."""
+    return getattr(record, "whole", "") or record.text

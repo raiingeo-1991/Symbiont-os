@@ -28,6 +28,7 @@ from pathlib import Path
 
 from core import talk, word_forms
 from core.local_reasoning import NEGATIONS, STOP, is_question
+from core.memory_record import meant
 from core.utils import atomic_write, parse_iso
 
 SOON = timedelta(minutes=2)             # дольше молчал — это уже новый вопрос
@@ -192,7 +193,7 @@ class OwnWords:
         return any(word_forms.likeness(word, other) == 1.0
                    for record in (self.vault.owner_later(things, "", limit=20) if things else ())
                    if not is_question(record.text)
-                   for word in things for other, *_ in word_forms.content_terms(record.text))
+                   for word in things for other, *_ in word_forms.content_terms(meant(record)))
 
     def _maybe_same(self, own, plain, answer):
         return talk.wanted(own)[0] == talk.wanted(plain)[0] or self._close(own, plain, answer) >= SOME
@@ -256,7 +257,7 @@ class OwnWords:
     def _record(self, memory_id):
         if memory_id not in self._words:
             record = self.vault.get_by_id(memory_id)
-            words = [word for word, *_ in word_forms.content_terms(record.text)] if record else []
+            words = [word for word, *_ in word_forms.content_terms(meant(record))] if record else []
             self._words[memory_id] = (words, record)
         return self._words[memory_id]
 

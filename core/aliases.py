@@ -17,6 +17,7 @@ from collections import defaultdict
 
 from core import word_forms
 from core.about_owner import KIN
+from core.memory_record import meant
 
 # Одно и то же лицо, как его ни назови.
 SAME = (
@@ -31,6 +32,7 @@ TITLES = frozenset(("пан", "пани", "господин", "госпожа", 
 _NAME = r"([А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ][а-яё]+)?)"
 _CALLED = re.compile(r"((?:[а-яё]+\s+){1,4})зовут\s+" + _NAME, re.IGNORECASE)
 _IS_MY = re.compile(_NAME + r"\s*(?:[—–-]\s*(?:это\s+)?|это\s+)(?:мо[йяё]|наш[ае]?)\s+([а-яё]+)")
+_MY_IS = re.compile(r"\b(?:мо[йяё]|наш[ае]?)\s+([а-яё]+)\s*[—–-]\s*(?:это\s+)?" + r"([А-ЯЁ][а-яё]+)")       # «мой дедушка — Казимир»
 _MEANS = re.compile(r"^\s*([а-яё]+)\s*(?:[—–=-]\s*(?:это\s+)?|это\s+)(?:(?:мо[йяё]|наш[ае]?)\s+)?([а-яё]+)\s*[.!]?\s*$",
                     re.IGNORECASE)
 _WORD = re.compile(r"[А-ЯЁа-яё]+")
@@ -72,10 +74,15 @@ class Aliases:
                     if "*" not in hidden and record.memory_id not in hidden:
                         self._read(record)
 
+    def names(self):
+        """Имена, которые владелец назвал: «собаку зовут Гром»."""
+        self._load()
+        return frozenset(self._roles)
+
     def _read(self, record):
         if (getattr(record, "source", "") or "human") != "human" or not word_forms.available():
             return
-        links = self.links_in(record.text)
+        links = self.links_in(meant(record))
         for role, name in links:
             self._names[role].add(name)
             self._roles[name].add(role)
@@ -85,7 +92,7 @@ class Aliases:
             self._persons[role] |= first if len(first) > 1 else {names}
         # «Костя — мой брат» связывает роль с именем, а не делает слова одинаковыми:
         # иначе два брата стали бы одним человеком.
-        for first, second in () if links else self.synonyms_in(record.text):
+        for first, second in () if links else self.synonyms_in(meant(record)):
             both = self._same[first] | self._same[second] | {first, second}
             for word in both:
                 self._same[word] = both
@@ -105,7 +112,7 @@ class Aliases:
             # «Сына моей сестры зовут Артём» — это не мой сын: два лица сразу не разбираем.
             if len(people) == 1 and name[0].isupper():
                 link(people[0], name)
-        for name, role in _IS_MY.findall(text):
+        for name, role in _IS_MY.findall(text) + [(name, role) for role, name in _MY_IS.findall(text[:1].lower() + text[1:]) if word_forms.is_name(name)]:
             if word_forms.is_person(role):
                 link(role, name)
         words = list(_WORD.finditer(text))

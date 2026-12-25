@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import heapq
 import re
 from functools import lru_cache
 
@@ -90,7 +91,8 @@ _ACTION_PAIRS = tuple(frozenset(pair.split()) for pair in (
     "вставать встать", "ловить поймать", "класть положить", "расти вырасти", "пить выпить", "есть съесть",
     "есть поесть", "забывать забыть", "покупать купить", "возвращать вернуть", "решать решить", "вешать повесить",
     "сажать посадить", "готовить приготовить", "мыть помыть", "мыть вымыть", "печь испечь", "успевать успеть",
-    "надевать надеть", "варить сварить", "шить сшить"))
+    "надевать надеть", "варить сварить", "шить сшить",
+    "заменить поменять", "менять заменить", "вернуться прийти", "вернуться приходить", "возвращаться приходить"))
 # Перед этими концами приставка должна быть та же: «отдавать» — «отдать», но не «продать».
 _ACTION_TAILS = tuple(tuple(pair.split()) for pair in (
     "давать дать", "бирать брать", "нимать нять", "крывать крыть", "зывать звать", "сылать слать", "ходить йти",
@@ -169,14 +171,19 @@ def _same_root(first: str, second: str) -> bool:
     (short, pos_a), (long, pos_b) = _stem(first), _stem(second)
     if "ADVB" in (pos_a, pos_b):
         return False
+    verbs = sum(pos in ("VERB", "INFN") for pos in (pos_a, pos_b))
+    if verbs == 1:                                  # «заправка» — «заправился», «стрижка» — «стригся»
+        done, thing = (short, long) if pos_a in ("VERB", "INFN") else (long, short)
+        if len(thing) >= 5 and thing.endswith("к") and (done + " ").translate(_ROOT_SOUNDS).startswith(thing[:-1].translate(_ROOT_SOUNDS)):
+            return True
     if len(short) > len(long):
         short, long = long, short
-    verbs = sum(pos in ("VERB", "INFN") for pos in (pos_a, pos_b))
     # У пары «предмет — действие» хватает четырёх букв, двум предметам нужно пять:
     # иначе «карта» оказалась бы роднёй «картины», а «полка» — «полковника».
     return long.startswith(short) and len(short) >= (4 if verbs == 1 else 5)
 
 
+_ROOT_SOUNDS = str.maketrans("гкх", "жчш")
 RELATED = 0.8       # однокоренное слово — ещё не то же самое: «мечта» и «мечтает»
 
 
@@ -216,7 +223,7 @@ def verb_kind(word: str):
     return "action" if str(tag.POS) == "INFN" or "impr" in tag else ""
 
 
-COUNT_WORDS = frozenset({"тысяча", "миллион", "сотня", "десяток", "половина", "пара", "раз", "ноль"})
+COUNT_WORDS = frozenset({"сто", "тысяча", "миллион", "сотня", "десяток", "половина", "пара", "раз", "ноль"})
 
 
 @lru_cache(maxsize=4096)
@@ -328,6 +335,25 @@ def cases(word: str) -> frozenset:
                      if parse.score >= MIN_PARSE_SCORE and parse.tag.case)
 
 
+def inflect(word: str, case: str, gender: str = "") -> str:
+    """Слово в нужном падеже: («Ольга», «gent») — «Ольги». Не умеем — как было. gender — какого оно рода, если известно."""
+    # «Эля» — имя целиком, а не «чей? Эля»; «она» и «Нике» — Ника, а не ник.
+    likely = lambda parse: (gender in ("masc", "femn", "neut") and str(parse.tag.gender) != gender, parse.normal_form != str(word).lower())
+    for parse in sorted(_parses(str(word)), key=likely):
+        if str(parse.tag.POS) in ("NOUN", "NPRO") and parse.tag.case:
+            made = parse.inflect({case})
+            if made is not None:
+                return made.word.capitalize() if str(word)[:1].isupper() else made.word
+    return str(word)
+
+
+def agreement(word: str) -> frozenset:
+    """{(род или «мн», одушевлённое ли)} — с чем это слово может согласоваться. «Ника» — имя, а не «чего? ника»."""
+    nouns = [parse for parse in _parses(str(word)) if str(parse.tag.POS) == "NOUN"]
+    return frozenset(("мн" if str(parse.tag.number) == "plur" else str(parse.tag.gender), "anim" in parse.tag or "Name" in parse.tag)
+                     for parse in [parse for parse in nouns if "Name" in parse.tag] or nouns)
+
+
 def same_case(first: str, second: str) -> bool:
     """Слова могут стоять в одном падеже: «жена Ольга» — да, «мама Соне» — нет."""
     return bool(cases(first) & cases(second))
@@ -358,48 +384,90 @@ def names_it(role: str, name: str) -> bool:
     return any(score > best.get("gent", 0.0) for case, score in best.items() if case in in_case)
 
 
-# ------------------------------------------------------------------ русский латиницей: «zabud pro pasport»
+# ------------------------------------------------------------------ русский латиницей: «nasos opyat gudit»
 
-_LATIN = (("shch", "щ"), ("sch", "щ"), ("tsya", "тся"), ("yo", "е"), ("jo", "е"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"),
-          ("ch", "ч"), ("sh", "ш"), ("yu", "ю"), ("ya", "я"), ("ye", "е"),
-          *zip("abvgdezijklmnoprstufhxcwq'`", "абвгдезижклмнопрстуфххцвкьь"))
-_VOWELS = "аеиоуыэюя"
-# «Bila», «mi», «eto»: такие слова тоже есть, но в виду имеют другое, куда более частое.
-_MEANT = ((re.compile(r"^ет(?=(?:о|а|и|у|от|ого|ому|им|ом|ой|их)$)"), "эт"), (re.compile(r"^бил(?=[аои]?$)"), "был"),
-          (re.compile(r"^([мтвб])и$"), r"\1ы"))
-# Что на письме латиницей теряется: мягкий знак, «ы», «ж» («kazetsya»), «щ».
-_LOST = ((r"$", "ь"), ("и", "ы"), ("з", "ж"), ("ш", "щ"), ("тся", "ться"))
+# Первой стоит обычная буква, за ней те, что пишут так же: «kazetsya» — «кажется», «ekran» — «экран».
+_LATIN = {sounds: letters.split() for sounds, letters in (pair.split(":") for pair in (
+    "shch:щ|sch:щ сч|tsya:тся ться|sh:ш щ|ch:ч|zh:ж|kh:х|ts:ц тс|yo:е йо|yu:ю|ju:жу ю|ya:я|ja:жа я|ye:е ье|je:же е|jo:жо е|a:а|b:б|c:ц к|d:д|"
+    "e:е э|f:ф|g:г|h:х|i:и ы й|j:ж й|k:к|l:л|m:м|n:н|o:о|p:п|q:к|r:р|s:с|t:т|u:у|v:в|w:в|x:х кс|y:ы й|z:з ж|':ь ъ|`:ь ъ").split("|"))}
+_LATIN_ENDS = {"iy": ("ый", "ий"), "im": ("ым", "им"), "ix": ("ых", "их"), "ih": ("ых", "их"), "imi": ("ыми", "ими")}
+_VOWELS, _CONSONANTS = "аеиоуыэюя", "бвгджзклмнпрстфхцчшщ"
+# Кого предпочесть, если по буквам выходит и другое слово: «den» — «день», а не «ден».
+_LIKELY = frozenset("""это этом этого этим этот эта эту эти этих этой мы ты вы бы был была было были быть бывает бывал бывать быстро
+    опять день весь очень часть пять шесть семь пусть хоть ведь суть жаль роль целью чаще пища путь огонь кровь боль грудь гость тень вещь
+    вещи ложь кость цепь мазь тетрадь ливень уголь коньки сеть сын мать теща тещи теще тещу тещей сим летний ученый пуш
+    рынок рынка рынке рынку рынком воды цены смены зимы силы пары вопросы годы жены фермы тесты цветы следы горы трубы разы заводы газы
+    грозы сады погоды весы целы мышцы мышь мыло пыль пыли дым дыма дыры дырка сыр сыра сыром лыжи опыт выводы запасы полеты
+    жить дать брать снять занять забыть забыл забыла забыли мыть мыл мыла мыли пить бить лить выпил выдал выдали выдает выдать
+    пытаюсь пытаться пытался пыталась пытались пытается простыл простыла простыли съел съела съели объели въезд въезде
+    возьму возьмем возьмет возьмут возьмешь возьмемся семья семьи семье семью семьей платье белье пьет бьет жилье третье третьей статьи зеленью матерью прибыл""".split())
 
 
-def _by_sound(word: str) -> str:
-    out = ""
-    while word:
-        if word[0] == "y" and word[:2] not in ("yo", "yu", "ya", "ye"):     # «chay» — «чай», «zabyt» — «забыт»
-            sounds, letter = "y", "й" if out and out[-1] in _VOWELS else "ы"
-        else:
-            sounds, letter = next((pair for pair in _LATIN if word.startswith(pair[0])), (word[0], word[0]))
-        out, word = out + letter, word[len(sounds):]
+# «Esli …, to proverit» — «проверить»: после этих слов говорят, что сделать.
+_TO_DO = re.compile(r"\b(то|надо|нужно|можно|нельзя|пора|хочу|хотел\w*|могу|можешь|буду|будем|должен|должна|чтобы)\s+([а-я]+[иеаяыу]т|(?:с|съ)?ест)\b", re.IGNORECASE)
+
+
+# «Кот не ест», но «у меня есть», «то есть», «есть хлеб?».
+_THERE_IS = re.compile(r"(^\W*ест|\b(?:у\s+[а-я]+|то|там|тут|здесь|уже)\s+ест)\b", re.IGNORECASE)
+_FOREIGN = re.compile(r"\b(?:hi|yes|exit|the|is|are|was|not|file|error|and|of|in|for|with|you|how|hello|this|that|from|have|can|run|get|set|test|found|command|memory"
+                      r"|open|close|start|stop|new|my|your|what|where|when|who|why|please|\w*(?:dz|rz|cz|sz)\w*)\b|://", re.IGNORECASE)
+
+
+def _readings(word: str) -> list:
+    """[(сколько отступлений, слово)]: сначала по обычным буквам, дальше — с одним и двумя отступлениями."""
+    line, out = [(0, 0, "")], []
+    while line and len(out) < 300:
+        far, at, done = heapq.heappop(line)
+        at = -at
+        if at == len(word):
+            out.append((far, done))
+            continue
+        if done[-1:] in _CONSONANTS and done and word[at:] in _LATIN_ENDS:      # «stariy» — «старый», «siniy» — «синий»
+            for more, letters in enumerate(_LATIN_ENDS[word[at:]]):
+                heapq.heappush(line, (far + more, -len(word), done + letters))
+        sounds = next((word[at:at + size] for size in (4, 3, 2, 1) if word[at:at + size] in _LATIN), word[at])
+        size, letters = len(sounds), _LATIN.get(sounds, [sounds])
+        if sounds == "y" and done[-1:] in _VOWELS and done:                      # «chay» — «чай», «zabyt» — «забыт»
+            letters = letters[::-1]
+        for more, letter in enumerate(letters):
+            # Мягкий и твёрдый знаки пишут редко: «opyat», «obyavil».
+            signs = ("", "ь", "ъ") if word[at + size:at + size + 1] in ("e", "y", "j") else ("", "ь")
+            for sign in signs if letter[-1] in _CONSONANTS else ("",):
+                if far + bool(more) + bool(sign) <= 2:
+                    heapq.heappush(line, (far + bool(more) + bool(sign), -at - size, done + letter + sign))
     return out
 
 
-@lru_cache(maxsize=4096)
-def _word_from_latin(word: str) -> str:
-    """Из похожих на слух берём слово, которое есть в словаре, и поближе к написанному."""
-    heard = _by_sound(word)
-    for sounds, meant in _MEANT:
-        if sounds.search(heard):
-            return sounds.sub(meant, heard)
-    if not available():
-        return heard
-    near = [heard, _by_sound(re.sub(r"j(?=[au])", "y", word))]
-    for sound, letter in _LOST:
-        near += [re.sub(sound, letter, form) for form in near]
-    return next((form for form in near if lemmas(form) or weight(form) == 0.0), heard)
+@lru_cache(maxsize=8192)
+def _word_from_latin(word: str, name: bool = False) -> tuple:
+    """(русское слово, есть ли оно в словаре). Берём то, что есть в словаре, и поближе к написанному. name — с большой буквы."""
+    readings, analyzer = _readings(word), _analyzer()
+    known = [(far, form) for far, form in readings if analyzer is not None and analyzer.word_is_known(form)]
+    nearest = max(1, known[0][0]) if known else 2
+    found = ([form for far, form in known if name and far <= nearest and is_name(form)]
+             or [form for far, form in readings if far <= nearest and form in _LIKELY] or [form for _, form in known])
+    english = not found and re.search(r"[wq]|ck|ph|th|oo|ou|ee", word)          # «cloud», «iphone»
+    return word if english else (found or [readings[0][1]])[0], bool(found)
 
 
 def from_latin(text: str) -> str:
     """Русские слова, записанные латиницей, — русскими буквами; другой текст возвращается как есть."""
     text = str(text or "")
-    if re.search(r"[а-яё]", text, re.IGNORECASE) or not re.search(r"[a-z]", text, re.IGNORECASE):
+    if len(text) > 2000 or not re.search(r"[a-z]", text, re.IGNORECASE) or re.search(r"[^\W\d_a-zA-Z]", text):
+        return text                 # есть и другие буквы; длинное латиницей — журнал или программа, а не разговор
+    words = re.findall(r"[a-z'`]+", text.lower())
+    known = [word for word in words if _word_from_latin(word)[1]]
+    # «Stiralka techet»: хватит и половины слов. «Error: file not found», «dobry dzien» — не по-русски.
+    if available() and sum(map(len, known)) <= 0.5 * sum(map(len, words)) and (
+            2 * len(known) < len(words) != 1 or _FOREIGN.search(text)):
         return text
-    return re.sub(r"[a-z'`]+", lambda match: _word_from_latin(match[0]), text.lower())
+
+    def russian(match):
+        word = _word_from_latin(match[0].lower(), match.start() > 0 and match[0][0].isupper())[0]
+        return word.capitalize() if match[0][0].isupper() else word
+    heard = re.sub(r"[a-z'`]+", russian, text, flags=re.IGNORECASE)
+    heard = _TO_DO.sub(lambda match: match[0] + ("ь" if lemmas(match[2].lower() + "ь") and str(best_tag(match[2] + "ь").POS) == "INFN" else ""),
+                       _THERE_IS.sub(r"\1ь", heard))
+    # «Весь день», но «вес коробки».
+    return re.sub(r"\b(вес)ь\s+([а-я]+)", lambda match: match[0] if not is_noun(match[2]) or ("masc" in {kind for kind, _ in agreement(match[2])}
+                  and {"nomn", "accs"} & cases(match[2])) else f"{match[1]} {match[2]}", heard, flags=re.IGNORECASE)

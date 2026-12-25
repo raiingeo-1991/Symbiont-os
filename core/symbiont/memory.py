@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from core import provenance
+from core import provenance, word_forms
 from core.symbiont import _core
 
 
@@ -28,13 +28,14 @@ class MemoryMixin:
                 "memory.sqlite3 failed SQLite integrity check: " + problem
             )
 
-    def remember(self, text, kind="general", importance=5, tags=None):
+    def remember(self, text, kind="general", importance=5, tags=None, **understood):
+        """understood — whole и origin: мысль целиком и записи, из которых она понята."""
         # An owner's rule ("если …, то …") is kept as a rule: it does not fade like memories.
         if (kind == "general" and _core.local_reasoning_engine is not None
-                and _core.local_reasoning_engine.is_rule_statement(text)):
+                and _core.local_reasoning_engine.is_rule_statement(word_forms.from_latin(text))):
             kind, importance = "rule", max(int(importance), 10)
         return self.memory.remember(text=text, kind=kind, importance=importance,
-                                    tags=tags, source="human")
+                                    tags=tags, source="human", **understood)
 
     def _memory_seal_attested(self):
         """Was memory ever sealed? The journal and the SIS-anchored immune memory say.
@@ -127,10 +128,11 @@ class MemoryMixin:
         # Сначала решение владельца, потом удаление: пропажа без такого решения — тревога (ст. 6).
         if self.memory_integrity is not None:
             self.memory_integrity.forget(records)
+        understood = self.memory.understood_from([record.memory_id for record in records])
         gone = self.memory.forget([record.memory_id for record in records])
         self.memory_integrity_status = self._memory_integrity_status()
         ids = [record.memory_id for record in gone]
-        self.mind.let_go(ids)
+        self.mind.let_go(ids, understood)
         if self.sce is not None:
             self.sce.store.silence(ids)
         if self.memory_v2 is not None and self.memory_v2.enabled:

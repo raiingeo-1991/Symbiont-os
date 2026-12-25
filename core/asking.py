@@ -61,7 +61,7 @@ _STOPS = frozenset(",.;:!—")
 
 def is_question(text) -> bool:
     """Вопрос или просьба вспомнить. При сомнении — нет."""
-    low = " ".join(str(text or "").lower().replace("ё", "е").split())
+    low = " ".join(word_forms.from_latin(text).lower().replace("ё", "е").split())
     if "?" in low:
         return True
     padded = f" {low} ".replace(" что ли ", " ")         # «возраст, что ли» — не вопрос
@@ -81,6 +81,35 @@ def _retold(low, phrase):
     sentence = re.split(r"[.!;…]", low[:low.index(phrase)])[-1]
     lead = _TOKEN.findall(sentence.rpartition(",")[0])
     return any(_RETELLS.match(word) for word in lead) and not any(word in APPEALS | SHOW | _FIND_OUT for word in lead)
+
+
+_PLEASE = re.compile(r"^\W*(?:(?:ну|а|и|так|слушай|короче|сим|пожалуйста|можешь|ты)\W+)*(скажи|подскажи|напомни|ответь|вспомни|расскажи|покажи|найди"
+                     r"|перечисли|поищи|посмотри)(?:те|-ка)?\b\W*(?:(?:мне|нам|пожалуйста|все|всё|ещ[её]|запис[ьи]|что-нибудь|сим|там)\b\W*)*(.*?)\W*$",
+                     re.IGNORECASE | re.DOTALL)
+_LISTS = re.compile(r"^(?:(?:мои|моих|все|открытые|незакрытые)\s+)*(?:дела|задачи|цели|мечты|планы|вкусы|правила)$", re.IGNORECASE)
+
+
+def to_memory(text):
+    """Просьба, на которую может ответить память, — вопросом. Иначе пусто: «расскажи анекдот».
+
+    «Расскажи про Марека» — «что ты знаешь про Марека?», «подскажи, где паспорт» — «где паспорт?»,
+    «покажи мои цели» — «какие у меня цели?», «найди паспорт» — «что ты знаешь про паспорт?».
+    """
+    found = _PLEASE.match(str(text or ""))
+    verb, rest = (found[1].lower(), " ".join(found[2].split())) if found else ("", "")
+    tokens = _TOKEN.findall(rest.lower().replace("ё", "е"))
+    if not tokens or len(tokens) > 12:
+        return ""
+    if _starts_as_question(tokens):
+        return rest + "?"
+    if _LISTS.match(rest):
+        return "какие у меня " + re.sub(r"^(?:(?:мои|моих|все)\s+)+", "", rest, flags=re.IGNORECASE) + "?"
+    if re.match(r"(?:про|о|об|обо|насчет|насчёт)\s+(?!себя\b|себе\b|тебя\b|тебе\b)", rest, re.IGNORECASE):
+        return f"что ты знаешь {rest}?"
+    if verb in ("найди", "поищи", "покажи", "напомни", "вспомни") and len(tokens) <= 4 and any(map(word_forms.is_noun, tokens)) and not any(
+            str(getattr(word_forms.best_tag(word), "POS", "")) in ("INFN", "VERB") for word in tokens):
+        return f"что ты знаешь про {rest}?"
+    return ""
 
 
 _GO_ON = ("дальше", "продолж", "следующ", "останов", "нача", "шаг")

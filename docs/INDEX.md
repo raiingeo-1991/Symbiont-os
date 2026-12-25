@@ -25,6 +25,7 @@
 |---|---|
 | [MANIFEST](../MANIFEST.md) | Архитектура и границы частей |
 | [LOCAL_REASONING](LOCAL_REASONING.md) | Выводы по правилам без модели |
+| [WITHOUT_MODEL](WITHOUT_MODEL.md) | Разговор без модели: что Сим понимает и на что отвечает сам |
 | [SCE](SCE.md), [концепция](SCE_CONCEPT_v0.1.md) | Мышление: связи, сценарии, гипотезы |
 | [SCA-1](SCA-1.md), [локальный свидетель](SCA1_LOCAL_WITNESS.md) | Непрерывность |
 | [SCP-1](SCP-1.md), [ограничения P2P](P2P_KNOWN_LIMITS.md) | Связь между узлами |

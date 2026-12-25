@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from core import word_forms
 from core.symbiont import _core
 from core.utils import whole_text
 
@@ -376,15 +377,18 @@ class LLMMixin:
         memory, so the Symbiont remembers what it said, not only what it heard.
         """
         text = whole_text(text)
+        heard = word_forms.from_latin(text)         # «nasos gudit» — «насос гудит»; в памяти остаётся, как сказано
         # CD-08: what is worth remembering. Small talk stays in the conversation
         # log (record_message) but is not a memory; a question fades faster than a fact.
-        worth = self.mind.dialog_worth(text) if hasattr(self.mind, "dialog_worth") else "statement"
-        if worth == "skip" or getattr(self.mind, "forgetting", lambda text: False)(text):
+        worth = self.mind.dialog_worth(heard) if hasattr(self.mind, "dialog_worth") else "statement"
+        if worth == "skip" or getattr(self.mind, "forgetting", lambda text: False)(heard):
             mem_id, links, sce_note = None, [], ""
         else:
-            mem_id = self.remember(text, kind="dialog", importance=3 if worth == "question" else 5)
-            links = self.mind.build_links(mem_id, text)
-            sce_note = self._sce_message_note(mem_id, text)
+            whole, origin = self.mind.in_full(heard) if worth != "question" and hasattr(self.mind, "in_full") else (heard, "")
+            mem_id = self.remember(text, kind="dialog", importance=3 if worth == "question" else 5,
+                                   **({"whole": whole, "origin": origin} if whole != text else {}))
+            links = self.mind.build_links(mem_id, heard)
+            sce_note = self._sce_message_note(mem_id, heard)
         result = self.speak(text)
         reply_id = None
         reply = str(result.get("response") or "").strip()

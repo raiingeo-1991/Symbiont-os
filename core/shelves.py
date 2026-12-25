@@ -26,6 +26,7 @@ from pathlib import Path
 from core import about_owner, change, talk, word_forms
 from core.change import Phrase
 from core.local_reasoning import is_question
+from core.memory_record import meant
 from core.utils import atomic_write, parse_iso
 
 ABOUT, LIKES, DISLIKES, GOALS, TASKS = "о себе", "люблю", "не люблю", "цели", "дела"
@@ -365,7 +366,7 @@ class Shelves:
                 self._take(record)
 
     def _take(self, record):
-        text, moment = str(record.text), parse_iso(record.created_at)
+        text, moment = str(meant(record)), parse_iso(record.created_at)
         readings = read(text, self._about_self is not None and abs(moment - self._about_self) <= talk.PAUSE)
         if any(reading.shelf == ABOUT for reading in readings):
             self._about_self = moment

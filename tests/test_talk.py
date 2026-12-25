@@ -48,7 +48,7 @@ def test_pieces_are_joined_by_time(tmp_path):
         [("как зовут ветеринара?", "Марина"), ("что назначили Рексу?", "уколы")])
     assert [a["verdict"] for a in asked] == ["верно", "верно"] and all(a["shown"] for a in asked)
     assert all("Кристина" not in a["answer"] for a in asked)      # другой день — другой разговор
-    assert "Одной фразой ты этого не говорил" in asked[1]["answer"]
+    assert "«уколы ему назначили» (то есть: уколы Рексу назначили)" in asked[1]["answer"]
 
 
 @needs_words

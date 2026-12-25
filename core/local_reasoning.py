@@ -21,8 +21,9 @@ import os
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
+from functools import lru_cache
 
-from core import word_forms
+from core import empathy, word_forms
 from core.asking import is_question  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
 
 # ------------------------------------------------------------
@@ -110,8 +111,14 @@ RULE_INTENT = GENERIC_INTENT + STATUS_INTENT + (
     "что делать", "как быть", "как поступ", "что нужно", "что надо", "почему", "отчего", "зачем", "можно", "нужно ли",
     "надо ли", "пора ли", "стоит ли", "должен ли", "должна ли")
 _LOOK = re.compile(r"\b(?:проверь|посмотри|глянь|объясни)\b")
+_WHAT_NOW = re.compile(r"\bчто\s+(?:\w+\s+){0,3}делать\b|\bкак\s+(?:\w+\s+){0,2}быть\b")       # «и что мне теперь делать?»
+_TO_DO = {"делать", "быть", "мне", "нам", "дальше"}
+
+_WHEN = {"утро", "вечер", "день", "ночь", "неделя", "месяц", "год", "час", "январь", "февраль", "март", "апрель", "май", "июнь",
+         "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь", "норма", "порядок", "минус", "плюс"}      # «в мае» — не место
 
 STALE_HOURS_DEFAULT = 24.0
+SHOWN_FOR, STATE_FOR, THIS_TALK = 3 * 86400, 14 * 86400, 1800     # секунд живут: показание, состояние, «что делать?» вслед
 CONFLICT_SECONDS_DEFAULT = 120.0
 MAX_DEPTH = 4
 
@@ -137,42 +144,62 @@ def to_float(tok):
     return float(tok.replace(",", "."))
 
 
-_TENS = {"двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
+_HUNDREDS = {"сто": 100, "двести": 200, "триста": 300, "четыреста": 400, "пятьсот": 500}
+_TENS = {"десять": 10, "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15,
+         "шестнадцать": 16, "семнадцать": 17, "восемнадцать": 18, "девятнадцать": 19, "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
          "семьдесят": 70, "восемьдесят": 80, "девяносто": 90}
 _ONES = {"один": 1, "два": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9}
 # «38 и 5» — градусы, «38 и 5 дней кашель» — градусы и дни.
 _SPOKEN = re.compile(r"\b(\d{2})\s+(?:и\s+(\d)(?!\d|[.,]\d)(?!\s+(?:дн|ден|раз|сут|недел|ноч|час|таблет|капел|челов))"
                      r"|с\s+(половиной|небольшим|хвостиком|лишним))\b", re.IGNORECASE)
 _THERMOMETER = re.compile(r"температур|градус", re.IGNORECASE)
+_IN_WORDS = re.compile(r"температур|градус|давлени|пульс|минус|мороз", re.IGNORECASE)      # тут числа говорят и словами
 _PRESSURE = re.compile(r"(давлени\w*\D{0,30}?\b\d{2,3})\s*(?:на|/)\s*\d{2,3}\b", re.IGNORECASE)
+_FROST = ((re.compile(r"\bминус\s+(?=\d)", re.IGNORECASE), "-"), (re.compile(r"\bплюс\s+(?=\d)", re.IGNORECASE), ""),
+          (re.compile(r"(?<![\d-])(\d+(?:\s+градус\w*)?)\s+(?:мороза|ниже нуля)\b", re.IGNORECASE), r"-\1"),
+          (re.compile(r"\b(мороз\w*)\s+(?=\d)", re.IGNORECASE), r"\1 -"),
+          (re.compile(r"\b(ниже|выше|больше|меньше)\s+нуля\b", re.IGNORECASE), r"\1 0"))
+
+
+def _digits(text):
+    """«Сто семьдесят на сто» — «170 на 100». Отдельное «два дня» остаётся словами, а «тридцать восемь и пять» — 38 и 5."""
+    out, words, i = [], re.split(r"(\W+)", text), 0
+    while i < len(words):
+        total = size = 0
+        for table in (_HUNDREDS, _TENS, _ONES):
+            place = i + size
+            if place < len(words) and (not size or not words[place - 1].strip()):
+                number = table.get(word_forms.lemma(words[place]))
+                if number is not None:
+                    total, size = total + number, size + 2
+        tail = total < 10 and i >= 4 and norm(words[i - 2]) == "и" and re.search(r"\d$", "".join(out[:-3]))
+        if total and (total >= 10 or tail):
+            out.append(str(total))
+            i += size - 1
+        else:
+            out.append(words[i])
+            i += 1
+    return "".join(out)
 
 
 def spoken_numbers(text):
-    """Числа, как их говорят дома: «температура 38 и 5» — это 38,5; «давление 160 на 90» — это 160.
+    """Числа, как их говорят дома: «температура 38 и 5» — это 38,5; «давление 160 на 90» — это 160; «минус 12» — -12.
 
     «Тридцать восемь и пять» и «38 с половиной» — тоже градусы, поэтому без слова «температура»
     или «градус» такие числа не меняются.
     """
-    text = _PRESSURE.sub(r"\1", str(text))
+    text = re.sub(r"\bполтор[аы]\b", "1.5", str(text), flags=re.IGNORECASE)
+    if _IN_WORDS.search(text):
+        text = _digits(text)
+    text = _PRESSURE.sub(r"\1", text)
+    for frost, meant_so in _FROST:
+        text = frost.sub(meant_so, text)
     if not _THERMOMETER.search(text):
         return text
-    out, words = [], re.split(r"(\W+)", text)
-    i = 0
-    while i < len(words):
-        number = _TENS.get(word_forms.lemma(words[i]))
-        if number is None:
-            # «и пять» после десятков — доля градуса; отдельное «два дня» остаётся словами.
-            tail = _ONES.get(word_forms.lemma(words[i]))
-            after = i >= 4 and norm(words[i - 2]) == "и" and re.search(r"\d$", "".join(out[:-3]))
-            out.append(str(tail) if tail and after else words[i])
-            i += 1
-            continue
-        ones = _ONES.get(word_forms.lemma(words[i + 2])) if i + 2 < len(words) and not words[i + 1].strip() else None
-        out.append(str(number + (ones or 0)))
-        i += 3 if ones else 1
-    return _SPOKEN.sub(lambda m: f"{m[1]}.{m[2] or ('5' if m[3].lower() == 'половиной' else '1')}", "".join(out))
+    return _SPOKEN.sub(lambda m: f"{m[1]}.{m[2] or ('5' if m[3].lower() == 'половиной' else '1')}", text)
 
 
+@lru_cache(maxsize=32768)       # в длинной памяти об одних и тех же словах спрашивают сотни тысяч раз
 def root(word):
     w = norm(word)
     for prefix, canon in LEXICON:
@@ -680,16 +707,56 @@ def _num(value, unit):
     return f"{text}{unit}" if unit in ("%", "°") else f"{text} {unit}"
 
 
+_FINE = re.compile(r"(?<!не )\b(?:в норме|в норму|норм\w*|в порядке|спал[аои]?)\b")       # «давление уже нормальное», «жар спал»
+
+
+def _whose(toks):
+    """(чьё это, где это): «у мамы давление» — {мамы}, «в теплице 8 градусов» — {теплице}. «Врач сказал: 170» — не его."""
+    tags = [word_forms.best_tag(tok) if tok.isalpha() else None for tok in toks]
+    acts = any(str(getattr(tag, "POS", "")) == "VERB" for tag in tags)
+    holders, people, places, at = set(), set(), set(), ""
+    for tok, tag in zip(toks, tags):
+        kind = str(getattr(tag, "POS", ""))
+        if at == "у" and norm(tok) in ("меня", "нас"):
+            people.add("меня")
+        elif kind == "NOUN" and (word_forms.is_person(tok) or word_forms.is_name(tok)):
+            if at == "у":
+                holders.add(tok)
+            elif not acts or "меня" in people or "nomn" not in word_forms.cases(tok):
+                people.add(tok)
+        elif kind == "NOUN" and at == "в" and "loct" in word_forms.cases(tok) and word_forms.lemma(tok) not in _WHEN:
+            places.add(tok)
+        at = {"у": "у", "в": "в", "во": "в", "на": "в"}.get(norm(tok)) or (at if kind in ("ADJF", "NPRO") else "")
+    others = people - {"меня"}                      # «у меня жена заболела, температура 39» — у неё
+    return holders or others or people, places
+
+
+def _of_another(cond, fact):
+    """Условие о маме, а сказано о Кате; условие о теплице, а сказано об улице."""
+    if "whose" not in cond:
+        cond["whose"] = _whose(tokens(cond["text"]))
+    if not any(cond["whose"]):
+        return False
+    if "whose" not in fact:
+        fact["whose"] = _whose(tokens(fact["text"]))
+    return any(asked and said and not any(word_match(a, b) for a in asked for b in said)
+               for asked, said in zip(cond["whose"], fact["whose"]))
+
+
 def check_numeric(cond, rule, facts):
     keys, allow_global = _scope(cond, rule)
     if not keys and not allow_global:
         allow_global = True
     evals = []
     for fact in _ordered(facts):
+        if not fact["measurements"] and cond["quantity"] and _FINE.search(" ".join(fact["tokens"])) and any(
+                word_match(q, w) for q in cond["quantity"] for w in fact["tokens"]) and not _of_another(cond, fact) and (
+                fact["entity"] is None or _in_scope(fact, keys, allow_global)):
+            evals.append((fact, "FALSE", "в норме"))        # «температура спала»: чья, уже не говорят
         if not _in_scope(fact, keys, allow_global):
             continue
         for m in fact["measurements"]:
-            if cond["unit"] and (m["other"] or m["unit"] and cond["unit"] != m["unit"]):
+            if cond["unit"] and (m["other"] or m["unit"] and cond["unit"] != m["unit"]) or _of_another(cond, fact):
                 continue
             if cond["quantity"]:
                 if not any(word_match(q, w) for q in cond["quantity"] for w in m["quantity"]):
@@ -707,7 +774,10 @@ def check_numeric(cond, rule, facts):
                 evals.append((fact, "TRUE" if ok else "FALSE", shown))
     if not evals:
         return {"status": "MISSING", "fact": None, "detail": None}
-    return _decide(evals)
+    result = _decide(evals)
+    result["unsaid"] = result["status"] == "TRUE" and _observed(result["fact"]) and any(
+        word_forms.is_noun(q) and not any(word_match(q, w) for w in result["fact"]["tokens"]) for q in cond["quantity"])
+    return result
 
 
 def _fact_polarity(fact, word):
@@ -812,6 +882,11 @@ def _rec(record, name, default=""):
     return getattr(record, name, default)
 
 
+def _says(record):
+    """Что этой записью сказано: мысль целиком, если сама запись — кусок или написана латиницей."""
+    return str(_rec(record, "whole") or _rec(record, "text"))
+
+
 DOCUMENT = 1000         # знаков: длиннее — это уже документ, а не рассказ о случившемся
 _JOINT = re.compile(r"([,.;:!?\n]+|\s[—–-]\s|\b(?:и|а|но|что|чтобы|когда|пока|если|потому|котор\w+)\b)", re.IGNORECASE)
 
@@ -832,6 +907,31 @@ def _clauses(text):
             clauses[-1] += joint + piece
         before = words or before
     return clauses
+
+
+_LASTING = {"жить", "учиться", "служить", "любить", "обожать", "бояться", "ненавидеть", "уметь", "знать", "иметь", "весить",
+            "находиться", "называться", "страдать", "хранить", "храпеть", "носить"}
+
+
+def _lasts(fact):
+    """«У Давида аллергия», «Марек работает в банке» — надолго. «Заболел», «молчит», «в подвале сыро» — проходит."""
+    words = fact["tokens"]
+    tags = [(word, word_forms.best_tag(word)) for word in words if word.isalpha()]
+    if not word_forms.available() or not tags or NEGATIONS & set(words) or empathy.read_feelings(fact["text"]):
+        return False
+    verbs = [word_forms.lemma(word) for word, tag in tags if str(tag.POS) == "VERB"]
+    someone = any(word_forms.is_person(word) or word_forms.is_name(word) for word, _ in tags)
+    if verbs:
+        return not any(str(tag.tense) == "past" for _, tag in tags) and all(
+            verb in _LASTING or verb == "работать" and someone for verb in verbs)
+    return str(tags[-1][1].POS) not in ("PRED", "ADJS", "ADVB", "COMP", "PRTS")
+
+
+def only_asks_how(request):
+    """«Что с Лизой?», «как там дед?» — о нём самом, а не о том, что делать по правилам."""
+    low = norm(request) + " "
+    return (any(phrase in low for phrase in ("что с ", "что со ", "как там ", "как дела у ")) and "правил" not in low
+            and not _WHAT_NOW.search(low) and not _LOOK.search(low))
 
 
 class Reasoner:
@@ -856,13 +956,13 @@ class Reasoner:
             seen.add(key)
             if str(_rec(r, "source", "")).lower() in NOT_OWNER_SOURCES:
                 continue
-            if is_question(_rec(r, "text")):
+            if is_question(_says(r)):
                 continue
             unique.append(r)
         candidates = []
         rule_texts_seen = set()
         for r in unique:
-            text = str(_rec(r, "text"))
+            text = _says(r)
             if str(_rec(r, "kind", "")).lower() in RULE_KINDS and split_rule(text):
                 key = re.sub(r"[\s.!]+", " ", norm(text)).strip()
                 if key in rule_texts_seen:
@@ -871,10 +971,10 @@ class Reasoner:
                 candidates.append(r)
         # имена объектов из правил известны заранее — так «альфа» узнаётся и строчными
         for r in candidates:
-            for _, _, key, disp in find_entities(tokens(_rec(r, "text")), self.known):
+            for _, _, key, disp in find_entities(tokens(_says(r)), self.known):
                 self.known.setdefault(key, disp)
         for r in candidates:
-            rule = parse_rule(_rec(r, "text"), self.known,
+            rule = parse_rule(_says(r), self.known,
                               ref={"memory_id": _rec(r, "memory_id"), "created_at": _rec(r, "created_at")})
             if rule:
                 self.rules.append(rule)
@@ -888,13 +988,14 @@ class Reasoner:
         self.called = {norm(word): others for word, others in meant_here.items()}
         rule_texts = {id(r) for r in candidates}
         for r in unique:
-            if id(r) in rule_texts or split_rule(str(_rec(r, "text"))):
+            if id(r) in rule_texts or split_rule(_says(r)):
                 continue
             if str(_rec(r, "kind", "general")).lower() not in FACT_KINDS:
                 continue
-            for text in self._in_words_of_rules(str(_rec(r, "text"))):
+            for text in self._in_words_of_rules(_says(r)):
                 for fact in extract_facts(text, _rec(r, "created_at"), self.known, ref={"memory_id": _rec(r, "memory_id")}):
                     fact["source_text"] = str(_rec(r, "text")).strip()     # показываем сказанное, а не замену
+                    fact["in_talk"] = str(_rec(r, "kind", "")).lower() == "dialog"
                     self.facts.append(fact)
         if self.request and is_question(self.request):
             # «если температура 90 — что будет?»: значение из вопроса — гипотеза, не факт.
@@ -931,7 +1032,7 @@ class Reasoner:
             for idx, rule in enumerate(self.rules):
                 if idx in fired:
                     continue
-                checks = check_rule(rule, facts)
+                checks = self._as_of_now(check_rule(rule, facts))
                 if not all(res["status"] == "TRUE" for _, res in checks):
                     continue
                 fired.add(idx)
@@ -955,6 +1056,21 @@ class Reasoner:
                 break
         self.all_facts = facts
         return self.conclusions
+
+    def _as_of_now(self, checks):
+        """Условие, которое выполнялось давно, — это прошлое. Показание прибора живёт дни, болезнь и поломка —
+        недели, а «у Давида аллергия» — пока не сказано другое."""
+        return [(cond, {**res, "status": "PAST"} if res["status"] == "TRUE" and self._has_passed(cond, res["fact"]) else res)
+                for cond, res in checks]
+
+    def _has_passed(self, cond, fact):
+        said_at = parse_time(fact["created_at"])
+        if said_at is None or not fact.get("in_talk"):
+            return False                    # записанное командой живёт по-старому: старше суток — предположение
+        age = (self.now - said_at).total_seconds()
+        if cond["type"] == "numeric":
+            return age > SHOWN_FOR
+        return age > STATE_FOR and not _lasts(fact)
 
     def _observe(self, conclusion):
         """Проверка правила реальностью: что наблюдалось о следствии после условия."""
@@ -1018,7 +1134,8 @@ class Reasoner:
 
     def _asks_what_follows(self):
         low = norm(self.request) + " "
-        return bool(_LOOK.search(low)) or is_question(self.request) and any(phrase in low for phrase in RULE_INTENT)
+        return bool(_LOOK.search(low)) or is_question(self.request) and (
+            any(phrase in low for phrase in RULE_INTENT) or bool(_WHAT_NOW.search(low)))
 
     def _told_now(self, conclusion):
         """Вывод следует из слов, которые владелец сказал только что."""
@@ -1031,7 +1148,7 @@ class Reasoner:
             if fact.get("derived_from") is not None:
                 if self._told_now(self.conclusions[fact["derived_from"]]):
                     return True
-            elif norm(fact["source_text"]) == said:
+            elif norm(word_forms.from_latin(fact["source_text"])) == said:
                 return True
         return False
 
@@ -1051,9 +1168,14 @@ class Reasoner:
         names = self._names(rule)
         about_object = bool(names & req_keys)
         about_rule = any(self._alike(a, b) for a in req for b in self._rule_words(rule))
-        if about_rule and not self._asks_what_follows():
+        if about_rule:
             said = [w for _, w in content_words(tokens(rule["text"]))]
-            about_rule = 2 * sum(any(self._alike(a, b) for b in said) for a in req) > len(req)
+            hits = [a for a in req if any(self._alike(a, b) for b in said)]
+            low = norm(self.request)
+            if not _WHAT_NOW.search(low) and all(map(word_forms.is_person, hits)):
+                about_rule = "правил" in low        # «Как там жена?» — о ней самой, а не о правиле, где она названа
+            elif not self._asks_what_follows():
+                about_rule = 2 * len(hits) > len(req)
         if about_rule and (about_object or not names):
             return 2
         if about_object and any(p in norm(self.request) + " " for p in STATUS_INTENT):
@@ -1094,17 +1216,21 @@ class Reasoner:
         relevant = [(max(self.relevance(c["rule"]), self._fact_relevance(c)), c)
                     for c in self.conclusions]
         picked = [(rel, c) for rel, c in relevant if rel >= 1]
+        if not picked and _WHAT_NOW.search(norm(self.request)) and not set(self._request_words()) - _TO_DO:
+            # «Что делать?» сразу после рассказа — о том, что только что сказано.
+            picked = [(1, c) for c in self.conclusions if c["id"] not in used_as_premise
+                      and (self.now - (parse_time(c["created_at"]) or self.now)).total_seconds() <= THIS_TALK]
         if not picked and generic:
             # «проверь правила», «что будет?» без объекта: все конечные выводы
             picked = [(rel, c) for rel, c in relevant if c["id"] not in used_as_premise]
         if picked:
-            picked.sort(key=lambda x: (-x[0], -x[1]["id"]))
+            picked.sort(key=lambda x: (x[0], str(x[1]["created_at"]), x[1]["id"]), reverse=True)      # свежее — первым
             chosen = [c for _, c in picked[:3]]
             return {"kind": "conclusion", "text": self._format_conclusions(chosen),
                     "conclusions": chosen}
         gaps = [r for r in self.rules if self.relevance(r) == 2]
         if gaps:
-            checked = [(r, check_rule(r, self.all_facts)) for r in gaps[:2]]
+            checked = [(r, self._as_of_now(check_rule(r, self.all_facts))) for r in gaps[:2]]
             return {"kind": "gap", "text": self._format_gaps(checked), "gaps": checked}
         return None
 
@@ -1166,10 +1292,19 @@ class Reasoner:
             oldest = min(stale, key=lambda f: f["created_at"])
             return (f"предположение: данные от {short_time(oldest['created_at'])}, старше "
                     f"{stale_hours():g} ч — проверь, актуальны ли они")
+        unsaid = next((cond for cond, res in conclusion["checks"] if res.get("unsaid")), None)
+        if unsaid is not None:
+            return f"предположение: о чём эти цифры, ты не сказал, а правило — «{unsaid['text']}»"
         if conclusion.get("confirmed_by") is not None:
             fact = conclusion["confirmed_by"]
             return f"подтверждено наблюдением «{fact['source_text'].rstrip('.')}»"
         return "следует из твоего правила и факта"
+
+    @staticmethod
+    def _done(conclusion):
+        """Правило велело «заменить картридж», и он уже сказал «поменял картридж»."""
+        return conclusion.get("confirmed_by") is not None and any(
+            str(getattr(word_forms.best_tag(word), "POS", "")) == "INFN" for word in tokens(conclusion["rule"]["consequence"]))
 
     def _format_conclusions(self, chosen):
         blocks = []
@@ -1179,6 +1314,11 @@ class Reasoner:
                          f"Статус: {self.status_of(c)}.",
                          "Значит, правило неверно или неполно — или наблюдение ошибочно. Проверь.",
                          "Почему по правилу:"]
+            elif self._done(c):
+                fact = c["confirmed_by"]
+                blocks.append(f"Уже сделано ({short_time(fact['created_at'])}): «{fact['source_text'].rstrip('.')}».\n"
+                              f"По правилу «{c['rule']['text'].rstrip('.')}».")
+                continue
             else:
                 lines = [f"Вывод: {c['rule']['consequence']}.", f"Статус: {self.status_of(c)}.",
                          "Почему:"]
@@ -1209,6 +1349,10 @@ class Reasoner:
                     else:
                         lines.append(f"• {cond['text']} — противоречие: {self._fact_line(res)} и "
                                      f"{self._fact_line(other)}. Нужен третий источник или уточнение")
+                elif status == "PAST":
+                    days = (self.now - parse_time(res["fact"]["created_at"])).days
+                    lines.append(f"• {cond['text']} — так было {days} дн. назад, как сейчас, не знаю: {self._fact_line(res)}")
+                    missing.append("как сейчас: " + cond["text"])
                 elif status == "NOT_CONFIRMED":
                     lines.append(f"• {cond['text']} — последний факт этого не подтверждает: {self._fact_line(res)}")
                 else:

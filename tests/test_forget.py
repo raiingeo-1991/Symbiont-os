@@ -66,10 +66,13 @@ def test_only_a_clear_answer_counts(text, picked):
 
 @needs_words
 @pytest.mark.parametrize("latin, russian", [
-    ("zabud pro Timura", "забудь про тимура"), ("zabud' pro moyu jenu", "забудь про мою жену"),
-    ("udali zapis pro sobaku", "удали запись про собаку"), ("mojesh zabyt pro pasport?", "можешь забыт про паспорт?"),
+    ("zabud pro Timura", "забудь про Тимура"), ("zabud' pro moyu jenu", "забудь про мою жену"),
+    ("udali zapis pro sobaku", "удали запись про собаку"), ("mojesh zabyt pro pasport?", "можешь забыть про паспорт?"),
     ("zabud pro sina", "забудь про сына"), ("da, pervuyu", "да, первую"), ("ne nado, ostav", "не надо, оставь"),
     ("eto bila shutka, mi i ti", "это была шутка, мы и ты"), ("mne kazetsya, da", "мне кажется, да"),
+    ("nasos opyat gudit", "насос опять гудит"), ("vidish ekran", "видишь экран"), ("Olga chitaet novuyu knigu", "Ольга читает новую книгу"),
+    ("skolko deneg za semyu", "сколько денег за семью"), ("kupil iPhone za 900", "купил iphone за 900"), ("esli voda techet, to viklyuchit nasos", "если вода течет, то выключить насос"),
+    ("error: file not found", "error: file not found"), ("https://github.com/a/b", "https://github.com/a/b"),
     ("Забудь про Wi-Fi", "Забудь про Wi-Fi"), ("12:30", "12:30"), ("", "")])
 def test_latin_letters_are_read_as_russian(latin, russian):
     assert word_forms.from_latin(latin) == russian

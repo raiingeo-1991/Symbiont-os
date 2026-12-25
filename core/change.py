@@ -410,6 +410,21 @@ def topic(*texts):
                               for i in phrase.nouns + phrase.verbs))
 
 
+_WHICH = re.compile(r"\b([а-яё]+)\s+(от|для|на)\s+(?:[а-яё]+(?:ого|его|ой|ей|ый|ий|ую|юю|ых|их)\s+)?([а-яё]+)", re.IGNORECASE)
+
+
+def _another_one(question, new, same):
+    """«Ключ от подвала» и «ключ от вагончика» — два разных ключа: новый адрес одного ничего не говорит о другом."""
+    words = talk.words_of(new)
+    for thing, link, which in _WHICH.findall(question):
+        if not (word_forms.is_noun(thing) and word_forms.is_noun(which)) or any(same(which, word) for word in words):
+            continue
+        if any(link.lower() == other_link.lower() and same(thing, other) and word_forms.is_noun(other_which)
+               for other, other_link, other_which in _WHICH.findall(new)):
+            return True
+    return False
+
+
 def compare(question, old, new, same, same_word=None):
     """REPLACED, LATER или None: что новая запись делает со старым ответом на вопрос.
 
@@ -417,6 +432,8 @@ def compare(question, old, new, same, same_word=None):
     same_word — только одно ли слово: на вопрос «кто?» имя жены — уже ответ.
     """
     if not word_forms.available():
+        return None
+    if _another_one(question, new, same):
         return None
     asked, fresh = Phrase(question), Phrase(new)
     pair = _Pair(asked, Phrase(old), fresh, same)
