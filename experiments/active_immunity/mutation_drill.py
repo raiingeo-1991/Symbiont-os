@@ -51,6 +51,7 @@ SWAP = {"==": "!=", "!=": "==", "<": "<=", "<=": "<", ">": ">=", ">=": ">",
         "+": "-", "-": "+", "break": "continue", "continue": "break"}
 COPY_IGNORE = (".git", "__pycache__", "symbiont_data*", "immune_reports", ".pytest_cache",
                "*.symtr", ".coverage*")
+VACCINES = "tests/immune"                   # тесты, которые написала модель и принял владелец: heal_*.py.txt
 TEST_TIMEOUT = 180
 MAX_TESTS_PER_MUTANT = 250
 
@@ -99,6 +100,18 @@ def code_hash(project: Path) -> str:
         h.update(rel.encode())
         h.update((project / rel).read_bytes())
     return h.hexdigest()
+
+
+def vaccines(project: Path, module: str) -> list[str]:
+    """Tests written for this module by a model and accepted by the owner. They run in the cage only, so neither
+    coverage nor the import map can see them; the first line of the file names the module.
+
+    A mutated cage is never given the model's code."""
+    if module == "pgi/sandbox/cage.py":
+        return []
+    return [f"tests/test_immune_cage.py::test_vaccine[{path.name.split('.')[0]}]"
+            for path in sorted((project / VACCINES).glob("heal_*.py.txt"))
+            if path.read_text(encoding="utf-8").startswith(f"# module: {module}\n")]
 
 
 # ------------------------------------------------------------------ mutation points
@@ -384,6 +397,7 @@ class MutationDrill:
                 tests = self.tests_for(tmap, mod, p["line"])
                 if len(tests) > MAX_TESTS_PER_MUTANT:
                     tests = sorted(random.Random(seed + p["line"]).sample(tests, MAX_TESTS_PER_MUTANT))
+                tests += vaccines(workdir, mod)
                 if not tests:
                     status, secs = "uncovered", 0.0
                 else:

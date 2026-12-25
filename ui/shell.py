@@ -1634,6 +1634,7 @@ class Shell:
                 print(f"[лечение] {c['id']} для {f['module']}:{f['line']}  | {f['source_line'][:80]}")
                 print(f"  Дыра: «{f['point']['old'].strip()}» → «{f['point']['new'].strip()}» тесты не замечали")
                 print(f"  Статус: {self.HEAL_STATUS_RU.get(c['status'], c['status'])}, модель: {c.get('model')}")
+                print(f"  Стены клетки: {', '.join(c.get('walls') or []) or 'неизвестно'}")
                 for a in c["attempts"]:
                     print(f"  попытка {a['attempt']}: {a['stage']} — {a['detail'].splitlines()[0][:90]}")
                 print("--- тест ---")
@@ -1646,8 +1647,9 @@ class Shell:
                     return True
                 print(c["code"])
                 answer = self._ask_owner(
-                    f"Добавить этот тест в проект (tests/immune/test_heal_{cid}.py)? Рабочий код Сима "
-                    "не меняется. После добавления Сим проверит его ещё раз в чистой копии. (да / нет)")
+                    f"Добавить этот тест в проект (tests/immune/heal_{cid}.py.txt)? Рабочий код Сима "
+                    "не меняется. Сим проверит тест ещё раз в чистой копии и всегда будет запускать "
+                    "его только в клетке. (да / нет)")
                 if str(answer).strip().lower() not in ("да", "д", "yes"):
                     print("Не применено."); return True
                 data = self.sym.heal_apply(cid)
@@ -1677,7 +1679,7 @@ class Shell:
         print(f"[лечение] Сим попросит LLM написать тесты для {count} дыр из {len(open_items)}.")
         print("  Каждый тест проверяется в одноразовой копии: проходит на настоящем коде и ловит")
         print("  поломку. Если нет — Сим отправит модели ошибку и попробует ещё (до 3 раз).")
-        print("  Код модели запускается в копии, но это не песочница — запускай с доверенной моделью.")
+        print("  Код модели работает в клетке: без сети, без команд и без твоих файлов.")
         answer = self._ask_owner("Начать? (да / нет)")
         if str(answer).strip().lower() not in ("да", "д", "yes"):
             print("  Отменено."); return True
@@ -1685,6 +1687,11 @@ class Shell:
             done = self.sym.heal_prepare(count=count, log=lambda m: print(m, flush=True))
         except Exception as exc:
             print(f"[лечение] {exc}"); return True
+        for c in done:
+            tried = dict.fromkeys(what for a in c["attempts"] for what in a.get("refused", []))
+            if tried:
+                print(f"  ⚠ Код модели для {c['finding']['module']}:{c['finding']['line']} сам лез за границу, "
+                      f"клетка не пустила: {'; '.join(tried)[:200]}")
         ready = [c for c in done if c["status"] == "ready"]
         print(f"[лечение] Готово кандидатов: {len(ready)} из {len(done)}.")
         for c in ready:

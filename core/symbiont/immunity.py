@@ -349,7 +349,8 @@ class ImmunityMixin:
                 self.journal.append("immunity.heal.prepared", {
                     "candidate": data["id"], "module": finding["module"], "line": finding["line"],
                     "status": data["status"], "attempts": len(data["attempts"]),
-                    "code_sha256": data["code_sha256"]})
+                    "code_sha256": data["code_sha256"], "walls": data.get("walls", []),
+                    "refused": [what for a in data["attempts"] for what in a.get("refused", [])]})
             except Exception:
                 pass
         return prepared
