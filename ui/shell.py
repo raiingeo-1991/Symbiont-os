@@ -1861,6 +1861,20 @@ class Shell:
                 print("Нет фразы с таким номером: listen услышанное.\n"); return True
             self.sym.remember_heard(text)
             print("Запомнил как услышанное, не как твои слова.\n"); return True
+        if word in ("звук", "шум", "sound"):
+            from core import hearing
+            file = "" if rest.isdigit() else arg.strip().partition(" ")[2].strip()      # имя файла — как написано, с большими буквами
+            if not file and not self.sym.permissions.check("microphone"):
+                print("Микрофон закрыт. Открыть: permission allow microphone. Закрыть снова: permission deny microphone\n"); return True
+            try:
+                samples = hearing.from_wave(file) if file else hearing.record(int(rest or 4))
+            except (OSError, EOFError, ValueError) as exc:
+                print(f"Не прочитал звук: {terminal_safe(str(exc))}\n"); return True
+            if samples is None:
+                print("Микрофона не вижу: нужна программа parec или arecord. Можно и файлом: listen звук запись.wav\n"); return True
+            sound = self.sym.hear(*samples)
+            print("Тихо.\n" if sound.kind == "тихо" else f"Слышу: {sound.text}.\n" if sound.kind else "Звук есть, но какой, не понял.\n")
+            return True
         if a in ("on", ""):
             self.sym.permissions.allow("ambient_listen"); self.sym.listener.start()
             print("Слушание включено. Услышанное держу только в оперативной памяти; запомню, если скажешь.")
@@ -1868,7 +1882,7 @@ class Shell:
         if a == "off":
             self.sym.listener.stop(); self.sym.permissions.deny("ambient_listen")
             print("Слушание выключено.\n"); return True
-        print("listen on | off | услышанное | запомнить <номер> | забыть [номер]"); return True
+        print("listen on | off | звук [секунд или файл.wav] | услышанное | запомнить <номер> | забыть [номер]"); return True
 
     def _cmd_llm(self, arg):
         a = arg.strip().lower()

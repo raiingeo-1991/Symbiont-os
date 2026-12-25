@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from types import SimpleNamespace
 
 try:
     import fcntl
@@ -256,6 +257,7 @@ _body_registry.set_hardware_body_getter(lambda: BODY)  # late-bound: reads this 
 from core.agent_profile import AgentProfile  # noqa: E402,F401
 from core.owner_profile import OwnerProfile  # noqa: E402,F401
 from core.onboarding import Onboarding, extract_name, style_for  # noqa: E402,F401
+from core import hearing  # noqa: E402
 from core import law as law_module  # noqa: E402
 from core.device_registry import DeviceRegistry  # noqa: E402,F401
 from core.symbiont_identity import Identity, IdentityError  # noqa: E402,F401
@@ -1411,15 +1413,27 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
 
     RULE_WATCH_KINDS = frozenset({"rule", "general", "fact", "observation", "state", "event", "status"})
 
-    def _watch_rules(self, record):
-        """Сторож правил: только сообщает владельцу, ничего не делает в мире."""
+    def hear(self, samples, rate):
+        """Звук вокруг: что это и что из этого следует по правилам владельца («если разбилось стекло, то …»).
+
+        Ни звука, ни того, что услышано, на диске не остаётся (Закон, статья 9).
+        """
+        sound = hearing.recognize(samples, rate)
+        if sound.kind not in ("", "тихо"):
+            self.listener.notice(sound.text)
+            self._watch_rules(SimpleNamespace(text=sound.text, kind="observation", source="sensor", created_at=now_iso(),
+                                              memory_id="sound-" + uuid.uuid4().hex), passing=True)
+        return sound
+
+    def _watch_rules(self, record, passing=False):
+        """Сторож правил: только сообщает владельцу, ничего не делает в мире. passing — в памяти этого нет: звук."""
         if local_reasoning_engine is None:
             return
         kind = str(getattr(record, "kind", "")).lower()
         if kind not in self.RULE_WATCH_KINDS or str(getattr(record, "source", "")).lower() == "symbiont":
             return  # dialog is answered in the reply itself by think()
         alerts = local_reasoning_engine.alerts_for_record(
-            self.mind._reasoning_records(), getattr(record, "memory_id", None),
+            self.mind._reasoning_records() + ([record] if passing else []), getattr(record, "memory_id", None),
             meant=self.mind.told_by_modules("meant"))
         for alert in alerts:
             if alert["key"] in self._rule_alert_keys:

@@ -127,8 +127,8 @@ DOORS: Tuple[Door, ...] = (
     ),
     Door(
         "sensor.microphone", IN, P.SENSOR,
-        modules=(),
-        transport="распознанный текст с микрофона",
+        modules=(("core/hearing.py", SUBPROCESS),),
+        transport="распознанный текст с микрофона; звук вокруг (parec или arecord), только в оперативную память",
         switch="ambient_listen",
         checks=("минимальная длина", "запись в память как source=mic (ждёт подтверждения)"),
         reaches=("память (не в мышление до подтверждения)",),

@@ -101,6 +101,16 @@ class AmbientListener:
         # Число, а не слова: журнал нельзя стереть.
         self.journal.append("ambient.noticed", {"length": len(text)})
 
+    def notice(self, sound):
+        """Звук, а не слова: «стучат в дверь». Живёт там же, в оперативной памяти; одно и то же подряд — один раз."""
+        with self.lock:
+            if not self.active or self._heard and self._heard[-1][1] == sound:
+                return False
+            self._number += 1
+            self._heard.append((self._number, sound))
+        self.journal.append("ambient.sound", {})        # был звук, а какой — не пишем: журнал нельзя стереть
+        return True
+
     def heard(self):
         """[(номер, фраза)] — важное на слух, ждёт решения владельца."""
         with self.lock:
