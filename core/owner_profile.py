@@ -12,6 +12,7 @@ import json
 import threading
 from pathlib import Path
 
+from core.provenance import guard
 from core.utils import atomic_write, now_iso, quarantine_file
 
 PROFILE_VERSION = 1
@@ -143,6 +144,7 @@ class OwnerProfile:
 
     def update(self, values, source="owner_onboarding", complete=False):
         """Сохранить сказанное владельцем. Возвращает список изменённых полей."""
+        guard("owner.profile")
         changed = []
         with self.lock:
             stamp = now_iso()
@@ -175,6 +177,7 @@ class OwnerProfile:
         Значение и его прежние версии удаляются из файла совсем; в журнале
         остаётся только факт удаления и имя поля, без содержимого.
         """
+        guard("owner.profile")
         with self.lock:
             if key not in FIELD_LABELS or self.get(key) is None:
                 return False

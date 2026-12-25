@@ -6,6 +6,7 @@ Symbiont наследует TSKMixin, поэтому self здесь — это 
 from __future__ import annotations
 
 
+from core import provenance
 from core.symbiont import _core
 
 
@@ -143,6 +144,7 @@ class TSKMixin:
         same TSK root, because secret.key is derived from the phrase. Neither
         the phrase nor the secret is stored in TSK or written to the journal.
         """
+        provenance.guard("tsk.enable")
         if _core.TrustedSecurityKernel is None:
             raise _core.TSKError("TSK module is unavailable")
         core_secret = self.identity.secret_key()

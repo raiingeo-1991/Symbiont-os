@@ -29,6 +29,8 @@ import sys
 import time
 from pathlib import Path
 
+from core.provenance import guard
+
 from .schedule import EVERY_SECONDS, PROJECT, TIMEOUT_SECONDS, SandboxSchedule, code_fingerprint
 
 VERSION = "PGI-IMMUNITY-DRILL/0.1"
@@ -95,6 +97,7 @@ class OwnerDecisions:
     def accept_risk(self, finding_id, reason, *, confirmed_by_owner=False, code=None):
         if confirmed_by_owner is not True:
             raise PermissionError("Принять риск может только владелец")
+        guard("drill.decide")
         reason = str(reason or "").strip()
         if not reason:
             raise ValueError("Нужна причина: почему риск приемлем")
@@ -110,6 +113,7 @@ class OwnerDecisions:
     def revoke_risk(self, finding_id, *, confirmed_by_owner=False):
         if confirmed_by_owner is not True:
             raise PermissionError("Отозвать решение может только владелец")
+        guard("drill.decide")
         data = self.load()
         if finding_id not in data["risks"]:
             return False
@@ -121,6 +125,7 @@ class OwnerDecisions:
     def stop(self, reason="", *, confirmed_by_owner=False):
         if confirmed_by_owner is not True:
             raise PermissionError("Остановить учения может только владелец")
+        guard("drill.decide")
         data = self.load()
         data["stopped"] = {"at": time.time(), "reason": str(reason)[:200]}
         self._event("immune.drill.stopped", data["stopped"])
@@ -129,6 +134,7 @@ class OwnerDecisions:
     def start(self, *, confirmed_by_owner=False):
         if confirmed_by_owner is not True:
             raise PermissionError("Включить учения может только владелец")
+        guard("drill.decide")
         data = self.load()
         data["stopped"] = None
         self._event("immune.drill.started", {})

@@ -10,6 +10,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from core.constants import CURRENCY, DEFAULT_FOOD_BUDGET
+from core.provenance import guard
 from core.utils import atomic_write, now_iso
 from core.wallet import Wallet
 
@@ -247,6 +248,7 @@ class Economy:
                 and math.isfinite(self.wallet.lifetime_received + incoming))
 
     def credit(self, amount, reason):
+        guard("economy.wallet")             # плата за квест от соседа приходит через receive_quest_payment
         amount = _valid_amount(amount)
         if amount is None: raise ValueError("Credit > 0, конечное, не больше MAX_AMOUNT")
         with self.lock:
@@ -256,6 +258,7 @@ class Economy:
             self._commit_event("economy.credit", {"amount": amount, "reason": reason})
 
     def debit(self, amount, reason):
+        guard("economy.wallet")
         amount = _valid_amount(amount)
         if amount is None: raise ValueError("Debit > 0, конечное, не больше MAX_AMOUNT")
         with self.lock:

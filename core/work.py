@@ -36,6 +36,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from core.provenance import guard
 from core.utils import atomic_write, now_iso, quarantine_file
 
 SCHEMA_VERSION = 1
@@ -245,6 +246,7 @@ class WorkBoard:
 
     def approve_kind(self, kind):
         """Владелец добавляет вид работы в утверждённый список."""
+        guard("work.kinds")
         kind = self._kind_name(kind)
         with self._tx():
             if kind in self.kinds:
@@ -348,6 +350,7 @@ class WorkBoard:
         Append-only: nothing already in the journal is changed."""
         if not confirmed_by_owner:
             raise WorkError("Дописать журнал может только владелец")
+        guard("work.journal")
         missing = self.journal_missing() or []
         written = 0
         for wid in missing:
@@ -422,6 +425,7 @@ class WorkBoard:
         """Владелец подтверждает, что проверил именно этот результат."""
         if confirmed_by_owner is not True:
             raise WorkError("Проверить результат в режиме with_owner может только владелец")
+        guard("work.verify")
         with self._tx():
             work = self._get(work_id)
             current = work.get("proof", {}).get("result_sha256")

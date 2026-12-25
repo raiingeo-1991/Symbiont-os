@@ -6,7 +6,7 @@ import threading
 from collections import deque
 
 from core.constants import LISTEN_DEBOUNCE_SEC, LISTEN_MIN_LENGTH
-from core.provenance import SENSOR, acting_as
+from core.provenance import SENSOR, acting_as, guard
 
 HEARD_LIMIT = 20        # старое вытесняется новым; после выключения забывается всё
 MARKERS = ("хочу", "надо", "устал", "работа", "вода", "проблем", "помощь", "план")
@@ -26,6 +26,7 @@ class AmbientListener:
         self._thread = None
 
     def start(self):
+        guard("sensor.listen")              # микрофон включает только владелец (Закон, статья 9)
         with self.lock:
             if self._thread is not None and self._thread.is_alive():
                 return False

@@ -20,6 +20,7 @@ import random
 import uuid
 from typing import Dict, List, Optional, Tuple
 
+from core.provenance import guard
 from core.sce.config import Config
 from core.sce.store import KnowledgeStore
 from core.sce.strategies import Context, Strategies
@@ -177,6 +178,7 @@ class Lab:
 
     def _authorize(self, proposal: Dict, by: str) -> None:
         if by == "owner":
+            guard("sce.decide")             # слово «owner» может написать любой код, метку двери — нет
             return
         if by.startswith("delegated") and self.config.delegated(proposal["kind"]):
             return

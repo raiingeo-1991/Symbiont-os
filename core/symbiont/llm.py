@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from core import word_forms
+from core import provenance, word_forms
 from core.symbiont import _core
 from core.utils import whole_text
 
@@ -283,6 +283,7 @@ class LLMMixin:
         return f"схема «{parsed.scheme or 'нет'}» не поддерживается — нужен https"
 
     def llm_enable(self, url=_core.DEFAULT_LLM_URL, model=_core.DEFAULT_LLM_MODEL, api_key_env=""):
+        provenance.guard("llm.connect")
         problem = self.llm_url_problem(url)
         if problem:
             return False, f"LLM не подключён: {problem}"
@@ -325,6 +326,7 @@ class LLMMixin:
 
     def llm_configure(self, max_tokens=None, temperature=None, thinking=None):
         """Изменить длину ответа, температуру и размышления подключённого LLM."""
+        provenance.guard("llm.settings")
         if self.llm_provider is None:
             raise ValueError("LLM не подключён: сначала llm on <url> <model>")
         self._check_llm_settings(max_tokens, temperature)
@@ -351,6 +353,7 @@ class LLMMixin:
             pass
 
     def llm_disable(self):
+        provenance.guard("llm.connect")
         was = self.llm_provider
         self._llm_key_env = ""
         self.llm_provider = None
@@ -388,7 +391,9 @@ class LLMMixin:
 
         The owner's words and the Symbiont's own reply both become long-term
         memory, so the Symbiont remembers what it said, not only what it heard.
+        Чужое задание сюда не входит: иначе слова соседа запомнились бы как слова владельца. Для него mind.think.
         """
+        provenance.guard("conversation.owner")
         text = whole_text(text)
         heard = word_forms.from_latin(text)         # «nasos gudit» — «насос гудит»; в памяти остаётся, как сказано
         # CD-08: what is worth remembering. Small talk stays in the conversation

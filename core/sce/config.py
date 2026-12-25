@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from core.provenance import guard
 from core.sce.store import KnowledgeStore
 
 DEFAULTS: Dict[str, Any] = {
@@ -51,6 +52,7 @@ class Config:
         """Изменить настройку. by — «owner» или «delegated:<вид>»; иначе отказ."""
         if not (by == "owner" or str(by).startswith("delegated:")):
             raise PermissionError("настройки SCE меняет только владелец или по его доверию")
+        guard("sce.settings")
         if not key or not isinstance(key, str):
             raise ValueError("пустой ключ")
         previous = self.get(key)

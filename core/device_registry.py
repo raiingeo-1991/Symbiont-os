@@ -6,6 +6,7 @@ import json
 import threading
 import uuid
 
+from core.provenance import guard
 from core.utils import atomic_write, now_iso, quarantine_file, unix_time
 
 
@@ -59,6 +60,7 @@ class DeviceRegistry:
     def is_primary(self): return self.this_device() == self.primary_device()
 
     def owner_handover(self, target):
+        guard("device.handover")
         with self.lock:
             if target not in self.data.get("devices", {}):
                 return False, f"Устройство {target} неизвестно"

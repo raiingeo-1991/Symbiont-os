@@ -19,6 +19,7 @@ from __future__ import annotations
 import uuid
 from typing import Callable, Dict, List, Optional
 
+from core.provenance import guard
 from core.sce.knowledge import SUPPORTED, VALIDATED
 from core.sce.store import KnowledgeStore
 from core.sce.view import GraphView
@@ -146,6 +147,8 @@ class Scenarios:
     def resolve(self, scenario_id: str, outcomes: Dict[str, str], *, by: str, note: str = "",
                 self_model=None) -> Dict[str, int]:
         """Отметить, что сбылось. by — кто наблюдал (обычно «owner»)."""
+        if by == "owner":
+            guard("sce.outcome")
         scenarios = self.all()
         if scenario_id not in scenarios:
             raise KeyError(scenario_id)

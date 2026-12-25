@@ -363,6 +363,48 @@ def raw_model_users(root: Path, globs: Iterable[str] = SCAN_GLOBS) -> List[Tuple
     return sorted(hits - READS_MODEL_SETTINGS)
 
 
+# Написать «это владелец» может любой код: confirmed_by_owner=True, by="owner", actor в журнале. Метку двери так не
+# подделать, поэтому каждая такая функция обязана спросить заставу (provenance.guard).
+OWNER_WORDS = {"owner_shell", "owner_request", "owner_confirmed"}
+OWNER_GLOBS = ("core/**/*.py", "symbiont_core.py", "tsk.py", "pgi/sandbox/*.py")
+ONLY_COMPARES = {                                   # сверяют уже записанное решение, сами ничего не решают
+    ("core/p2p_network.py", "_scp1_binding_matches"),
+    ("core/peer_security.py", "_binding_matches"),
+    ("tsk.py", "_validate_checkpoint_enrollment"),
+}
+
+
+def _speaks_for_owner(function: ast.AST) -> bool:
+    asked = {arg.arg for arg in function.args.args + function.args.kwonlyargs}
+    if "confirmed_by_owner" in asked:
+        return True
+    for node in ast.walk(function):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in OWNER_WORDS:
+            return True
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id in asked \
+                and any(isinstance(other, ast.Constant) and other.value == "owner" for other in node.comparators):
+            return True
+    return False
+
+
+def unlocked_owner_actions(root: Path, globs: Iterable[str] = OWNER_GLOBS) -> List[Tuple[str, str]]:
+    """[(модуль, функция)], где решают за владельца, не спросив заставу."""
+    root = Path(root)
+    hits: Set[Tuple[str, str]] = set()
+    for pattern in globs:
+        for path in sorted(root.glob(pattern)):
+            if "__pycache__" in path.parts:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not _speaks_for_owner(node):
+                    continue
+                asks = any(isinstance(call, ast.Call) and getattr(call.func, "attr", getattr(call.func, "id", ""))
+                           in ("guard", "_provenance_guard") for call in ast.walk(node))
+                if not asks:
+                    hits.add((path.relative_to(root).as_posix(), node.name))
+    return sorted(hits - ONLY_COMPARES)
+
+
 # ---------------------------------------------------------------- состояние
 
 def door_states(permissions=None) -> List[Dict[str, object]]:

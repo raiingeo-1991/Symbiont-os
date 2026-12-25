@@ -36,6 +36,7 @@ class LifecycleMixin:
 
     def transfer_export(self, out_path, passphrase):
         """Выгрузить всего симбионта в зашифрованный файл и остановить этот экземпляр."""
+        provenance.guard("continuity.transfer")
         if not self.devices.is_primary():
             raise _core.transfer_module.TransferError("Выгружать можно только с главного устройства")
         manifest = _core.transfer_module.export_symbiont(
@@ -95,6 +96,7 @@ class LifecycleMixin:
         return found
 
     def transfer_cancel(self):
+        provenance.guard("continuity.transfer")
         if not _core.transfer_module.cancel_transfer(self.root):
             return False
         self.transferred_out = None
@@ -213,6 +215,7 @@ class LifecycleMixin:
 
         authority is either "core" or "sca1". No implicit winner is selected.
         """
+        provenance.guard("continuity.bodies")
         if confirm is not True:
             raise ValueError("explicit confirmation required")
         if not self.permissions.authorize_body_operation("reconcile", authority):

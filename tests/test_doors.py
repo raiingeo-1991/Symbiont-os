@@ -27,6 +27,11 @@ def test_nobody_takes_the_model_past_the_guard():
     assert D.raw_model_users(ROOT) == []
 
 
+def test_nobody_decides_for_the_owner_past_the_guard():
+    """confirmed_by_owner=True и by="owner" напишет любой код. Раньше 15 таких решений заставу не спрашивали."""
+    assert D.unlocked_owner_actions(ROOT) == []
+
+
 def test_every_declared_module_exists_and_really_does_that():
     found = D.scan(ROOT)
     for door in D.DOORS:
@@ -115,6 +120,18 @@ def test_scanner_finds_a_call_to_a_dormant_door(tmp_path):
 def test_scanner_finds_a_model_taken_past_the_guard(tmp_path, code, found):
     plant(tmp_path, "whisper.py", code)
     assert D.raw_model_users(tmp_path) == ([("core/whisper.py", "go")] if found else [])
+
+
+@pytest.mark.parametrize("code, found", [
+    ("def go(x, confirmed_by_owner=False):\n    return x\n", True),
+    ("def go(x, *, confirmed_by_owner=False):\n    guard('gate')\n    return x\n", False),
+    ("def go(journal):\n    journal.append('x', {'actor': 'owner_shell'})\n", True),
+    ("def go(x, by):\n    return x if by == 'owner' else None\n", True),
+    ("def go(x, by):\n    if by == 'owner':\n        provenance.guard('gate')\n    return x\n", False),
+    ("def go(record):\n    return record['by'] == 'owner'\n", False)])
+def test_scanner_finds_a_decision_made_for_the_owner(tmp_path, code, found):
+    plant(tmp_path, "forger.py", code)
+    assert D.unlocked_owner_actions(tmp_path) == ([("core/forger.py", "go")] if found else [])
 
 
 def test_scanner_ignores_plain_code(tmp_path):

@@ -10,6 +10,7 @@ from core.sss.evidence_cursor import (
     CATCH_UP_BATCH, STAGE_MEMORY_WRITE, EvidenceDeliveryError, deliver_evidence,
 )
 from core.sss.evidence_domains import is_evidence_event_type
+from core import provenance
 from core.symbiont import _core
 
 
@@ -333,6 +334,7 @@ class ImmunityMixin:
 
     def heal_apply(self, cid):
         """Только по «да» владельца: тест пишется в tests/immune/ и проверяется заново."""
+        provenance.guard("immunity.heal")
         if not self.devices.is_primary():
             raise RuntimeError("Применять можно только на главном устройстве")
         lab = self._heal_lab()

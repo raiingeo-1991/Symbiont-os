@@ -166,6 +166,7 @@ class MandateBook:
     def start(self, *, confirmed_by_owner=False):
         if confirmed_by_owner is not True:
             raise MandateError("Снова включает только владелец")
+        guard("mandate.start")
         with self.lock:
             data = copy.deepcopy(self.data)
             data["stopped"], data["stop_reason"] = False, ""

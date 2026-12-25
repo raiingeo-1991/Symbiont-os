@@ -30,6 +30,7 @@ class MemoryMixin:
 
     def remember(self, text, kind="general", importance=5, tags=None, **understood):
         """understood — whole и origin: мысль целиком и записи, из которых она понята."""
+        provenance.guard("memory.owner_words")      # запись будет «со слов владельца»; чужое пишется со своим источником
         # An owner's rule ("если …, то …") is kept as a rule: it does not fade like memories.
         if (kind == "general" and _core.local_reasoning_engine is not None
                 and _core.local_reasoning_engine.is_rule_statement(word_forms.from_latin(text))):
@@ -69,6 +70,7 @@ class MemoryMixin:
 
     def seal_memory_integrity(self, allow_broken=False):
         """Owner: seal memory fingerprints with the SIS-derived key."""
+        provenance.guard("memory.seal")
         integrity = getattr(self, "memory_integrity", None)
         if integrity is None:
             raise RuntimeError("MemoryIntegrity unavailable")
@@ -241,6 +243,7 @@ class MemoryMixin:
 
     def confirm_memory(self, memory_id):
         """Owner: «да, это моя память»."""
+        provenance.guard("memory.confirm")
         integrity = getattr(self, "memory_integrity", None)
         if integrity is None:
             raise RuntimeError("MemoryIntegrity unavailable")
@@ -277,6 +280,7 @@ class MemoryMixin:
 
     def upgrade_memory_integrity_baseline(self):
         """Owner-triggered move from a legacy baseline; the old file is archived."""
+        provenance.guard("memory.seal")
         integrity = getattr(self, "memory_integrity", None)
         if integrity is None:
             raise RuntimeError("MemoryIntegrity unavailable")
@@ -291,6 +295,7 @@ class MemoryMixin:
 
     def create_memory_integrity_baseline(self):
         """Owner-triggered, write-once enrollment of current MemoryVault state."""
+        provenance.guard("memory.seal")
         integrity = getattr(self, "memory_integrity", None)
         if integrity is None:
             raise RuntimeError("MemoryIntegrity unavailable")
