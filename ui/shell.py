@@ -1203,10 +1203,9 @@ class Shell:
             where = f"{item.get('transition')}: " if item.get("transition") else ""
             record = f" ({item['record_id']})" if item.get("record_id") is not None else ""
             print(f"  - {item['status']}: {where}{item['reason']}{record}")
-            if str(report.get("version", "")).startswith("PGI-INTEGRATION"):
-                from pgi.contracts.integration_chain import EXPLAIN_RU
-                if item["reason"] in EXPLAIN_RU:
-                    print(f"      {EXPLAIN_RU[item['reason']]}")
+            from pgi.contracts.integration_chain import EXPLAIN_RU
+            if item["reason"] in EXPLAIN_RU:
+                print(f"      {EXPLAIN_RU[item['reason']]}")
         if len(findings) > 20:
             print(f"  ... и ещё {len(findings) - 20}")
 
@@ -1415,6 +1414,21 @@ class Shell:
                 print("  Подробности: pgi стыки")
                 if alert.get("reason") == "integration":
                     continue
+            if alert.get("pgi"):
+                from collections import Counter
+                from pgi.contracts.integration_chain import EXPLAIN_RU
+                print("[иммунитет] PGI нашёл, что части Сима расходятся:")
+                for reason, count in Counter(key.rpartition("|")[2] for key in alert["pgi"]).items():
+                    print(f"  - {EXPLAIN_RU.get(reason, reason)}" + (f" ({count})" if count > 1 else ""))
+                print("  Подробности: pgi все")
+                if alert.get("reason") == "pgi":
+                    continue
+            if alert.get("check_failed"):
+                print("[иммунитет] Проверка не выполнилась, поэтому ничего не доказывает:")
+                for what in alert["check_failed"]:
+                    print(f"  - {what}")
+                if alert.get("reason") == "check_failed":
+                    continue
             if alert.get("sar"):
                 print(f"[SAR, режим тени] Стало хуже: {alert['sar'].get('operational_state')}, "
                       f"шлюз {alert['sar'].get('decision_gate')}. Подробности: immunity sar")
@@ -1519,7 +1533,6 @@ class Shell:
                 "Такое буду замечать раньше." if confirmed else "К такому буду вдвое спокойнее."
             print(f"[иммунитет] Записал: тревога {'верная' if confirmed else 'ложная'}. {then}")
             return True
-        from core.local_reasoning import short_time
         print(f"[иммунитет] Ждут твоего решения: {len(waiting)}")
         for number, (_, item) in waiting.items():
             again = f", ещё раз: {item['repeats']}" if item.get("repeats") else ""

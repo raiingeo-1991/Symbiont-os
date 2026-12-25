@@ -125,7 +125,8 @@ class ImmunityMixin:
         }
         # One cycle: the scan, then PGI's contract checks recorded as suspicions.
         try:
-            summary["pgi_suspicions"] = self.record_pgi_findings().get("recorded", 0)
+            found = self.record_pgi_findings()
+            summary["pgi_suspicions"], summary["pgi_findings"] = found.get("recorded", 0), found.get("findings", [])
         except Exception as exc:
             summary["pgi_error"] = type(exc).__name__
         # Integration hardening: the joints between components, every cycle.
@@ -205,33 +206,41 @@ class ImmunityMixin:
         return reports
 
     def record_pgi_findings(self):
-        """Record PGI contract findings as anchored suspicions (hypotheses, never facts)."""
-        if self.immune_memory is None or self.sis_integrity is None:
-            return {"recorded": 0, "reason": "immune memory or SIS unavailable"}
-        recorded = 0
+        """Record PGI contract findings as anchored suspicions (hypotheses, never facts).
+
+        ``findings`` — ключи находок для владельца. О стыках компонентов ImmunityWorker говорит отдельно, а запись,
+        которая дошла до журнала с опозданием, уже дошла: это не новость.
+        """
+        found = []
         for report in self.pgi_chain_reports():
             contract = (report.get("contract") or {}).get("contract_id")
-            for finding in report.get("findings") or []:
-                if finding.get("status") not in self.PGI_RECORDED_STATUSES:
-                    continue
-                key = {"contract": finding.get("transition") or contract,
-                       "record": finding.get("record_id"), "reason": finding.get("reason")}
-                identity = _core.hashlib.sha256(_core.canonical_json(key).encode("utf-8")).hexdigest()
-                evidence_id = self.immune_memory.record_evidence(
-                    source_event_id="pgi-finding-" + identity,
-                    source_event_type="immune.pgi.finding.candidate",
-                    source_event_hash=identity,
-                    evidence_kind="suspicion",
-                    summary=f"PGI {finding.get('status')}: {key['contract']} {key['reason']}",
-                    incident_id=identity,
-                    details={**key, "status": finding.get("status"), "pgi_version": report.get("version")},
-                )
-                item = next((i for i in self.immune_memory.list_evidence(incident_id=identity)
-                             if i.get("evidence_id") == evidence_id), None)
-                if item is not None:
-                    self.sis_integrity.anchor_evidence(item)
-                    recorded += 1
-        return {"recorded": recorded}
+            found += [(report, finding, {"contract": finding.get("transition") or contract,
+                                         "record": finding.get("record_id"), "reason": finding.get("reason")})
+                      for finding in report.get("findings") or []
+                      if finding.get("status") in self.PGI_RECORDED_STATUSES]
+        findings = sorted({f"{key['contract']}|{key['record']}|{key['reason']}" for report, _, key in found
+                           if not str(report.get("version", "")).startswith("PGI-INTEGRATION")
+                           and key["reason"] != "DELIVERED_LATE"})
+        if self.immune_memory is None or self.sis_integrity is None:
+            return {"recorded": 0, "reason": "immune memory or SIS unavailable", "findings": findings}
+        recorded = 0
+        for report, finding, key in found:
+            identity = _core.hashlib.sha256(_core.canonical_json(key).encode("utf-8")).hexdigest()
+            evidence_id = self.immune_memory.record_evidence(
+                source_event_id="pgi-finding-" + identity,
+                source_event_type="immune.pgi.finding.candidate",
+                source_event_hash=identity,
+                evidence_kind="suspicion",
+                summary=f"PGI {finding.get('status')}: {key['contract']} {key['reason']}",
+                incident_id=identity,
+                details={**key, "status": finding.get("status"), "pgi_version": report.get("version")},
+            )
+            item = next((i for i in self.immune_memory.list_evidence(incident_id=identity)
+                         if i.get("evidence_id") == evidence_id), None)
+            if item is not None:
+                self.sis_integrity.anchor_evidence(item)
+                recorded += 1
+        return {"recorded": recorded, "findings": findings}
 
     def run_p2p_drill(self, *, record=True):
         """Owner-started attack drill on throw-away nodes (fresh keys, 127.0.0.1 only)."""

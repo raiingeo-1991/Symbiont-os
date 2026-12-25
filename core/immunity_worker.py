@@ -15,6 +15,13 @@ import time
 from core.utils import now_iso
 
 
+# Проверка, которая не выполнилась, ничего не доказала: о ней владелец узнаёт так же, как о находке.
+CHECKS = {
+    "pgi_error": "контракты PGI", "integration_error": "стыки компонентов",
+    "evidence_delivery_error": "доставка доказательств", "law_error": "Закон", "sar_error": "SAR",
+}
+
+
 class ImmunityWorker:
     """Runs the read-only immunity scan periodically and raises owner alerts."""
 
@@ -34,6 +41,8 @@ class ImmunityWorker:
         self._previous_candidates = None
         self._previous_integration = None
         self._previous_delivery = None
+        self._previous_pgi = None
+        self._previous_failed = None
         self._runs = 0
         self._alerts = []
         # A journal write that fails is counted and shown, never silently dropped:
@@ -88,6 +97,9 @@ class ImmunityWorker:
         started = time.monotonic()
         try:
             summary = self.run_scan()
+            sar_error = (summary.get("sar") or {}).get("error")
+            if sar_error:
+                summary["sar_error"] = sar_error
         except Exception as exc:
             with self._lock:
                 self._last_error = f"{type(exc).__name__}: {exc}"
@@ -124,6 +136,17 @@ class ImmunityWorker:
         new_integration = sorted(current - (seen or set()))
         if new_integration:
             reasons.append("integration")
+        # A broken contract between components, and a check that could not run: news once, while it lasts.
+        found = set(summary.get("pgi_findings") or [])
+        failed = {f"{what}: {summary[key]}" for key, what in CHECKS.items() if summary.get(key)}
+        with self._lock:
+            new_pgi = sorted(found - (self._previous_pgi or set()))
+            new_failed = sorted(failed - (self._previous_failed or set()))
+            self._previous_pgi, self._previous_failed = found, failed
+        if new_pgi:
+            reasons.append("pgi")
+        if new_failed:
+            reasons.append("check_failed")
         # The sandbox drill: protection that got worse, or a drill that could not run.
         drill = summary.get("sandbox") or {}
         drill_news = bool(drill.get("worse")) or bool(drill.get("error"))
@@ -159,6 +182,8 @@ class ImmunityWorker:
                 "integrity_fail": summary.get("integrity_fail", 0),
                 "errors": list(summary.get("errors") or [])[:5],
                 "integration": new_integration[:10],
+                "pgi": new_pgi[:100],
+                "check_failed": new_failed,
                 "sandbox": ({"worse": drill.get("worse", [])[:10], "error": drill.get("error"),
                              "passed": drill.get("passed"), "total": drill.get("total")}
                             if drill_news else None),
