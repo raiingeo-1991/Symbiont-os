@@ -195,12 +195,6 @@ DOORS: Tuple[Door, ...] = (
         transport="голос, уведомления, вибрация (Termux:API)",
         switch="device_speak", switch_note="ещё device_notify, device_vibrate",
     ),
-    Door(
-        "exit.body_send", OUT, P.SELF,
-        modules=(("core/body.py", SOCKET),),
-        transport="UDP/TCP отправка через тело",
-        switch=None, switch_note="SMSA: network.send",
-    ),
     # ------------------------------------------------------------ локальные процессы
     Door(
         "local.openssl", LOCAL, P.SELF,
@@ -219,6 +213,15 @@ DOORS: Tuple[Door, ...] = (
         status=DORMANT,
         dormant_entry=("start_udp_listener", "start_tcp_server"),
         notes="если понадобятся — только с паспортом, лимитами и SCP-1",
+    ),
+    Door(
+        "dormant.body_send", OUT, P.SELF,
+        modules=(("core/body.py", SOCKET),),
+        transport="UDP и TCP на любой адрес, без SCP-1 и без ловушек",
+        switch=None, switch_note="не используется; вызов запрещён картой",
+        status=DORMANT,
+        dormant_entry=("send_udp", "send_tcp"),
+        notes="наружу данные уходят только через exit.p2p_send",
     ),
     Door(
         "dormant.node_discovery", IN, P.UNKNOWN,
