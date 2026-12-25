@@ -53,6 +53,7 @@ class Aliases:
             self._names = defaultdict(set)      # роль -> имена
             self._roles = defaultdict(set)      # имя -> роли
             self._persons = defaultdict(set)    # роль -> как названы люди: {{"ольга", "ковальчик"}}
+            self._spelled = {}                  # «эль» -> «эля»: словарь принимает имя за другое слово
             self._loaded = False
             for group in SAME:
                 words = [word.replace("ё", "е") for word in group]
@@ -83,6 +84,10 @@ class Aliases:
         if (getattr(record, "source", "") or "human") != "human" or not word_forms.available():
             return
         links = self.links_in(meant(record))
+        for word in _WORD.findall(meant(record)) if links else ():
+            base, name = word_forms.lemma(word), word_forms.name_itself(word)
+            if word[0].isupper() and base != name and any(base == other for _, other in links):
+                self._spelled[base] = name
         for role, name in links:
             self._names[role].add(name)
             self._roles[name].add(role)
@@ -237,7 +242,9 @@ class Aliases:
         """Все слова, которыми владелец называет то же самое, включая само слово."""
         self._load()
         with self._lock:
+            asked, lemma = lemma, next((base for base, name in self._spelled.items() if name == lemma), lemma)
             same = set(self._same.get(lemma, ())) | {lemma}
             # Один шаг через роль: «Рустам» — мастер, но другой мастер — не Рустам.
-            return same | {name for word in same for name in self._names.get(word, ())} \
+            found = same | {name for word in same for name in self._names.get(word, ())} \
                 | {role for word in same for role in self._roles.get(word, ())}
+            return found | {asked} | {self._spelled[name] for name in found if name in self._spelled}

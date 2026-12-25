@@ -21,6 +21,8 @@ from core import talk as talk_engine
 from core import word_forms
 from core.aliases import Aliases
 from core.body_registry import this_device
+from core import everyday as everyday_engine
+from core.everyday import Everyday
 from core.habits import Habits
 from core.own_words import OwnWords
 from core import about_owner, about_sim, model_talk, reckon
@@ -76,7 +78,10 @@ class CognitiveEngine:
         self.aliases = Aliases(memory)      # «жена» и «Ольга» — со слов владельца
         # «Топливо» — это дрова: владелец научил, когда переспросил (core/own_words.py).
         self.own_words = OwnWords(memory) if hasattr(memory, "conversation_after") else None
+        # «Документы» — это и паспорт: такое знают все, поэтому никто не говорит (core/everyday.py).
+        self.everyday = Everyday(memory) if hasattr(memory, "owner_about") else None
         self._taught = {}                   # записи, к которым сейчас привели эти слова: доля вопроса
+        self._known = {}                    # и те, к которым привело житейское: доля вопроса
         # После кофе он плохо спит: закономерности, которых владелец мог не заметить (core/habits.py).
         self.habits = Habits(memory, self.small_talk_kind) if hasattr(memory, "said_after") else None
         # Что он любит, чего хочет и что ему надо сделать, со слов между делом (core/shelves.py).
@@ -811,7 +816,7 @@ class CognitiveEngine:
                     # Поправку («ой нет, в субботу») показывает разговор, вопросы — не сведения.
                     if _no_news(meant(m)) or talk_engine.correction(m.text) or self._is_echo(m, request):
                         continue
-                    relation = change_engine.compare(request, meant(current), meant(m), same, same_word)
+                    relation = change_engine.compare_told(request, meant(current), meant(m), same, same_word)
                     if relation == change_engine.REPLACED:
                         found = m
                         break
@@ -1127,9 +1132,10 @@ class CognitiveEngine:
     def _guesses(self, request):
         """Записи, близкие к сообщению по смыслу. Догадки: слова в них другие.
 
-        Первыми идут те, к которым ведут «свои» слова владельца: он уже переспрашивал.
+        Первыми идут те, к которым ведут «свои» слова владельца: он уже переспрашивал. За ними — те, где о
+        том же сказано житейским словом: «документы» и «паспорт».
         """
-        self._taught = {}
+        self._taught, self._known = {}, {}
         if self.small_talk_kind(request):
             return []
         found = []
@@ -1142,9 +1148,17 @@ class CognitiveEngine:
         except Exception as exc:
             self.journal.append("memory.own_words.failed", {"error_type": type(exc).__name__})
         try:
+            if self.everyday is not None and local_reasoning_engine is not None and local_reasoning_engine.is_question(request):
+                known = [(share, record) for share, record in self.everyday.find(request, self._likeness, self.aliases.of)
+                         if record.memory_id not in self._taught]
+                found += [record for _, record in known]
+                self._known = {record.memory_id: share for share, record in known}
+        except Exception as exc:
+            self.journal.append("memory.everyday.failed", {"error_type": type(exc).__name__})
+        try:
             if self.meaning is not None:
                 found += [record for _, record in self.meaning.search(request, limit=GUESSES)
-                          if record.memory_id not in self._taught]
+                          if record.memory_id not in self._taught and record.memory_id not in self._known]
         except Exception as exc:
             self.journal.append("memory.meaning.failed", {"error_type": type(exc).__name__})
         return [record for record in found if not self._is_echo(record, request) and not _no_news(meant(record))][:GUESSES]
@@ -1730,20 +1744,24 @@ class CognitiveEngine:
                             "ты", "тебе", "тебя", "мой", "моя", "моё", "мое", "мои", "моего", "моей",
                             "моему", "моих", "наш", "наша", "наше", "наши", "нашего", "нашей",
                             "у", "был", "была", "было", "были", "есть", "дела", "делать", "чем",
-                            "куда", "откуда", "знаешь", "помнишь", "расскажи", "скажи"}
+                            "куда", "откуда", "скольки", "часто", "знаешь", "помнишь", "расскажи", "скажи"}
     GENERAL_STATUS = ("как дела", "что нового", "что происходит", "как там", "как обстановка")
 
     def _question_words(self, request):
         lr = local_reasoning_engine
+        shape = talk_engine.asked_which(request)        # «в каком городе», «до какого числа» — это сам вопрос
         words = [w for _, w in lr.content_words(lr.tokens(request))
-                 if w not in lr.QUESTION_WORDS and w not in self.EXTRA_QUESTION_WORDS]
+                 if w not in lr.QUESTION_WORDS and w not in self.EXTRA_QUESTION_WORDS and w not in shape]
         return [w for w in words if word_forms.weight(w) > 0] or words
 
     def _likeness(self, first, second, who_is_who=True):
         """Насколько это одно слово: 1 — оно и есть, меньше — однокоренное, 0 — другое."""
         score = word_forms.likeness(first, second)
-        if who_is_who and score != 1 and word_forms.lemma(second) in self.aliases.of(word_forms.lemma(first)):
-            return 1.0      # владелец сам сказал, что это одно лицо: «жена» и «Ольга»
+        if who_is_who and score != 1:
+            # Владелец сам сказал, что это одно лицо: «жена» и «Ольга». «Эли» — это Эля, а не эль.
+            named = word_forms.lemmas(str(second).lower()) | {word_forms.lemma(second), word_forms.name_lemma(second)}
+            if named & self.aliases.of(word_forms.lemma(first)) or named & self.aliases.of(word_forms.name_lemma(first)):
+                return 1.0
         return float(local_reasoning_engine.word_match(first, second)) if score is None else score
 
     def _overlap(self, asked, text):
@@ -1793,10 +1811,61 @@ class CognitiveEngine:
                 # Точный ответ: есть всё, о чём спросили, и хотя бы один предмет, а не
                 # только «живёт» или «стоит»; на «сколько» отвечает лишь запись с числом.
                 exact = (share >= 0.99 and found >= 1.0
-                         and ("сколько" not in low or self._names_a_number(m.text)))
+                         and ("сколько" not in low or self._names_a_number(m.text))
+                         and self._about_one(request, asked, meant(m)) and self._answers_that(request, asked, m))
                 pool.append((round(share, 3) if exact else min(round(share, 3), 0.98), m))
         pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)
         return pool, asked
+
+    def _answers_that(self, request, asked, record):
+        """«В каком городе?» ждёт города, «сколько птиц?» — числа о птицах, «мой размер» — моего, а не Ильи."""
+        if not word_forms.available():
+            return True
+        text, kind = meant(record), talk_engine.wanted(request)[0]
+        same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+        if re.search(r"\bсколько\s+(?:\w+\s+)?лет\b", request.lower()) and re.search(r"\bназад\b", text.lower()):
+            return False                    # «сколько лет отцу?» — не «бросил пить два года назад»
+        words = talk_engine.words_of(request)
+        if (talk_engine.asks_hour(words) or talk_engine.asked_which(request)) and not everyday_engine.fits(request, text, same):
+            return False
+        if kind == "число":
+            things = [word for word in asked if word_forms.weight(word) >= 1.0]
+            parts = [text] if len(talk_engine.words_of(text)) <= 8 else everyday_engine.clauses(text)
+            return any(everyday_engine.fits(request, part, same) and (not things or any(
+                same(thing, word) for thing in things for word in talk_engine.words_of(part))) for part in parts)
+        if kind == "предмет" and everyday_engine.beside(request, asked, text, same):
+            return False
+        mine = kind == "предмет" and everyday_engine.ME & set(words) and not {"фамилия", "имя", "отчество"} & set(words)
+        return not mine or everyday_engine.is_mine(text, same, request)
+
+    def _pieces_answer(self, request, asked, pieces):
+        """«Где купили холодильник?»: «в аптеке» из другой реплики — не ответ. Место, время и число нужны рядом с делом."""
+        if not word_forms.available() or talk_engine.wanted(request)[0] not in ("место", "время", "число"):
+            return True
+        same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+        return any(everyday_engine.fits(request, part, same) and any(
+            same(ask, word) for ask in asked for word in talk_engine.words_of(part)) for m in pieces for part in everyday_engine.clauses(meant(m)))
+
+    def _about_one(self, request, asked, text):
+        """Слова вопроса сказаны об одном и том же, а не просто встретились в длинном рассказе.
+
+        «Купил сметану. Пакет порвался. Зато холодильник полный» — не о покупке холодильника, а «машина не
+        завелась с первого раза» — не о первой машине.
+        """
+        same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+        parts = [talk_engine.words_of(part) for part in re.split(r"[.!?…\n]+", str(text)) if part.strip()]
+        places = [{i for i, words in enumerate(parts) if any(same(ask, word) for word in words)} for ask in asked]
+        if all(places) and not any(all(near & {i, i + 1} for near in places) for i in range(len(parts))):
+            return False
+        words, said = talk_engine.words_of(request), talk_engine.words_of(text)
+        for first, second in zip(words, words[1:]):
+            if not (str(getattr(word_forms.best_tag(first), "POS", "")) == "ADJF" and word_forms.weight(first)
+                    and word_forms.is_noun(second) and word_forms.agrees(first, second)):
+                continue
+            ones, others = [w for w in said if same(first, w)], [w for w in said if same(second, w)]
+            if ones and others and not any(word_forms.agrees(one, other) for one in ones for other in others):
+                return False
+        return True
 
     ME = frozenset("я мы мне нам меня нас".split())
 
@@ -1840,6 +1909,7 @@ class CognitiveEngine:
         return out
 
     NOT_SURE = "Точного ответа не помню. Ближе всего"
+    I_THINK = "Думаю, ты об этом"           # слова другие, но по-житейски это оно и есть
 
     def _fits(self, request, record):
         """В записи есть то, чего ждёт вопрос: время, число, место или человек."""
@@ -1874,18 +1944,28 @@ class CognitiveEngine:
         # «Свои» слова владельца — подсказка, но запись, где о том же сказано прямо, важнее.
         literal = max((score for score, m in best if m.memory_id not in self._taught), default=0.0)
         taught = {memory_id for memory_id, share in self._taught.items() if share > literal}
-        if not (best and best[0][0] >= 0.99) and not taught:
+        exact = [m for score, m in best if score >= 0.99]
+        known = [m for m in guesses if self._known.get(m.memory_id, 0.0) >= 1.0]
+        if known and not taught and not any(self._fits(request, m) for m in exact):
+            first = f"{self.I_THINK} ({lr.short_time(known[0].created_at)}): {_told(known[0])}." + self._continuation(request, known[0])
+            return "\n".join([first] + [f"Ещё ({lr.short_time(m.created_at)}): {_told(m)}." for m in known[1:3]])
+        if not exact and not taught:
             pieces = self._told_in_pieces(asked, pool)
-            if pieces:
+            if pieces and self._pieces_answer(request, asked, pieces):
                 return (f"Одной фразой ты этого не говорил. Вот тот разговор "
                         f"({lr.short_time(pieces[0].created_at)}): " + self._quoted(pieces) + ".")
-        if guesses and not (best and best[0][0] >= 0.99):
+        partly = max((self._known.get(m.memory_id, 0.0) for m in guesses), default=0.0)
+        if guesses and not exact and (self.meaning is not None or taught or partly > (best[0][0] if best else 0.0)):
             # Дословного ответа нет: до трёх догадок, лучшая первой. Счёт поиска не
             # отличает верную догадку от неверной, поэтому выбирает владелец.
             # Из догадок вперёд идёт та, что о том же предмете и с тем, чего ждёт вопрос: на
             # «где аптечка?» — место аптечки, а не всё, где названо какое-нибудь место.
             # А раньше всех — та, к которой владелец сам привёл своими словами: она о том же предмете.
-            guesses = sorted(guesses, key=lambda m: (m.memory_id not in taught, not (
+            same = lambda a, b: self._likeness(a, b) >= word_forms.RELATED
+            waits = word_forms.available() and talk_engine.wanted(request)[0] in ("число", "время", "место")
+            known = lambda m: self._known.get(m.memory_id, 0.0) >= everyday_engine.CLEAR
+            guesses = sorted(guesses, key=lambda m: (m.memory_id not in taught, waits and not everyday_engine.fits(
+                request, meant(m), same), not known(m), not (
                 (m.memory_id in taught or self._overlap(asked, meant(m))[1] >= 1.0) and self._fits(request, m))))
             lines, said = self._newest_first(request, guesses[0], self.NOT_SURE)
             lines += [f"Ещё ({lr.short_time(m.created_at)}): {_told(m)}."
@@ -1897,6 +1977,9 @@ class CognitiveEngine:
             # Из одинаково похожих вперёд идёт та, где есть то, чего ждёт вопрос: на «когда
             # экзамен?» отвечает «двадцатого», а не более позднее «закончил учить билеты».
             fitting = [m for m in chosen if self._fits(request, m)] or chosen
+            if {"кем", "чем", "чём"} & set(talk_engine.words_of(request)):      # «кем был дед?» — «был кузнецом»
+                same = lambda a, b: self._likeness(a, b, who_is_who=False) >= word_forms.RELATED
+                fitting = [m for m in fitting if talk_engine.same_role(request, meant(m), same)] or fitting
             lines, said = self._newest_first(request, fitting[0], "С твоих слов" if top >= 0.99 else self.NOT_SURE)
             if len(said) == 1 and chosen[0] is not fitting[0]:
                 # О том же говорили и позже, просто без прямого ответа: «удочки одолжил Матвею».

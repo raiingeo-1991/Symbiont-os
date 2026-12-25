@@ -106,7 +106,7 @@ class Phrase:
         self.words = [word for part in parts for word in part]
         self.part = [number for number, part in enumerate(parts) for _ in part]
         self.tags = [word_forms.best_tag(word) for word in self.words]
-        self.pos = [str(tag.POS) for tag in self.tags]
+        self.pos = ["VERB" if word == "плачу" else str(tag.POS) for word, tag in zip(self.words, self.tags)]    # плачу за телефон, а не «плач»
         # «Перешли» — это и «перейти», и «переслать»: годится любой возможный разбор.
         self.lemmas = [word_forms.lemmas(word) or frozenset((word_forms.lemma(word),)) for word in self.words]
         # Незнакомое слово может оказаться опечаткой в глаголе: «Костя теперь хоидт в спортзал».
@@ -114,7 +114,7 @@ class Phrase:
                         if not word.isdigit() and self.pos[i] != "PREP" and not word_forms.lemmas(word)}
         # «Девять тысяч» и «сорок тысяч», «в среду» и «по средам» — не один предмет разговора.
         named = [i for i, pos in enumerate(self.pos)
-                 if pos in ("NOUN", "ADJF") and word_forms.weight(self.words[i]) > 0
+                 if pos in ("NOUN", "ADJF") and word_forms.weight(self.words[i]) > 0 and self.words[i] not in talk.PLACES
                  and not word_forms.is_count(self.words[i])
                  and word_forms.lemma(self.words[i]) not in word_forms.GENERIC | MEASURES | PLAIN]
         # «Участковым теперь Назаров», «занимаюсь английским»: признак здесь вместо предмета.
@@ -148,6 +148,8 @@ class Phrase:
     def heads_to(self, place):
         """Это «куда», а не «где»: «в сейф», «к соседу», «домой»."""
         before, cases = self.preposition(place), word_forms.cases(self.words[place])
+        if word_forms.lemma(self.words[place]) in talk.DAYS | talk.MONTHS | talk.MOMENTS:
+            return False                # «к празднику» — это когда
         return before == "к" or self.words[place] in HOMEWARD or (
             before in ("в", "на", "за", "под") and "accs" in cases and not cases & {"loct", "ablt"})
 
@@ -187,7 +189,27 @@ class _Pair:
         """Слова новой записи о главном предмете вопроса: «билет» в «сколько стоит билет на концерт?»."""
         asked = self.question
         main = [i for i in asked.nouns if not asked.preposition(i)] or asked.nouns
-        return [i for i in self.about if self.same(asked.words[main[0]], self.new.words[i])]
+        return [i for i in self.about if self.same(asked.words[main[0]], self.new.words[i]) and not self.is_place(i)]
+
+    @property
+    def vague(self):
+        """Новая фраза, может быть, о другом: спросили про часы деда, а сказано просто «часы»."""
+        asked = self.question
+        for i in asked.nouns:
+            # Слово, которое уточняет предыдущее: «часы деда», «лампы для птичника», «ключ от дачи».
+            before = [j for j in asked.nouns if j < i and all(asked.pos[k] in ("PREP", "ADJF") for k in range(j + 1, i))]
+            if before and not (asked.can_be(i, "nomn") and not asked.preposition(i)) and not self.before and not any(
+                    self.same(asked.words[i], self.new.words[j]) for j in self.about):
+                return True
+        return False
+
+    @property
+    def other_person(self):
+        """Спросили о Нине, а здесь о Давиде: «у Давида день рождения 2 ноября»."""
+        person = lambda word: word_forms.is_name(word) or word_forms.is_person(word)
+        asked = [self.question.words[i] for i in self.question.nouns if person(self.question.words[i])]
+        said = [self.new.words[i] for i in self.new.nouns if person(self.new.words[i])]
+        return bool(asked and said) and not self.before and not any(self.same(a, b) for a in asked for b in said)
 
     @property
     def apart(self):
@@ -218,11 +240,19 @@ class _Pair:
 
     def patients(self, verb):
         """(предметы, действия), на которые направлен глагол."""
-        new = self.new
-        nouns = [i for i in new.nouns if new.can_be(i, "accs") and not new.preposition(i)]
+        new, part = self.new, self.new.part[verb]
+        nouns = [i for i in new.nouns if new.part[i] == part and new.can_be(i, "accs") and not new.preposition(i) and not self.is_actor(i)]
         # «Собаку» — точно дополнение, а «стол» может оказаться и подлежащим.
         sure = [i for i in nouns if not new.can_be(i, "nomn")]
-        return sure or nouns, [i for i in new.verbs if new.pos[i] == "INFN" and i != verb]
+        return sure or nouns, [i for i in new.verbs if new.pos[i] == "INFN" and i != verb and new.part[i] == part]
+
+    def near(self, verb):
+        """Знакомые слова рядом с глаголом: «Михаил съехал». В чужой части рассказа они ни при чём: «выбирал подарок
+        для Нины, скотч кончился». Но «гараж… ну всё, продал» — о гараже: своего предмета у глагола нет."""
+        new, part = self.new, self.new.part[verb]
+        here = [i for i in self.known if new.part[i] == part]
+        own = any(new.part[i] == part and i != verb and (new.pos[i] == "NOUN" or new.is_count(i)) for i in range(len(new.words)))
+        return here or ([] if own else [i for i in self.known if new.part[i] == part - 1])
 
     def touches(self, verb):
         """Глагол относится к тому, о чём речь, а не к постороннему предмету."""
@@ -231,42 +261,61 @@ class _Pair:
             return any(self.verb_known(i) for i in actions)
         if nouns:
             return any(i in self.known for i in nouns)
-        return bool(self.known)         # предмет не назван: «Семён сбросил за прицеп до …»
+        # Предмет не назван: «Семён сбросил за прицеп до …». «Печка в машине дует холодным, отдал 133» — не о машине.
+        return any(not self.is_place(i) and not self.is_actor(i) for i in self.near(verb))
+
+    def is_actor(self, place):
+        """«Степан потерял …»: Степан здесь тот, кто потерял, а не то, что пропало."""
+        word = self.new.words[place]
+        return self.new.can_be(place, "nomn") and not self.new.preposition(place) and (word_forms.is_person(word) or word_forms.is_name(word))
+
+    def is_place(self, place):
+        """Слово только называет место: «в машине», «под телевизором»."""
+        new = self.new
+        return new.preposition(place) in ("в", "на", "под", "над", "перед", "за", "у", "возле", "около") and not new.heads_to(place)
 
 
 def _ended(pair):
     """Прежнего больше нет."""
     new = pair.new
     for i in new.verbs:
+        near = pair.near(i)
         if new.denied(i):
-            if (pair.verb_known(i) or new.verb_in(i, FAILED)) and pair.known:
+            if (pair.verb_known(i) or new.verb_in(i, FAILED)) and near:
                 return True             # «гараж больше не сдаю», «с Карелией не вышло»
-            if any(not new.can_be(j, "nomn") for j in pair.before):
-                return True             # «к Косте не едем»
+            if any(new.part[j] == new.part[i] and not new.can_be(j, "nomn") and not pair.is_place(j)
+                   and (pair.kind != "место" or new.heads_to(j)) for j in pair.before):
+                return True             # «к Косте не едем», но не «машину решили не продавать», если в ней изолента
             continue
         if "futr" in new.tags[i]:
             continue                    # «гараж продам весной»: ещё не продал
+        if new.pos[i] == "INFN" and not any(new.part[j] == new.part[i] and "past" in new.tags[j] and not new.denied(j) for j in new.verbs):
+            continue                    # «бросить не могу», «чем потерять всю птицу»
         # «Убрал в холодильник» — переложил, а не избавился.
         put = "убрать" in new.lemmas[i] and any(map(new.heads_to, range(len(new.words))))
-        if new.verb_in(i, ENDS) and not put and pair.touches(i):
+        alien = any(new.part[j] == new.part[i] for j in pair.strangers) and not any(j in pair.about for j in near)
+        if new.verb_in(i, ENDS) and not put and not alien and pair.touches(i):
+            return True                 # но «Марек потерял телефон» — не тот, в котором записан пароль
+        if new.verb_in(i, FADES) and any(new.can_be(j, "nomn") and not new.preposition(j) for j in near):
             return True
-        if new.verb_in(i, FADES) and any(new.can_be(j, "nomn") for j in pair.known):
+        if new.verb_in(i, PARTS) and any(j in near and not pair.is_place(j) for j in pair.before):
             return True
-        if new.verb_in(i, PARTS) and pair.before:
+        if new.verb_in(i, LEAVES | SHIFTS) and any(new.words[j - 1] in AWAY and new.can_be(j, "gent") for j in pair.before if j and j in near):
             return True
-        if new.verb_in(i, LEAVES | SHIFTS) and any(new.words[j - 1] in AWAY for j in pair.before if j):
-            return True
-    if any(new.denied(i) for i in pair.before) or pair.before and new.says(ABSENT):
-        return True                     # «не Гусева, а Лапина», «зелёных обоев нет»
+    absent = {new.part[i] for i, word in enumerate(new.words) if word in ABSENT
+              or new.denied(i) and "быть" in new.lemmas[i] and "past" in new.tags[i]}
+    if any(new.denied(i) or new.part[i] in absent and not pair.is_place(i) for i in pair.before):
+        return True                     # «не Гусева, а Лапина», «зелёных обоев нет», «зелёных не было»
     # «Мотоцикл покупать не буду»: отрицание стоит у «буду», а речь о действии рядом.
-    will_not = any(new.denied(i) and "быть" in new.lemmas[i] for i in range(len(new.words)))
+    will_not = any(new.denied(i) and "быть" in new.lemmas[i] and "futr" in new.tags[i] for i in range(len(new.words)))
     return will_not and (bool(pair.known) or any(pair.verb_known(i) for i in new.verbs))
 
 
 def _activity_ended(pair):
     """Предметов общих нет, но кончилось само занятие, и не чужое: «бросил бегать», «уже не курю»."""
     new = pair.new
-    if any(new.denied(i) and pair.verb_known(i) for i in new.verbs):
+    if any(new.denied(i) and pair.verb_known(i) and new.pos[i] in ("VERB", "INFN") and "стать" not in new.lemmas[i]
+           and not any(new.is_count(j) and new.part[j] == new.part[i] for j in range(len(new.words))) for i in new.verbs):
         return not new.nouns
     return not pair.strangers and any(
         new.verb_in(i, ENDS) and any(pair.verb_known(j) for j in pair.patients(i)[1]) for i in new.verbs)
@@ -277,7 +326,7 @@ def _opposite(pair):
     was = frozenset().union(*pair.question.lemmas, *pair.old.lemmas)
     for states, ends in OPPOSITE:
         for i in pair.new.verbs:
-            if was & states and pair.known and pair.new.verb_in(i, ends) and "futr" not in pair.new.tags[i]:
+            if was & states and pair.near(i) and pair.new.verb_in(i, ends) and "futr" not in pair.new.tags[i]:
                 nouns, _ = pair.patients(i)
                 # «Костя вернул долг» при «должен пять тысяч»: долг — то самое, о чём речь.
                 if not nouns or any(j in pair.known or pair.new.verb_in(j, states) for j in nouns):
@@ -299,7 +348,7 @@ def _moved(pair, kind, fresh):
             return True
         # «Паспорт убрал в сейф»: предмет и направление. Человека увезли — это ещё не переезд.
         if kind == "место" and "past" in new.tags[i] and "tran" in new.tags[i] and any(
-                map(new.heads_to, range(len(new.words)))) and any(
+                new.heads_to(j) for j in range(len(new.words)) if new.part[j] == new.part[i]) and any(
                 j in pair.about and not word_forms.is_person(new.words[j]) for j in pair.patients(i)[0]):
             return True
     for now in (i for i, word in enumerate(new.words) if word in NOW):
@@ -410,6 +459,35 @@ def topic(*texts):
                               for i in phrase.nouns + phrase.verbs))
 
 
+def thoughts(text):
+    """Рассказ по фразам. «Тренировку перенесли. Теперь пятница» — одна мысль, «обошёл птичник 3 раза. Пух теперь
+    даже в карманах» — две."""
+    out = []
+    for part in re.split(r"[.!?…\n]+", str(text)):
+        words = talk.words_of(part)
+        if not words:
+            continue
+        things = [word for word in words if word_forms.is_noun(word) and not (
+            word_forms.is_name(word) or word_forms.is_person(word) or word_forms.is_count(word)
+            or word_forms.lemma(word) in talk.DAYS | talk.MONTHS | talk.MOMENTS)]
+        said = any(str(word_forms.best_tag(word).POS) in ("VERB", "INFN") for word in words)
+        if out and not things and not said and words[0] not in ("как", "словно", "будто"):
+            out[-1] += ". " + part.strip()
+        else:
+            out.append(part.strip())
+    return out
+
+
+def compare_told(question, old, new, same, same_word=None):
+    """compare для рассказа из нескольких фраз: решает одна мысль, а не случайное соседство двух."""
+    verdict = compare(question, old, new, same, same_word)
+    parts = thoughts(new) if verdict else ()
+    if len(parts) < 2:
+        return verdict
+    verdicts = {compare(question, old, part, same, same_word) for part in parts}
+    return REPLACED if REPLACED in verdicts else LATER if LATER in verdicts else None
+
+
 _WHICH = re.compile(r"\b([а-яё]+)\s+(от|для|на)\s+(?:[а-яё]+(?:ого|его|ой|ей|ый|ий|ую|юю|ых|их)\s+)?([а-яё]+)", re.IGNORECASE)
 
 
@@ -417,9 +495,9 @@ def _another_one(question, new, same):
     """«Ключ от подвала» и «ключ от вагончика» — два разных ключа: новый адрес одного ничего не говорит о другом."""
     words = talk.words_of(new)
     for thing, link, which in _WHICH.findall(question):
-        if not (word_forms.is_noun(thing) and word_forms.is_noun(which)) or any(same(which, word) for word in words):
+        if not (word_forms.is_noun(thing) and word_forms.weight(which) >= 1.0) or any(same(which, word) for word in words):
             continue
-        if any(link.lower() == other_link.lower() and same(thing, other) and word_forms.is_noun(other_which)
+        if any(link.lower() == other_link.lower() and same(thing, other) and word_forms.weight(other_which) >= 1.0
                for other, other_link, other_which in _WHICH.findall(new)):
             return True
     return False
@@ -437,10 +515,10 @@ def compare(question, old, new, same, same_word=None):
         return None
     asked, fresh = Phrase(question), Phrase(new)
     pair = _Pair(asked, Phrase(old), fresh, same)
-    if pair.foreign:
+    if pair.foreign or pair.other_person:
         return None
     # Отменить новое может только то, о чём шла речь: «меня зовут Марат» долг Ильдара не меняет.
-    replaced_now = LATER if pair.apart else REPLACED
+    replaced_now = LATER if pair.apart or pair.vague else REPLACED
     # «Кто красил забор?» не зависит от того, что с маляром стало потом. «Записана на маму» —
     # не прошлое, а то, что есть сейчас; «куда убрал?» спрашивает, где вещь лежит.
     past = any("past" in asked.tags[i] and asked.pos[i] == "VERB" for i in asked.verbs) and not asked.says({"куда"})
@@ -460,7 +538,7 @@ def compare(question, old, new, same, same_word=None):
         named = talk.answers(question, new, same_word or same) and (
             kind != "предмет" or fresh.says(NOW) and any(pair.verb_known(i) for i in fresh.verbs))
     ended = _ended(pair) or _opposite(pair)
-    moved = named and bool(pair.about) and _moved(pair, kind, talk.found(question, new, same_word or same))
+    moved = named and bool(pair.head()) and _moved(pair, kind, talk.found(question, new, same_word or same))
     if past:
         replaced = ended and pair.about and pair.before
     elif lasting:

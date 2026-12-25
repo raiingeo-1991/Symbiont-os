@@ -33,6 +33,7 @@ def first_line(answer):
 
 @needs_words
 def test_a_doubt_is_asked_and_only_yes_teaches(sym):
+    sym.mind.everyday = None            # что заначка — это деньги, знает и core/everyday.py, а здесь учит владелец
     assert "гречкой" not in ask(sym, "в какой крупе заначка?")
     ask(sym, "где лежит заначка?")
     answer = ask(sym, "где спрятал деньги?")

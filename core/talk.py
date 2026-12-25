@@ -454,6 +454,10 @@ NO = re.compile(r"^\W*(нет|неа|не то|разное|другое)\b", re
 # ------------------------------------------------------------------ отвечает ли запись на вопрос
 
 WHICH_TIME = {"день", "число", "месяц", "год", "время", "час", "неделя"}
+# «В каком городе?», «на какой улице?» ждут названия, «в какой папке?» — любого места.
+NAMED_PLACE = frozenset("город село деревня поселок страна улица адрес район".split())
+WHICH_PLACE = NAMED_PLACE | frozenset("""комната шкаф ящик папка коробка карман полка сумка банк больница школа кабинет этаж
+    место магазин аптека сарай гараж""".split())
 PERSONS = frozenset("""я меня мне мной ты тебя тебе тобой он его ему она ее ей мы нас нам нами вы вас вам
     они их им себя себе собой сам сама сами никто никого никому""".split())
 NEAR_PLACE = frozenset("в во на у под над за около возле из с со от до к ко между при через напротив вокруг".split())
@@ -461,6 +465,26 @@ PLACES = frozenset("""дома домой здесь тут там наверх�
     никуда туда сюда""".split())
 OBLIQUE = ("gent", "datv", "accs", "ablt", "loct")
 BECAUSE = frozenset("потому поскольку поэтому оттого чтобы чтоб ради".split())
+
+
+def asked_which(question):
+    """{слово: «время» или «место»} из вопроса «в какой день?», «в каком городе?»: это сам вопрос, а не предмет."""
+    words = words_of(question)
+    out = {}
+    for i, (first, second) in enumerate(zip(words, words[1:])):
+        if not first.startswith("как") or first == "как":
+            continue
+        base = word_forms.lemma(second)
+        if base in WHICH_TIME:
+            out[second] = "время"
+        elif base in WHICH_PLACE and (base == "адрес" or i and words[i - 1] in NEAR_PLACE):
+            out[second] = "место"
+    return out
+
+
+def asks_hour(words):
+    """«Со скольки», «до скольки», «во сколько»: ждут часа, а не дня. «Сколько птиц во втором?» — о другом."""
+    return "скольки" in words or ("во", "сколько") in zip(words, words[1:])
 
 
 def wanted(question):
@@ -471,9 +495,10 @@ def wanted(question):
     words = words_of(question)
     has = set(words)
     # «Какого числа», «до какого месяца», «в каком году».
-    which_time = any(first.startswith("как") and first != "как" and word_forms.lemma(second) in WHICH_TIME
-                     for first, second in zip(words, words[1:]))
-    if has & {"часто", "когда", "скольки"} or ("во" in has and "сколько" in has) or which_time:
+    asks = set(asked_which(question).values())
+    if asks_hour(words) and any(word_forms.lemma(word) in ("обойтись", "обходиться") for word in words):
+        return "число", None            # «во сколько обошлась кроватка?» — о цене
+    if has & {"часто", "когда"} or asks_hour(words) or "время" in asks:
         return "время", None
     if has & {"сколько", "почем", "почём"}:
         return "число", None
@@ -481,7 +506,7 @@ def wanted(question):
         return "имя", ("nomn",)
     if has & {"почему", "зачем", "отчего"}:
         return "причина", None
-    if has & {"где", "куда", "откуда"}:
+    if has & {"где", "куда", "откуда"} or "место" in asks:
         return "место", None
     if "кому" in has:
         return "кто", ("datv",)
@@ -494,10 +519,26 @@ def wanted(question):
     return "предмет", None
 
 
-def _places(words, asked_about):
+NOT_THINGS = frozenset("раз минута час день неделя месяц год градус процент".split())
+
+
+def _is_hour(words, i):
+    before, after = words[i - 1] if i else "", words[i + 1] if i + 1 < len(words) else ""
+    return before in ("в", "с", "со", "до", "к", "ко", "после", "около", "на") or word_forms.lemma(after) in (
+        "час", "утро", "вечер", "ночь") or after.isdigit() and len(after) == 2
+
+
+def _how_many_things(asked):
+    """«Сколько птичников?» — счёт предметов, а «сколько стоит?», «сколько ждать?» — нет."""
+    return any(first == "сколько" and word_forms.is_noun(second) and word_forms.lemma(second) not in NOT_THINGS
+               for first, second in zip(asked, asked[1:]))
+
+
+def _places(words, asked_about, which=lambda word: False):
     """Номера слов, которые называют место: «в сейфе», «к нам», «дома».
 
-    Слова самого вопроса не в счёт: «ключ от дачи» — не место.
+    Слова самого вопроса не в счёт: «ключ от дачи» — не место. А на «в какой папке?» (which) отвечает
+    прилагательное: «в синей папке».
     """
     out = []
     for i, word in enumerate(words):
@@ -516,6 +557,8 @@ def _places(words, asked_about):
                 if j == i + 1 and str(getattr(word_forms.best_tag(near), "POS", "")) == "ADJF":
                     street = j              # «на Лесную», «в синей»
                 continue
+            if street is not None and which(near):
+                break
             street = None
             base = word_forms.lemma(near)
             company = word in ("с", "со") and "gent" not in word_forms.cases(near)     # «с Дашей»
@@ -538,10 +581,19 @@ def found(question, text, same, pronouns=True):
     asked, words = words_of(question), words_of(text)
     asked_about = lambda word: any(same(a, word) for a in asked)
     if kind == "место":
-        return _places(words, asked_about)
+        nouns = [word for word, what in asked_which(question).items() if what == "место"]
+        places = _places(words, asked_about, lambda word: any(same(noun, word) for noun in nouns))
+        if "где" in asked:              # «пароль от дневника» — не о том, где он
+            places = [i for i in places if "от" not in words[max(0, i - 2):i]]
+        if any(word_forms.lemma(noun) in NAMED_PLACE for noun in nouns):
+            said = {word.lower() for word in re.findall(r"(?<=[а-яё,] )[А-ЯЁ][а-яё-]+", str(text))}
+            return [i for i in places if (words[i] in said or word_forms.is_place_name(words[i]))
+                    and not (word_forms.is_name(words[i]) or "у" in words[max(0, i - 2):i])]
+        return places
     if kind == "причина":
         return [i for i, word in enumerate(words) if word in BECAUSE or (word, *words[i + 1:i + 2]) in (("из", "за"), ("так", "как"))]
     which = any(word.startswith("как") and word != "как" for word in asked)     # «какой», «какого»
+    hour = kind == "время" and asks_hour(asked)
     out = []
     for i, word in enumerate(words):
         if pronouns and kind == "кто" and word in PERSONS:
@@ -551,8 +603,17 @@ def found(question, text, same, pronouns=True):
             continue
         base, tag = word_forms.lemma(word), word_forms.best_tag(word)
         count = word.isdigit() or bool(word_forms.is_count(word))
+        # «Сколько птичников?»: «обошёл птичник 3 раза» — это сколько раз, а не сколько птичников.
+        if (kind == "число" and count and i + 1 < len(words) and word_forms.lemma(words[i + 1]) in NOT_THINGS
+                and _how_many_things(asked) and not asked_about(words[i + 1])):
+            continue
+        if kind == "время" and word.isdigit() and not (int(word) <= 59 or 1900 <= int(word) <= 2100):
+            continue                    # «тонна корма стоит 1555» — это не когда
+        if hour and count and not _is_hour(words, i):
+            continue                    # «с семи», «до 21», но не «7 мешков»
         if (kind == "число" and count
-                or kind == "время" and (count or base in DAYS | MONTHS | MOMENTS or word in MOMENTS)
+                or kind == "время" and (count or word in ("полдень", "полночь", "полудня", "полуночи")
+                                        or not hour and (base in DAYS | MONTHS | MOMENTS or word in MOMENTS))
                 or kind in ("имя", "кто") and any(word_forms.can_be(word, case) for case in cases)
                 or kind == "предмет" and (str(tag.POS) == "NOUN" and not count
                                           or which and (count or str(tag.POS) == "ADJF"))):

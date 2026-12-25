@@ -45,7 +45,8 @@ def forms_of(word: str) -> tuple[str, ...]:
         return ()
     forms: dict[str, None] = {}
     for parse in analyzer.parse(word):
-        if parse.score < MIN_PARSE_SCORE or str(parse.tag.POS) not in CONTENT_POS:
+        # Имя считаем, даже если словарю оно кажется редким: «Света» — это ещё и «Светы», «Светой».
+        if parse.score < MIN_PARSE_SCORE and "Name" not in parse.tag or str(parse.tag.POS) not in CONTENT_POS:
             continue
         for form in parse.lexeme:
             if str(form.tag.POS) in CONTENT_POS:
@@ -311,6 +312,15 @@ def is_name(word: str) -> bool:
     return any("Name" in parse.tag for parse in _parses(str(word).lower()) if parse.score >= MIN_PARSE_SCORE)
 
 
+def is_place_name(word: str) -> bool:
+    """Название города, страны, улицы: «в Рыбинске», «на Лесной»; незнакомое словарю слово тоже может им быть."""
+    analyzer, word = _analyzer(), str(word).lower()
+    if analyzer is None:
+        return True
+    tag = best_tag(word)
+    return any("Geox" in parse.tag for parse in _parses(word)) or not analyzer.word_is_known(word) or str(tag.POS) == "ADJF"
+
+
 def may_be_name(word: str) -> bool:
     """Такое имя бывает, хотя чаще слово значит другое: «я Света», «я Слава», «я Роман»."""
     analyzer = _analyzer()
@@ -318,11 +328,21 @@ def may_be_name(word: str) -> bool:
                                         for parse in analyzer.parse(str(word).lower()))
 
 
+@lru_cache(maxsize=8192)
 def name_lemma(word: str) -> str:
     """Имя в начальной форме: «Свете» — это Света, хотя чаще такое слово значит «свет»."""
     analyzer = _analyzer()
     named = [] if analyzer is None else [parse for parse in analyzer.parse(str(word).lower()) if "Name" in parse.tag]
     return named[0].normal_form.replace("ё", "е") if named else lemma(word)
+
+
+@lru_cache(maxsize=4096)
+def name_itself(word: str) -> str:
+    """Имя, названное в именительном падеже: «зовут Эля» — «эля», а не «эль», «зовут Ника» — «ника», а не «ник»."""
+    analyzer = _analyzer()
+    word = str(word).lower().replace("ё", "е")
+    known = analyzer is not None and any("Name" in parse.tag and str(parse.tag.case) == "nomn" for parse in analyzer.parse(word))
+    return word if known else lemma(word)
 
 
 @lru_cache(maxsize=4096)
@@ -352,6 +372,15 @@ def agreement(word: str) -> frozenset:
     nouns = [parse for parse in _parses(str(word)) if str(parse.tag.POS) == "NOUN"]
     return frozenset(("мн" if str(parse.tag.number) == "plur" else str(parse.tag.gender), "anim" in parse.tag or "Name" in parse.tag)
                      for parse in [parse for parse in nouns if "Name" in parse.tag] or nouns)
+
+
+def agrees(adjective: str, noun: str) -> bool:
+    """«Первая машина» — да, «машина не завелась с первого раза» — нет: род, число и падеж должны сойтись."""
+    def forms(word, kinds):
+        return {(str(parse.tag.case), str(parse.tag.number), str(parse.tag.gender) if str(parse.tag.number) == "sing" else "")
+                for parse in _parses(str(word)) if str(parse.tag.POS) in kinds and parse.tag.case}
+    one, other = forms(adjective, ("ADJF", "PRTF", "NUMR")), forms(noun, ("NOUN",))
+    return not one or not other or bool(one & other)
 
 
 def same_case(first: str, second: str) -> bool:

@@ -826,6 +826,31 @@ class MemoryVault:
                 (query, str(since), int(limit))).fetchall()
         return [self._to_record(row) for row in rows if row["memory_id"] not in excluded]
 
+    def owner_about(self, groups, limit=60):
+        """Что владелец говорил сразу обо всём этом. В группе слова, любого из которых достаточно, самое похожее первым.
+
+        Одно и то же, сказанное сто раз, занимает одно место, последнее сказанное: иначе нужное до ответа не дойдёт.
+        """
+        excluded = self.excluded_memory_ids()
+        spelled = [{form for word in words for form in (word, word.replace("ё", "е"), *word_forms.forms_of(word))
+                    if re.fullmatch(r"[\w\u0400-\u04ff]+", form)} for words in groups]
+        if "*" in excluded or not self.fts_available or not spelled or not all(spelled):
+            return []
+        query = " AND ".join("(" + " OR ".join(f'"{form}"' for form in sorted(forms)) + ")" for forms in spelled)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT m.* FROM memory_fts JOIN memories m ON m.memory_id = memory_fts.memory_id "
+                "WHERE memory_fts MATCH ? AND m.source = 'human' AND m.kind NOT IN ('rule', 'open_loop') "
+                "ORDER BY bm25(memory_fts, 0.0, 6.0, 2.5, 1.5, 0.5) LIMIT ?",
+                (query, int(limit) * 8)).fetchall()
+        told = {}
+        for row in rows:
+            key = " ".join(re.findall(r"\w+", str(row["text"]).lower()))
+            if row["memory_id"] in excluded or key in told and told[key]["created_at"] >= row["created_at"]:
+                continue
+            told[key] = row
+        return [self._to_record(row) for row in told.values() if not is_question(row["text"])][:limit]
+
     def by_kind(self, kind, limit=20, min_weight=DECAY_MIN_WEIGHT):
         kind = str(kind).strip().lower()
         excluded = self.excluded_memory_ids()

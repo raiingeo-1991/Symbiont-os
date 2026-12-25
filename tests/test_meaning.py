@@ -62,6 +62,7 @@ def test_map_is_read_and_bad_files_are_named(tmp_path, words):
 
 
 def test_found_by_meaning_is_only_a_guess(sym, words):
+    sym.mind.everyday = None            # «стоматолога» знает и core/everyday.py, а здесь проверяется карта
     sym.converse("Лодка в гараже")
     sym.converse("Зубной врач на Лесной")
     assert "Лесной" not in sym.converse("к какому стоматологу идти?")["response"]
