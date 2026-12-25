@@ -30,6 +30,7 @@ CLEAR = 0.75                    # слово понято: само или че�
 BACK = 0.7                      # спросили про паспорт, а рассказано о документах: только догадка
 ENOUGH = 0.5                    # понята такая часть вопроса — это уже догадка
 FREE = "*"                      # слову пара не нужна: «где лежит …?» — хватит места
+A_STORY = 80                    # столько разных слов бывает в рассказе или вставленном тексте, а не в вопросе
 CANDIDATES = 80
 ME = frozenset("я меня мне мной мой моя мое моё мои моего моей моему моим моих мою".split())
 # С этих слов начинается не новая мысль, а продолжение прежней: «спину сорвал, когда таскал мешки».
@@ -183,7 +184,9 @@ class Everyday:
         likeness(слово вопроса, слово записи) — одно ли это слово или лицо; names(слово) — как ещё владелец его
         называет: «дочь» — «Эля».
         """
-        asked = [item for item in self.asked(question) if not item.free]
+        if len(set(talk.words_of(question))) > A_STORY:
+            return []
+        asked = list({item.word: item for item in self.asked(question) if not item.free}.values())   # слово, сказанное сто раз, — одно
         if not asked or not self.lines():
             return []
         near = {item.word: item.near for item in asked}

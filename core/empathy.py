@@ -23,11 +23,13 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from statistics import median
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from core import word_forms
+from core.memory_record import in_sight
 from core.utils import atomic_write
 
 VERSION = "EMPATHY/1"
@@ -126,6 +128,7 @@ class Feeling:
         return LABELS[self.kind]
 
 
+@lru_cache(maxsize=4096)
 def _kind_of(word: str) -> Optional[str]:
     for kind, stems in STEMS.items():
         if any(word.startswith(stem) for stem in stems):
@@ -238,7 +241,7 @@ def owner_feelings(text: str) -> List[Feeling]:
     """Чувства самого владельца: по частям фразы, потому что «Соня заболела, а я устал» — о двоих."""
     found: Dict[str, Feeling] = {}
     about_other = False
-    for clause in _CLAUSE.split(own_words(text)):
+    for clause in _CLAUSE.split(own_words(in_sight(text))):
         words = _words(clause)
         for feeling in read_feelings(clause):
             first = _words(feeling.word)[0]

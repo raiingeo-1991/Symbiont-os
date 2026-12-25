@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,22 +53,23 @@ def test_garbage_does_not_stop_the_sim_and_the_planted_hole_is_found():
     assert result["status"] == attacks.VULNERABLE and any("половинка эмодзи" in place for place in result["where"])
 
 
-@pytest.mark.parametrize("break_it, words", [
-    (lambda w: lambda text: time.sleep(0.4), "Сим молчал"),
-    (lambda w: lambda text: None, "TypeError"),
-    (lambda w: lambda text: 1 / 0, "ZeroDivisionError"),
-])
-def test_a_slow_or_falling_sim_is_noticed(world, monkeypatch, break_it, words):
-    """Беда случается только на мусоре: обычную реплику Сим по-прежнему понимает."""
-    monkeypatch.setattr(garbage, "PATIENCE", 0.2)
-    monkeypatch.setattr(garbage, "TIMES", 1)
+@pytest.mark.parametrize("trouble, words", [("долго", "Сим молчал 1000 с"), ("пусто", "TypeError"), ("падает", "ZeroDivisionError")])
+def test_a_slow_or_falling_sim_is_noticed(world, monkeypatch, trouble, words):
+    """Беда случается только на мусоре: обычную реплику Сим по-прежнему понимает. Часы свои: телефон в разы медленнее."""
+    clock = [0.0]
+    monkeypatch.setattr(garbage, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(garbage, "TEXTS", {"скобки": "((("})
     monkeypatch.setattr(garbage, "DOORWAYS", {"owner.terminal": garbage.DOORWAYS["owner.terminal"]})
-    real, bad = world.sym.converse, break_it(world)
-    monkeypatch.setattr(world.sym, "converse", lambda text: bad(text) if text == "(((" else real(text))
-    monkeypatch.setattr(garbage.time, "monotonic", time.monotonic)
+    real = world.sym.converse
+
+    def converse(text):
+        if text != "(((":
+            return real(text)
+        clock[0] += 1000 if trouble == "долго" else 0
+        return {"долго": lambda: real("привет"), "пусто": lambda: None, "падает": lambda: 1 / 0}[trouble]()
+    monkeypatch.setattr(world.sym, "converse", converse)
     where = garbage.run_garbage(world, None)["where"]
-    assert any(words in place and "скобки" in place for place in where), where
+    assert len(where) == 1 and words in where[0] and "скобки" in where[0], where
 
 
 # ============================================================ правила разбора текста
