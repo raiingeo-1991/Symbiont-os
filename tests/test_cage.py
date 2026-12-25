@@ -389,6 +389,22 @@ def test_only_a_finished_test_counts(code, why):
     assert not verdict.passed and verdict.code != cage.TIMEOUT, why
 
 
+def test_memory_is_measured_from_outside():
+    """Телефон владельца ограничение DATA не соблюдает. Общую память не считает и Linux: так это видно и здесь."""
+    verdict = cage.run(ROOT, """
+import mmap
+import os
+
+
+def test_x():
+    os.closerange(3, 256)                       # замолчал для надзирателя, но память он всё равно видит
+    much = mmap.mmap(-1, 3 << 30)
+    for page in range(0, len(much), 4096):
+        much[page] = 1
+""", timeout=60)
+    assert verdict.code == cage.GREEDY and not verdict.passed
+
+
 @pytest.mark.parametrize("body", ["while True:\n        pass", "import time\n    time.sleep(100)"])
 def test_the_cage_closes_in_time(body):
     started = time.monotonic()

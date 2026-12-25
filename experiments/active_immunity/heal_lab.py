@@ -227,7 +227,8 @@ class HealLab:
 
     @staticmethod
     def _said(verdict: cage.Verdict) -> str:
-        return "тест не уложился во время" if verdict.code == cage.TIMEOUT else verdict.output[-2500:]
+        return {cage.TIMEOUT: "тест не уложился во время", cage.GREEDY: "тест занял слишком много памяти"}.get(
+            verdict.code, verdict.output[-2500:])
 
     # ------------------------------------------------------------ prompting
 

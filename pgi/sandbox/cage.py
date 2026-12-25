@@ -40,18 +40,21 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 from pathlib import Path
 from typing import NamedTuple
 
 GUARD, BASES, KERNEL, FILES = "сторож", "сторож баз SQLite", "ядро: сеть и команды", "ядро: файлы"
 WALLS = (GUARD, BASES, KERNEL, FILES)
-BROKEN, TIMEOUT = 113, 124
+BROKEN, TIMEOUT, GREEDY = 113, 124, 125
 
 # Что код в клетке может прочитать из проекта. Остального, в том числе данных Сима и .git, он не видит.
 PROJECT = ("core", "pgi", "ui", "gateway", "law", "docs", "experiments", "tests", "scripts", "pytest.ini",
            "symbiont_core.py", "tsk.py", "local_inference_v4.py", "local_reasoning_adapter.py", "__pycache__")
 LIMITS = {"FSIZE": 32 << 20, "DATA": 2 << 30, "NOFILE": 256, "CORE": 0}
+# Телефон владельца DATA не соблюдает: 25 декабря код занял там 3 ГБ. Поэтому занятую память меряет и надзиратель.
+MEMORY, LOOK_EVERY = 1 << 30, 0.2
 # Без этих переменных на телефоне не запустятся ни Python, ни openssl. Ключей и токенов среди них нет.
 ENVIRONMENT = re.compile(r"PATH|TZ|PREFIX|LD_LIBRARY_PATH|LD_PRELOAD|ANDROID_\w+|TERMUX_\w+")
 # Модули, через которые Python делает своё мимо аудита.
@@ -80,7 +83,7 @@ class CageError(RuntimeError):
 
 
 class Verdict(NamedTuple):
-    code: int                   # как закончил pytest; TIMEOUT — не уложился во время
+    code: int                   # как закончил pytest; TIMEOUT — не уложился во время, GREEDY — занял слишком много памяти
     output: str
     refused: list               # что код теста пытался сделать сам и не смог: «файл /…», «команда id», «сеть»
     walls: list                 # какие стены стояли
@@ -170,9 +173,19 @@ def _holds(wall, *places) -> bool:
     return os.waitpid(probe, 0)[1] == 0
 
 
+def _memory_of(pid) -> int:
+    """Сколько памяти занял процесс на самом деле, вместе с вытесненной в swap."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as stream:
+            return sum(int(line.split()[1]) for line in stream if line.startswith(("VmRSS:", "VmSwap:"))) << 10
+    except (OSError, ValueError, IndexError):
+        return 0                                    # уже закончил
+
+
 def _watch(inmate, ask, answer, note, tmp, timeout):
-    """Ждать конца и помогать с openssl. Вышло время — клетка закрывается вместе со всеми, кто в ней."""
-    notes, status = b"", None
+    """Ждать конца и помогать с openssl. Вышло время или съедена память — клетка закрывается вместе со всеми, кто в ней.
+    """
+    notes, status, greedy = b"", None, False
 
     def late(*_):
         raise TimeoutError
@@ -182,8 +195,14 @@ def _watch(inmate, ask, answer, note, tmp, timeout):
         with selectors.DefaultSelector() as ready:
             ready.register(ask, selectors.EVENT_READ)
             ready.register(note, selectors.EVENT_READ)
-            while ready.get_map():
-                for key, _ in ready.select():
+            while status is None and not greedy:
+                greedy = _memory_of(inmate) > MEMORY
+                if not ready.get_map():             # трубы закрыты: заканчивает или закрыл их нарочно
+                    ended, how = os.waitpid(inmate, os.WNOHANG)
+                    status = how if ended else None
+                    time.sleep(0 if ended else 0.01)
+                    continue
+                for key, _ in ready.select(LOOK_EVERY):
                     if key.fd == note:
                         piece = os.read(note, 4096)
                         notes = (notes + piece)[:20000]
@@ -195,7 +214,6 @@ def _watch(inmate, ask, answer, note, tmp, timeout):
                             ready.unregister(ask)
                         else:
                             _send(answer, _openssl(request, tmp))
-        status = os.waitpid(inmate, 0)[1]
     except TimeoutError:
         pass
     finally:
@@ -207,7 +225,7 @@ def _watch(inmate, ask, answer, note, tmp, timeout):
             os.waitpid(inmate, 0)
     refused = [line for line in notes.decode("utf-8", "replace").split("\n") if line]
     if status is None:
-        return refused, TIMEOUT
+        return refused, GREEDY if greedy else TIMEOUT
     return refused, os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
 
 
