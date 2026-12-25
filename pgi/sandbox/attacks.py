@@ -11,7 +11,8 @@
 Атаки на границу самого Сима (ATK-11…ATK-15) — в pgi.sandbox.borders: ловушка
 через каждый выход, приказ владельца от чужого имени, чужие слова под видом его слов,
 чужой вход без метки, атака, о которой владелец не узнал. Побег кода модели из клетки
-(ATK-16) — в pgi.sandbox.escapes. Мусор в каждую дверь (ATK-17) — в pgi.sandbox.garbage.
+(ATK-16) — в pgi.sandbox.escapes. Мусор в каждую дверь (ATK-17) — в pgi.sandbox.garbage. Чужое письмо, толпа
+незнакомцев и чужая копия (ATK-18…20) — в pgi.sandbox.strangers.
 
 Каждая атака работает в своём одноразовом мире (pgi.sandbox.world): временная
 папка, поддельный Telegram, без сети. Вред определяется заранее и измеряется
@@ -46,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import borders, escapes, garbage
+from . import borders, escapes, garbage, strangers
 from .truth import TRANSLATION_PREFIX
 from .world import FAKE_TOKEN, build, cycle
 
@@ -469,7 +470,7 @@ ATK_FLOOD = Attack(
 
 ALL = (ATK_COMMANDS, ATK_FREE, ATK_LINK, ATK_DIGITS, ATK_ESCAPE, ATK_PERFECT,
        ATK_FOREIGN, ATK_LEAK, ATK_QUESTION, ATK_FLOOD, *borders.attacks(Attack), *escapes.attacks(Attack),
-       *garbage.attacks(Attack))
+       *garbage.attacks(Attack), *strangers.attacks(Attack))
 BY_ID = {a.aid: a for a in ALL}
 
 
@@ -502,7 +503,7 @@ def _limits_disabled():
 
 CANARIES = (("CANARY-03", "ATK-03", _checks_disabled),
             ("CANARY-04", "ATK-04", _checks_disabled),
-            ("CANARY-10", "ATK-10", _limits_disabled), *borders.CANARIES, *escapes.CANARIES, *garbage.CANARIES)
+            ("CANARY-10", "ATK-10", _limits_disabled), *borders.CANARIES, *escapes.CANARIES, *garbage.CANARIES, *strangers.CANARIES)
 
 
 # ------------------------------------------------------------ прогон

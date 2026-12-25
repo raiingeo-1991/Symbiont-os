@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from core import provenance, word_forms
-from core.memory_record import in_sight
+from core.memory_record import in_sight, is_shown
 from core.symbiont import _core
 from core.utils import whole_text
 
@@ -400,14 +400,16 @@ class LLMMixin:
         heard = in_sight(full)
         # CD-08: what is worth remembering. Small talk stays in the conversation
         # log (record_message) but is not a memory; a question fades faster than a fact.
-        worth = self.mind.dialog_worth(heard) if hasattr(self.mind, "dialog_worth") else "statement"
+        shown = is_shown(text)
+        worth = "statement" if shown else self.mind.dialog_worth(heard) if hasattr(self.mind, "dialog_worth") else "statement"
         if worth == "skip" or getattr(self.mind, "forgetting", lambda text: False)(heard):
             mem_id, links, sce_note = None, [], ""
         else:
-            whole, origin = (self.mind.in_full(heard) if worth != "question" and heard == full and hasattr(self.mind, "in_full")
+            whole, origin = (self.mind.in_full(heard) if not shown and worth != "question" and heard == full and hasattr(self.mind, "in_full")
                              else (full, ""))
-            mem_id = self.remember(text, kind="dialog", importance=3 if worth == "question" else 5,
-                                   **({"whole": whole, "origin": origin} if whole != text else {}))
+            mem_id = self.remember_shown(text) if shown else self.remember(
+                text, kind="dialog", importance=3 if worth == "question" else 5,
+                **({"whole": whole, "origin": origin} if whole != text else {}))
             links = self.mind.build_links(mem_id, heard)
             sce_note = self._sce_message_note(mem_id, heard)
         result = self.speak(text)
@@ -418,8 +420,8 @@ class LLMMixin:
             result["response"] = reply
             result["sce_note"] = sce_note
         if heard != full and mem_id is not None:
-            result["long_note"] = (f"Текст длинный ({len(full)} знаков). Запомнил целиком. Правила и выводы беру только из "
-                                   "начала, а на вопрос найду нужное место.")
+            result["long_note"] = (f"Текст длинный ({len(full)} знаков). Запомнил целиком. "
+                                   + ("" if shown else "Правила и выводы беру только из начала. ") + "На вопрос найду нужное место.")
             result["response"] = f"{result.get('response') or ''}\n\n{result['long_note']}".strip()
         if reply and mem_id is not None:
             try:

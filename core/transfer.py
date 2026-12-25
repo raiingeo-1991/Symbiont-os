@@ -42,9 +42,10 @@ import tarfile
 import tempfile
 import time
 import uuid
+import zlib
 from pathlib import Path, PurePosixPath
 
-from core.utils import atomic_write, now_iso
+from core.utils import atomic_write, now_iso, terminal_safe
 
 MAGIC = b"SYMTR1\n"
 FORMAT_VERSION = 1
@@ -54,6 +55,8 @@ MARKER_OUT = "transfer_out.json"
 MARKER_IN = "transfer_in.json"
 MANIFEST = "TRANSFER_MANIFEST.json"
 MAX_ARCHIVE_BYTES = 2_000_000_000
+MAX_FILES = 200_000
+KEEP_FREE = 200_000_000           # столько места на устройстве остаётся после распаковки
 # Не переносятся: блокировки, временные файлы, старые выгрузки, сами маркеры.
 SKIP_SUFFIXES = (".lock", ".tmp")
 SKIP_NAMES = {MARKER_OUT, MARKER_IN, "sync_export.json"}
@@ -250,8 +253,10 @@ def cancel_transfer(root):
 
 def _safe_member(name: str) -> PurePosixPath:
     p = PurePosixPath(name)
-    if p.is_absolute() or ".." in p.parts or not p.parts:
-        raise TransferError(f"Опасный путь в архиве: {name}")
+    # «\\» и «:» в имени: для Windows это выход из папки, а Сим таких имён не создаёт.
+    if (p.is_absolute() or ".." in p.parts or not p.parts or any(ch in name for ch in "\\:")
+            or terminal_safe(name) != name or "\n" in name):
+        raise TransferError(f"Опасный путь в архиве: {terminal_safe(name)[:100]}")
     return p
 
 
@@ -286,13 +291,23 @@ def _unpack(archive, passphrase, staging: Path):
     plain = decrypt(archive.read_bytes(), passphrase)
     staging.mkdir()
     try:
-        tar = tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz")
-    except tarfile.TarError as exc:
+        return _spread(plain, staging)
+    except (tarfile.TarError, EOFError, zlib.error, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise TransferError("Архив внутри файла повреждён") from exc
-    with tar:
-        manifest = None
-        for member in tar.getmembers():
+    except OSError as exc:
+        raise TransferError(f"Копия не распаковалась: {exc}") from exc
+
+
+def _spread(plain: bytes, staging: Path):
+    """Разложить архив по папке staging. Размер считается до записи: маленький файл может раздуться на весь телефон."""
+    room = min(MAX_ARCHIVE_BYTES, shutil.disk_usage(staging).free - KEEP_FREE)
+    manifest, size = None, 0
+    with tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz") as tar:
+        for number, member in enumerate(tar):
             path = _safe_member(member.name)
+            size += member.size
+            if size > room or number >= MAX_FILES:
+                raise TransferError(f"Копия не помещается: внутри больше {max(0, room) // 1_000_000} МБ или слишком много файлов")
             if not (member.isfile() or member.isdir()):
                 raise TransferError(f"В архиве недопустимый объект: {member.name}")
             if member.name == MANIFEST:
@@ -300,6 +315,8 @@ def _unpack(archive, passphrase, staging: Path):
                 continue
             if path.parts[0] != "data" or member.isdir():
                 continue
+            if len(path.parts) < 2:
+                raise TransferError("Архив внутри файла повреждён")
             dst = staging.joinpath(*path.parts[1:])
             dst.parent.mkdir(parents=True, exist_ok=True)
             with tar.extractfile(member) as src, dst.open("wb") as out:
@@ -375,15 +392,27 @@ def check_backup(archive, passphrase):
             "purpose": manifest.get("purpose", TRANSFER), **found}
 
 
-def restore_backup(archive, root, passphrase):
+def who_lives(root):
+    """Чья это папка данных: номер Сима или пусто."""
+    try:
+        return str(json.loads((Path(root) / "identity.json").read_text(encoding="utf-8"))["symbiont_id"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def restore_backup(archive, root, passphrase, agree=None):
     """Поставить Сима из файла на место root. Возвращает (манифест, куда отодвинута прежняя папка).
+
+    agree(что в файле, чей Сим здесь) — последнее слово владельца, когда файл уже проверен. Без «да» ничего не меняется.
 
     Прежняя папка не стирается и трогается последней: пока файл не расшифрован и Сим
     из него не запустился, всё остаётся как было."""
     root = Path(root).absolute()
     parent = root.parent
     parent.mkdir(parents=True, exist_ok=True)
-    check_backup(archive, passphrase)
+    found = check_backup(archive, passphrase)
+    if agree is not None and not agree(found, who_lives(root)):
+        raise TransferError("Отменено")
     aside = None
     with tempfile.TemporaryDirectory(dir=str(parent)) as tmp:
         staging = Path(tmp) / "data"

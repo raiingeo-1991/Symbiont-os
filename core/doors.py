@@ -64,7 +64,8 @@ DOORS: Tuple[Door, ...] = (
         modules=(("ui/shell.py", SUBPROCESS),),
         transport="терминал Termux (stdin)",
         switch=None, switch_note="дверь владельца: всегда открыта на его устройстве",
-        checks=("clean_input",),
+        limits=("вставка в несколько строк — один текст: команды из неё не выполняются",),
+        checks=("clean_input", "вставленный текст хранится как показанный, а не сказанный владельцем"),
         reaches=("все команды владельца",),
         notes="subprocess здесь — учения и тесты, которые запускает сам владелец",
     ),
@@ -73,7 +74,7 @@ DOORS: Tuple[Door, ...] = (
         modules=(("ui/web.py", HTTP_SERVER),),
         transport="HTTP на 127.0.0.1",
         switch=None, switch_note="запускается командой владельца; вход по токену",
-        limits=("тело запроса до 64 КБ", "сообщение до 4000 символов"),
+        limits=("тело запроса до 64 КБ", "сообщение до 4000 символов", "молчащих соединений не больше 32"),
         checks=("токен (hmac.compare_digest)", "заголовок Host", "только 127.0.0.1"),
         reaches=("разговор, чтение состояния; команды терминала не выполняет",),
         fuzz_target="ui.web.WebApp",
@@ -97,7 +98,7 @@ DOORS: Tuple[Door, ...] = (
         modules=(("core/p2p_network.py", SOCKET), ("core/utils.py", SOCKET)),
         transport="UDP, порт 50999",
         switch="network_receive",
-        limits=("60 маяков в минуту с адреса", "датаграмма до 4 КБ",
+        limits=("60 маяков в минуту с адреса", "датаграмма до 4 КБ", "в память не больше 10 новых устройств в сутки",
                 "только домашняя сеть (SYMBIONT_P2P_SCOPE=home)"),
         checks=("подпись маяка", "привязка к известному узлу"),
         reaches=("каталог соседей",),
@@ -146,7 +147,8 @@ DOORS: Tuple[Door, ...] = (
         modules=(("core/transfer.py", SUBPROCESS),),
         transport="второй процесс Python на этом же устройстве",
         switch=None, switch_note="только по команде владельца: «копия», «копия проверить», --restore-copy",
-        limits=("не дольше 10 минут", "временная папка, стирается после проверки"),
+        limits=("не дольше 10 минут", "временная папка, стирается после проверки",
+                "распакованное не больше 2 ГБ и свободного места"),
         checks=("пароль и целостность файла до распаковки", "пути внутри архива"),
         reaches=("пробный запуск Сима из копии; живую память не трогает",),
     ),
@@ -257,6 +259,8 @@ SCAN_GLOBS = ("core/**/*.py", "ui/*.py", "gateway/*.py", "symbiont_core.py", "ts
 def _calls_in(tree: ast.AST) -> Set[str]:
     found: Set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):          # class _Server(ThreadingHTTPServer) — тоже сервер
+            found.update(_NAMES[base.id] for base in node.bases if isinstance(base, ast.Name) and base.id in _NAMES)
         if not isinstance(node, ast.Call):
             continue
         fn = node.func

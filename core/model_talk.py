@@ -149,7 +149,7 @@ def turns(rows, request, now=None):
     """Переписка репликами: [(кто, текст, когда)] → сообщения для модели. Новая реплика — последней."""
     now = (now or datetime.now()).astimezone()
     rows = list(rows)
-    if rows and rows[-1][0] == "human" and " ".join(rows[-1][1].split()) == " ".join(str(request).split()):
+    if rows and rows[-1][0] != "symbiont" and " ".join(rows[-1][1].split()) == " ".join(str(request).split()):
         rows.pop()                  # новое сообщение уже в журнале: второй раз его не показываем
     talk, room, later = [], ROOM, now
     for role, text, stamp in reversed(rows[-TURNS:]):
@@ -164,7 +164,7 @@ def turns(rows, request, now=None):
             break
         later = at
         if text:
-            talk.append({"role": "user" if role == "human" else "assistant", "content": text})
+            talk.append({"role": "assistant" if role == "symbiont" else "user", "content": text})
     talk.reverse()
     while talk and talk[0]["role"] != "user":
         talk.pop(0)

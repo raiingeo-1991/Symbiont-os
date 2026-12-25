@@ -108,7 +108,9 @@ class OwnWords:
             self._row = row
             if role == "human":
                 self._heard(text, parse_iso(at))
-            elif role == "symbiont" and self._question:
+            elif role != "symbiont":
+                self._question = None       # показанный текст: ответ на него — не ответ на прежний вопрос
+            elif self._question:
                 self._answered(text)
 
     def _heard(self, text, at):

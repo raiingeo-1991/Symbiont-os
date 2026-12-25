@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.memory_record import SHOWN
 from core.utils import same_secret
 
 
@@ -60,7 +61,7 @@ class MemoryIntegrity:
 
     # Paths through which the Symbiont itself writes memories.
     TRUSTED_SOURCES = frozenset({
-        "human", "owner", "symbiont", "internal", "reflection", "night_worker",
+        "human", "owner", "symbiont", "internal", "reflection", "night_worker", SHOWN,
     })
 
     def __init__(

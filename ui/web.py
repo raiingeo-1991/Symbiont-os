@@ -24,6 +24,7 @@ import ast
 import json
 import secrets
 import sys
+import socket
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,12 +32,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 from core.provenance import OWNER as _OWNER, acting_as as _acting_as
-from core.utils import same_secret, whole_text
+from core.utils import same_secret, terminal_safe, whole_text
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_CHAT_CHARS = 4000
 MAX_BODY_BYTES = 64 * 1024
+MAX_SILENT = 32         # соединений, которые открыты, но ещё ничего не спросили
 INDEX_FILE = Path(__file__).with_name("web_index.html")
 
 
@@ -331,6 +333,56 @@ def chat(sym, text: str) -> Dict[str, Any]:
 # ------------------------------------------------------------------ сервер
 
 
+class Crowd:
+    """Соединения, которые открыты, но ещё ничего не спросили.
+
+    Открыть их может любая программа на устройстве, ключ для этого не нужен. Без предела чужая программа занимала
+    все файлы процесса, и Сим не мог открыть собственную память: сказанное в эту минуту пропадало. Теперь новое
+    молчащее соединение вытесняет самое старое. Владелец спрашивает сразу и под вытеснение не попадает.
+    """
+
+    def __init__(self, limit=MAX_SILENT):
+        self.limit, self.silent, self.lock = limit, [], threading.Lock()
+
+    def came(self, connection):
+        with self.lock:
+            self.silent.append(connection)
+            for old in self.silent[:-self.limit]:
+                try:
+                    old.shutdown(socket.SHUT_RDWR)      # его поток увидит конец и закроет всё сам
+                except OSError:
+                    pass
+            del self.silent[:-self.limit]
+
+    def spoke(self, connection):
+        """Прислало запрос целиком или закрылось."""
+        with self.lock:
+            if connection in self.silent:
+                self.silent.remove(connection)
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True           # Ctrl+C не ждёт зависших соединений
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        self.crowd = Crowd()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        self.crowd.came(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.crowd.spoke(request)
+        super().shutdown_request(request)
+
+    def handle_error(self, request, client_address):
+        # Собеседник ушёл, не дослушав, — не поломка: разбор на полэкрана владельцу не нужен.
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
+
+
 class WebApp:
     """Связывает HTTP-запросы с одним экземпляром Симбионта.
 
@@ -356,15 +408,20 @@ class WebApp:
     def token_ok(self, given: Optional[str]) -> bool:
         return bool(given) and same_secret(given, self.token)
 
-    def make_server(self) -> ThreadingHTTPServer:
+    def make_server(self) -> _Server:
         app = self
 
         class Handler(BaseHTTPRequestHandler):
             server_version = "SymbiontWeb/1"
             timeout = 15            # пустое соединение закрывается через 15 секунд
 
+            def parse_request(self):
+                whole = super().parse_request()
+                self.server.crowd.spoke(self.connection)
+                return whole
+
             def log_message(self, fmt, *args):  # тише стандартного вывода, но не молча
-                sys.stderr.write("[web] " + (fmt % args) + "\n")
+                sys.stderr.write("[web] " + terminal_safe((fmt % args).replace(app.token, "…"))[:300] + "\n")
 
             def _send(self, code: int, body: bytes, ctype: str):
                 self.send_response(code)
@@ -465,9 +522,7 @@ class WebApp:
 
             do_PUT = do_DELETE = do_PATCH = _not_allowed
 
-        server = ThreadingHTTPServer((HOST, self.port), Handler)
-        server.daemon_threads = True          # Ctrl+C не ждёт зависших соединений
-        return server
+        return _Server((HOST, self.port), Handler)
 
 
 def run(sym, core_module, port: int = DEFAULT_PORT) -> None:

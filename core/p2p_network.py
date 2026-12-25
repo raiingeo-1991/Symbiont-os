@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, Optional
 from core.constants import (
     CURRENCY, P2P_BROADCAST_INTERVAL, P2P_PEER_TIMEOUT, P2P_TCP_PORT, P2P_UDP_PORT,
 )
-from core.utils import broadcast_targets, canonical_json, unix_time
+from core.utils import broadcast_targets, canonical_json, terminal_safe, unix_time
 from core.provenance import PEER, UNKNOWN, acting_as
 from core.doors import HOME, INTERNET, is_home_address
 
@@ -53,6 +53,11 @@ class Peer:
     role: str = "?"
     node_id: str = ""
     node_public_key_fingerprint: str = ""
+
+
+NEW_DEVICES_A_DAY = 10  # столько новых устройств Сим запоминает и называет за сутки; каталог сети от этого не зависит
+NAME_LENGTH = 40
+PAUSE = 0.5             # секунд до новой попытки, если сокет отказал
 
 
 class PeerDirectory:
@@ -238,6 +243,7 @@ class P2PNetwork:
         self._rejection_burst = max(1, int(os.getenv("SYMBIONT_P2P_REJECTION_EVENTS", "20")))
         self._rejection_window = {"started": 0.0, "logged": 0, "suppressed": {}}
         self._rejection_lock = threading.RLock()
+        self._met = deque()                 # когда в память записаны новые устройства
         self.security_startup_guard = None
 
     def _canary_hit(self, data, where, direction):
@@ -961,17 +967,30 @@ class P2PNetwork:
         # Node only if PeerSecurity validates its TSK binding.
         self._sync_scp1_trust()
 
-        if was_new:
+        if was_new and self._may_introduce():
+            name = terminal_safe(str(payload.get("name", "?")))[:NAME_LENGTH]
             self.context.remember(
-                f"Обнаружен Symbiont: {payload.get('name')} ({peer_id[:12]})",
+                f"Обнаружен Symbiont: {name} ({peer_id[:12]})",
                 kind="network",
                 importance=4,
                 source="p2p",
             )
             print(
-                f"\n[P2P] 🎯 {payload.get('name')} "
-                f"[{payload.get('role', '?')}] @ {addr[0]}"
+                f"\n[P2P] 🎯 {name} "
+                f"[{terminal_safe(str(payload.get('role', '?')))[:NAME_LENGTH]}] @ {addr[0]}"
             )
+        elif was_new:
+            self._note_rejection("too_many_new_devices", addr, channel="udp")
+        return True
+
+    def _may_introduce(self):
+        """Записать ли новое устройство в память. Незнакомец в сети придумывает их сколько угодно, а память — владельца."""
+        now = time.monotonic()
+        while self._met and now - self._met[0] > 86400:
+            self._met.popleft()
+        if len(self._met) >= NEW_DEVICES_A_DAY:
+            return False
+        self._met.append(now)
         return True
 
     def _beacon_may_replace(self, previous, core_public_key, node_id, node_fingerprint):
@@ -1020,7 +1039,8 @@ class P2PNetwork:
                 except socket.timeout:
                     continue
                 except OSError:
-                    if self._stop_event.is_set():
+                    # Кончились файлы или пропала сеть: ждать, а не крутиться вхолостую.
+                    if self._stop_event.wait(PAUSE):
                         break
                 except Exception:
                     pass
@@ -1088,7 +1108,8 @@ class P2PNetwork:
                 except socket.timeout:
                     continue
                 except OSError:
-                    if self._stop_event.is_set():
+                    # Кончились файлы или пропала сеть: ждать, а не крутиться вхолостую.
+                    if self._stop_event.wait(PAUSE):
                         break
                 except Exception:
                     pass

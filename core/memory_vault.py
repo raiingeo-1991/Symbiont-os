@@ -14,7 +14,7 @@ from core.asking import news
 from core.constants import (
     DECAY_MIN_WEIGHT, DECAY_PER_DAY, MAX_MEMORY_RESULTS, RECALL_BOOST, RECALL_LIMIT,
 )
-from core.memory_record import MemoryRecord
+from core.memory_record import SHOWN, MemoryRecord
 from core.utils import human_ago, now_iso, seconds_ago, whole_text
 
 
@@ -36,7 +36,7 @@ def _read_latin(text):
 
 class MemoryVault:
     TRUSTED_SOURCES = frozenset({
-        "human", "owner", "symbiont", "internal", "reflection", "night_worker",
+        "human", "owner", "symbiont", "internal", "reflection", "night_worker", SHOWN,
     })
     FORGET = "forget-"                  # расписка в journal_outbox: эту запись владелец забыл
 

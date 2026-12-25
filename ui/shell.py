@@ -40,6 +40,7 @@ from core.utils import (
     whole_text,
 )
 from core.work import STATUS_RU as WORK_STATUS_RU, WorkError
+from ui import paste
 
 
 class _CoreModule:
@@ -230,6 +231,7 @@ class Shell:
 
     def run(self):
         erase_whole_letters()
+        paste.prepare()
         try:
             self.banner()
             for fault in self.sym.startup_faults():
@@ -283,18 +285,32 @@ class Shell:
 
     def _input_loop(self):
         while True:
-            try: raw = self._carried or input("> ").strip()
+            try: raw = self._carried or paste.read("> ").strip()
             except (EOFError, KeyboardInterrupt): print(); break
             self._carried = ""
             cleaned = clean_input(raw)
             if not cleaned: continue
             self._show_immunity_alerts()
             try:
-                if not self.execute(cleaned): break
+                if len(cleaned.splitlines()) > 1:
+                    self._take_text(cleaned)
+                elif not self.execute(cleaned): break
                 self._show_rule_alerts()
                 self._show_heard()
             except Exception as exc:
                 print(f"[error] {exc}")
+
+    def _take_text(self, text):
+        """Вставлено несколько строк. Это один текст для памяти: команду набирают отдельно, одной строкой."""
+        words = {line.split()[0].lower() for line in text.splitlines() if line.split()}
+        commands = sorted(word for word in words if word.isascii() and word in self.COMMANDS)
+        if commands:
+            print(f"[вставка] В тексте есть строки, похожие на команды ({', '.join(commands[:5])}). Не выполняю: "
+                  "команду набирают отдельно, одной строкой.")
+        with _acting_as(_OWNER):
+            self._touch_owner()
+            if self._transferred_guard(""):
+                self._converse(text)
 
     # Деньги, Закон, права, личность и устройство меняются только на главном
     # устройстве. На второстепенном они блокируются (раньше require_primary
@@ -406,7 +422,7 @@ class Shell:
 
     def _ask_owner(self, question):
         try:
-            return whole_text(input(terminal_safe(f"{self.sym.profile.name()}: {question}\n> ")))
+            return whole_text(paste.read(terminal_safe(f"{self.sym.profile.name()}: {question}\n> ")))
         except (EOFError, KeyboardInterrupt):
             print()
             return "стоп"

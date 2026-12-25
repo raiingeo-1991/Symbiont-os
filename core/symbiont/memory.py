@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 from core import provenance, word_forms
+from core.memory_record import SHOWN
 from core.symbiont import _core
 
 
@@ -110,6 +111,11 @@ class MemoryMixin:
 
     def _untrusted_memory_ids(self):
         return set(self.memory_integrity.pending_ids()) | self._tampered_ids
+
+    def remember_shown(self, text):
+        """Текст, который владелец вставил: его можно найти и пересказать, но это не речь владельца и не его правило."""
+        provenance.guard("memory.heard")
+        return self.memory.remember(text, kind="dialog", importance=5, source=SHOWN)
 
     def remember_heard(self, text):
         """Владелец сказал «да, запомни»: чужие слова становятся воспоминанием, но не его речью."""

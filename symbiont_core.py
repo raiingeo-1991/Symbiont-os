@@ -1661,6 +1661,18 @@ def startup_failure_message(exc, root):
     ])
 
 
+def _agree_to_copy(found, here):
+    """Показать, кто в копии. Чужого Сима ставить вместо своего — только после отдельного «да»."""
+    from core.utils import terminal_safe
+    print(f"В копии: записей в памяти {found['memories']}, событий в журнале {found['events']}, "
+          f"сделана {terminal_safe(str(found['created_at']))[:16]} (UTC).")
+    if not here or here == found["symbiont_id"]:
+        return True
+    print("ВНИМАНИЕ: это ДРУГОЙ Сим, не твой. Его память, правила и личность собрал тот, кто сделал файл.")
+    print(f"  здесь живёт {terminal_safe(here)}, в копии {terminal_safe(str(found['symbiont_id']))}")
+    return input("Поставить чужого Сима вместо своего? (да / нет): ").strip().lower() in ("да", "yes")
+
+
 def restore_copy(archive, root):
     """--restore-copy: вернуть Сима из копии, даже если нынешний не запускается."""
     import getpass
@@ -1675,7 +1687,7 @@ def restore_copy(archive, root):
                 return
         passphrase = getpass.getpass("Пароль копии: ")
         print("Проверяю копию пробным запуском…")
-        manifest, aside = transfer_module.restore_backup(Path(archive).expanduser(), root, passphrase)
+        manifest, aside = transfer_module.restore_backup(Path(archive).expanduser(), root, passphrase, _agree_to_copy)
     except (transfer_module.TransferError, OSError) as exc:
         print(f"[копия] {exc}")
         print("Нынешняя папка данных не изменена.")

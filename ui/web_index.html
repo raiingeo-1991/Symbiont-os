@@ -59,6 +59,7 @@
   .sim { align-self: flex-start; background: var(--panel2); border-radius: 18px 18px 18px 4px; }
   .link { align-self: flex-start; font-size: 12px; color: var(--muted); padding: 0 6px; }
   form.chat { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  textarea { resize: none; padding-top: 12px !important; }
   input, textarea { flex: 1; min-height: 44px; border-radius: 22px; border: 1px solid #2A3530; background: var(--field); color: var(--text); padding: 0 16px; font: 15px inherit; font-family: inherit; }
   .btn { min-width: 44px; height: 44px; border-radius: 22px; border: none; background: var(--green); color: var(--bg); font: 600 14px inherit; font-family: inherit; padding: 0 14px; cursor: pointer; }
   .btn:disabled { opacity: .5; }
@@ -78,7 +79,7 @@
     <main id="chat-log" aria-live="polite"></main>
     <form class="chat" id="chat-form">
       <label for="chat-input" class="sr">Сообщение</label>
-      <input id="chat-input" placeholder="Напиши Симу…" autocomplete="off" maxlength="4000">
+      <textarea id="chat-input" rows="1" placeholder="Напиши Симу…" autocomplete="off" maxlength="4000"></textarea>
       <button class="btn" id="chat-send" type="submit" aria-label="Отправить">→</button>
     </form>
   </section>
@@ -306,6 +307,10 @@ const form = document.getElementById("chat-form");
 const input = document.getElementById("chat-input");
 const send = document.getElementById("chat-send");
 log.append(el("div", "msg sim", "Привет. Я здесь. Консоль разработчика — во вкладках внизу."));
+// Поле из одной строки склеивало вставленное письмо, и чужие слова выглядели сказанными владельцем.
+input.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); form.requestSubmit(); }
+});
 form.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const text = input.value.trim();
