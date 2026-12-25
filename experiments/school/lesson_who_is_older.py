@@ -34,6 +34,12 @@ MOST = {"старш": ("старше", "верх"), "младш": ("старше
 NOT_LEARNED = {"не", "ни", "возможно", "может", "наверное", "кажется", "если", "бы", "был", "была", "было"}
 
 
+# «на два года», «намного» — это насколько, а не кто кого. Главную мысль они не меняют.
+HOW_MUCH = re.compile(r"\b(?:намного|гораздо|значительно|чуть|немного)\b|"
+                      r"\bна\s+\w+\s+(?:год|лет|месяц|день|дн|час|минут|метр|сантиметр|килограмм|злот|руб)\w*",
+                      re.IGNORECASE)
+
+
 def words(text):
     return re.findall(r"[а-яa-z]+", str(text).lower().replace("ё", "е"))
 
@@ -41,28 +47,59 @@ def words(text):
 class Lesson:
     def __init__(self):
         self.facts = []
+        self.opposite = dict(OPPOSITE)  # какое слово какому обратно
+        self.mutual = set()             # что верно сразу в обе стороны
+        self.chains = set(CHAINS)       # что складывается в цепочку
+        self.one_way = set(CHAINS)      # «А старше Б» значит, что Б не старше А
         self.names = {}         # «аня» -> «Аня»: имена, которые мы видели в начальной форме
 
     # ---------------------------------------------------------- 1. читать
 
     def learn(self, text):
         """Прочитать фразу. True — понял, False — таких фраз ещё не проходили."""
-        w = words(text)
-        if "?" in str(text) or NOT_LEARNED & set(w):
+        plain = HOW_MUCH.sub(" ", str(text))
+        w = words(plain)
+        if "?" in plain or NOT_LEARNED & set(w):
             return False
         than = len(w) == 4 and w[2] == "чем"            # «Аня старше, чем Боря»
         if than:
             del w[2]
-        if len(w) != 3:
+        if len(w) == 5 and "и" in (w[1], w[3]):         # «Аня и Лена старше Бори», «Аня старше Бори и Вити»
+            both = [(w[0], *w[3:]), (w[2], *w[3:])] if w[1] == "и" else [(*w[:2], w[2]), (*w[:2], w[4])]
+            if not all(self._is_relation(relation) for _, relation, _ in both):
+                return False
+        elif len(w) == 3 and self._is_relation(w[1]):
+            both = [tuple(w)]
+        else:
             return False
-        if w[1] not in CHAINS | set(OPPOSITE) and str(word_forms.best_tag(w[1]).POS) != "VERB":
-            return False                                # «rm experiments tests» — не мысль
-        shown = re.findall(r"[А-Яа-яЁёA-Za-z]+", str(text))
-        self.names[w[0]] = shown[0]
-        if than:
-            self.names[w[2]] = shown[-1]
-        self.facts.append(Fact(w[0], w[1], w[2], str(text).strip().rstrip(".")))
+        shown = {word.lower().replace("ё", "е"): word for word in re.findall(r"[А-Яа-яЁёA-Za-z]+", plain)}
+        for who, relation, whom in both:
+            if not than:
+                who, whom = self.sides(who, relation, whom)
+            self.names[who] = shown[who]
+            if than:
+                self.names[whom] = shown[whom]
+            self.facts.append(Fact(who, relation, whom, str(text).strip().rstrip(".")))
         return True
+
+    @staticmethod
+    def _is_relation(word):
+        """Сравнение или глагол. «rm experiments tests» — не мысль."""
+        return word in CHAINS | set(OPPOSITE) or str(word_forms.best_tag(word).POS) in ("VERB", "COMP")
+
+    @classmethod
+    def sides(cls, first, relation, second):
+        """(кто, кого) по падежу, а не по порядку: «Бори старше Аня» и «Аня старше Бори» — одно и то же."""
+        compares = relation in CHAINS | set(OPPOSITE) or str(word_forms.best_tag(relation).POS) == "COMP"
+        whom = {"gent"} if compares else {"accs", "datv", "ablt", "gent"}
+        if cls.base(first) != first and cls.base(second) == second:     # «Ани сильнее Дима»: в начальной форме — «кто»
+            return second, first
+        one, other = word_forms.cases(first), word_forms.cases(second)
+        if one and "nomn" not in one and "nomn" in other:       # «Петра» — точно не «кто»
+            return second, first
+        if whom & one and other and not whom & other:           # «Аня» — точно не «кого»
+            return second, first
+        return first, second
 
     def name(self, word):
         """«Бори» -> «боря». Сначала ищем среди знакомых имён, потом спрашиваем словарь."""
@@ -71,6 +108,15 @@ class Lesson:
         for known in self.names:
             if word_forms.same_word(known, word):
                 return known
+        return self.base(word)
+
+    @staticmethod
+    def base(word):
+        """Начальная форма: «Ани» -> «аня», «сарая» -> «сарай»."""
+        if word[-1] in "иыюуе":                 # словарь не уверен, что «Ани» — это «Аня»: примеряем имя сами
+            for name in (word[:-1] + "я", word[:-1] + "а"):
+                if word_forms.is_name(name) and name in word_forms.lemmas(word):
+                    return name
         return word_forms.name_lemma(word) if word_forms.is_name(word) else word_forms.lemma(word)
 
     def show(self, name):
@@ -81,8 +127,8 @@ class Lesson:
     def turned(self, who, relation, whom):
         """«Боря младше Ани» -> («аня», «старше», «боря»)."""
         who, whom = self.name(who), self.name(whom)
-        if relation in OPPOSITE:
-            return whom, OPPOSITE[relation], who
+        if relation in self.opposite:
+            return whom, self.opposite[relation], who
         return who, relation, whom
 
     # ---------------------------------------------------------- 3. складывать
@@ -94,11 +140,13 @@ class Lesson:
             here, steps = queue.pop(0)
             for fact in self.facts:
                 who, rel, whom = self.turned(*fact[:3])
+                if relation in self.mutual and whom == here:
+                    who, whom = whom, who
                 if rel != relation or who != here:
                     continue
                 if whom == end:
                     return steps + [fact]
-                if relation in CHAINS and whom not in seen:     # «любит» дальше одного шага не ведёт
+                if relation in self.chains and whom not in seen:     # «любит» дальше одного шага не ведёт
                     seen.add(whom)
                     queue.append((whom, steps + [fact]))
         return None
@@ -123,6 +171,8 @@ class Lesson:
             return self._which(w[2], w[1], w[4])                # кто старше, Аня или Витя?
         if len(w) == 3 and w[0] in ("кто", "что"):
             return self._who(w[1], w[2])                        # кто старше Вити?
+        if len(w) == 3 and w[0] in ("кого", "чего"):
+            return self._whom(w[1], w[2])                       # кого любит Аня?
         if len(w) == 3:
             return self._is_it_so(*w)                           # Аня старше Вити?
         return "Такой вопрос я ещё не проходил."
@@ -134,11 +184,12 @@ class Lesson:
     def _both_ways(self, first, relation, second):
         """Доказательство в обе стороны. Если нашлись оба, факты спорят друг с другом."""
         yes = self.path(first, relation, second)
-        no = self.path(second, relation, first) if relation in CHAINS else None
+        no = self.path(second, relation, first) if relation in self.one_way else None
         quarrel = f"Не знаю: факты спорят друг с другом. {self._because(yes + no)}" if yes and no else None
         return yes, no, quarrel
 
     def _is_it_so(self, who, relation, whom):
+        who, whom = self.sides(who, relation, whom)
         first, relation, second = self.turned(who, relation, whom)
         yes, no, quarrel = self._both_ways(first, relation, second)
         if quarrel:
@@ -150,22 +201,26 @@ class Lesson:
         return "Не знаю: из того, что ты говорил, это не следует."
 
     def _which(self, one, relation, other):
-        first, rel, second = self.turned(one, relation, other)
-        yes, no, quarrel = self._both_ways(first, rel, second)
-        if quarrel:
-            return quarrel
+        yes = self.path(*self.turned(one, relation, other))
+        no = self.path(*self.turned(other, relation, one))
+        if yes and no:
+            return f"Не знаю: факты спорят друг с другом. {self._because(yes + no)}"
         if not yes and not no:
             return "Не знаю: из того, что ты говорил, это не следует."
         winner = self.name(one) if yes else self.name(other)
         return f"{self.show(winner)}. {self._because(yes or no)}"
 
-    def _who(self, relation, whom):
+    def _whom(self, relation, who):
+        return self._who(relation, who, asked_whom=True)
+
+    def _who(self, relation, whom, asked_whom=False):
         whom = self.name(whom)
         found = []
-        for name in self.everyone(OPPOSITE.get(relation, relation)):
+        for name in self.everyone(self.opposite.get(relation, relation)):
             if name == whom:
                 continue
-            yes, _, quarrel = self._both_ways(*self.turned(name, relation, whom))
+            yes, _, quarrel = self._both_ways(
+                *(self.turned(whom, relation, name) if asked_whom else self.turned(name, relation, whom)))
             if quarrel:
                 return quarrel
             if yes:
@@ -177,6 +232,8 @@ class Lesson:
 
     def _most(self, word):
         relation, end = next((where for root, where in MOST.items() if word.startswith(root)), (None, None))
+        if relation in self.opposite:
+            relation, end = self.opposite[relation], "низ" if end == "верх" else "верх"
         people = self.everyone(relation)
         for name in people:
             others = [other for other in people if other != name]
