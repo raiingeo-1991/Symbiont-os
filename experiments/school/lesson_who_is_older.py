@@ -122,7 +122,7 @@ class Lesson:
     @lru_cache(maxsize=8192)
     def base(word):
         """Начальная форма: «Ани» -> «аня», «сарая» -> «сарай»."""
-        if word[-1] in "иыюуе":                 # словарь не уверен, что «Ани» — это «Аня»: примеряем имя сами
+        if word[-1] in "иы":                    # словарь не уверен, что «Ани» — это «Аня»: примеряем имя сами
             for name in (word[:-1] + "я", word[:-1] + "а"):
                 if word_forms.is_name(name) and name in word_forms.lemmas(word):
                     return name
