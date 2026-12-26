@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from core import empathy as empathy_engine
-from core import asking, provenance
+from core import asking, frames, provenance
 from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
@@ -1977,6 +1977,17 @@ class CognitiveEngine:
         """(строки ответа, что в них названо). Если позже стало иначе, новое впереди, прежнее — прошлое."""
         when = local_reasoning_engine.short_time
         relation, newer = self._since_then(request, record)
+        rumours = [m for m in newer if frames.is_told(m)] if not frames.is_told(record) else []
+        if rumours:             # чужие слова не сменяют сказанного владельцем: «Земля круглая» остаётся впереди Пети
+            newer = [m for m in newer if m not in rumours]
+            relation = relation if newer else None
+            lines, said = self._told_since(request, record, opening, relation, newer)
+            return (lines + [f"А вот чужие слова ({when(m.created_at)}): {_told(m)}." for m in rumours],
+                    said | {m.memory_id for m in rumours})
+        return self._told_since(request, record, opening, relation, newer)
+
+    def _told_since(self, request, record, opening, relation, newer):
+        when = local_reasoning_engine.short_time
         if relation == change_engine.REPLACED:
             fixes = self._talk(newer[0]).fixes
             lines = [f"{opening} ({when(newer[0].created_at)}): {_told(newer[0])}."
@@ -1986,6 +1997,8 @@ class CognitiveEngine:
             return lines, {m.memory_id for m in newer} | {record.memory_id}
         if _is_letter(record) and opening == SURE:
             opening = "В тексте, который ты показал"
+        if opening == SURE and getattr(record, "source", "") in local_reasoning_engine.OTHERS:
+            opening = "Это не твои слова, это сообщил другой узел"
         line = f"{opening} ({when(record.created_at)}): {_told(record)}."
         line += self._continuation(request, record)
         if relation:
@@ -2032,7 +2045,8 @@ class CognitiveEngine:
             return "\n".join(lines)
         if best:
             top = best[0][0]
-            chosen = sorted((m for score, m in best if score == top), key=_is_letter)      # свои слова — вперёд
+            chosen = sorted((m for score, m in best if score == top),        # свои слова — вперёд, чужие — следом
+                            key=lambda m: (_is_letter(m), frames.is_told(m)))
             # Из одинаково похожих вперёд идёт та, где есть то, чего ждёт вопрос: на «когда
             # экзамен?» отвечает «двадцатого», а не более позднее «закончил учить билеты».
             fitting = [m for m in chosen if self._fits(request, m)] or chosen
@@ -2044,7 +2058,9 @@ class CognitiveEngine:
                 # О том же говорили и позже, просто без прямого ответа: «удочки одолжил Матвею».
                 lines[0] += (f" Позже ты говорил ({lr.short_time(chosen[0].created_at)}): "
                              f"{_told(chosen[0])}.")
-            lines += [f"{'В тексте, который ты показал' if _is_letter(m) else 'Раньше ты говорил'} "
+            whose = lambda m: ("В тексте, который ты показал" if _is_letter(m) else
+                               "А вот чужие слова" if frames.is_told(m) and not frames.is_told(fitting[0]) else "Раньше ты говорил")
+            lines += [f"{whose(m)} "
                       f"({lr.short_time(m.created_at)}): {_told(m)}." for m in fitting[1:3] if m.memory_id not in said]
             return "\n".join(lines)
         if any(p in lr.norm(request) for p in self.GENERAL_STATUS):

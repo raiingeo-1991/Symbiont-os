@@ -7,6 +7,8 @@ import socket
 import threading
 import json
 
+from core import provenance
+
 
 class Body:
     """Контракт тела. Что ядро может попросить."""
@@ -337,12 +339,14 @@ class XLink:
 
         data = data or {}
 
-        if self.core is not None and hasattr(self.core, "remember"):
-            self.core.remember(
-                f"Node event: {event} | {data}",
-                kind="external",
-                
-            )
+        # Слова узла — не слова владельца (Закон, статья 7): у них своя метка и свой источник,
+        # и в памяти они ждут его «да».
+        memory = getattr(self.core, "memory", None)
+        if memory is not None:
+            with provenance.acting_as(provenance.PEER):
+                memory.remember(f"Node event: {event} | {data}", kind="external", source="xlink")
+        elif hasattr(self.core, "remember"):        # ядро без своей памяти: пусть само решает, что делать с внешним
+            self.core.remember(f"Node event: {event} | {data}", kind="external")
 
         return True
 
