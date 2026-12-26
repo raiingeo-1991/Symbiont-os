@@ -178,17 +178,10 @@ def quarantine_file(path: Path) -> Path:
     return target
 
 
-def sqlite_quick_check(path: Path):
-    """Return None if an existing SQLite file passes quick_check, else a short reason.
-
-    Opens the database read-only; never creates or changes it.
-    """
+def _quick_check(address):
     import sqlite3
-    path = Path(path)
-    if not path.exists() or path.stat().st_size == 0:
-        return None
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        connection = sqlite3.connect(address, uri=True)
         try:
             rows = connection.execute("PRAGMA quick_check").fetchall()
         finally:
@@ -197,3 +190,31 @@ def sqlite_quick_check(path: Path):
         return f"{type(exc).__name__}: {exc}"
     result = [str(row[0]) for row in rows]
     return None if result == ["ok"] else "; ".join(result[:3])
+
+
+def sqlite_quick_check(path: Path):
+    """Return None if an existing SQLite file passes quick_check, else a short reason.
+
+    Opens the database read-only; never creates or changes it.
+
+    Убитый посреди записи процесс оставляет рядом журнал отката. SQLite откатил бы недописанное сам, но только
+    при обычном открытии, а «только чтение» выглядит тогда как порча, и Сим навсегда отказывался запускаться. Поэтому
+    в этом случае откатывается и проверяется копия.
+    """
+    import shutil
+    import tempfile
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return None
+    problem = _quick_check(f"{path.resolve().as_uri()}?mode=ro")
+    journal = path.with_name(path.name + "-journal")
+    if problem is None or not journal.exists() or not journal.stat().st_size:
+        return problem
+    try:
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=".check-") as place:
+            copy = Path(place) / path.name
+            shutil.copyfile(path, copy)
+            shutil.copyfile(journal, copy.with_name(journal.name))
+            return _quick_check(copy.resolve().as_uri())
+    except OSError:                 # нет места для копии: пусть SQLite откатит саму базу, это он и так сделал бы сейчас
+        return _quick_check(path.resolve().as_uri())
