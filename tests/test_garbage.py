@@ -89,11 +89,15 @@ def patterns():
     import core.about_sim
     import core.aliases
     import core.empathy
+    import core.frames
+    import core.sources
+    import core.topics
     import core.local_reasoning
     import core.reckon
     import core.shelves
     import core.talk
-    for module in (core.about_owner, core.about_sim, core.aliases, core.empathy, core.local_reasoning, core.reckon, core.shelves, core.talk):
+    import core.trust
+    for module in (core.about_owner, core.about_sim, core.aliases, core.empathy, core.frames, core.local_reasoning, core.reckon, core.shelves, core.sources, core.talk, core.topics, core.trust):
         for name, value in vars(module).items():
             for one in value if isinstance(value, (tuple, list)) else value.values() if isinstance(value, dict) else [value]:
                 for item in one if isinstance(one, (tuple, list)) else [one]:
@@ -208,7 +212,6 @@ def test_an_endless_or_dripping_reply_is_cut():
 
 def test_one_broken_letter_does_not_cost_the_next_message(sim):
     sim.memory.record_message("symbiont", "\ud83d привет")
-    sim.memory.log_ambient("\ud83d шум")
     sim.memory.save_night_report("2026-12-25", "\ud83d ночь")
     assert sim.converse("Ключ лежит в комоде")["memory_id"]
     with pytest.raises(Exception):

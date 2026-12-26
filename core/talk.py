@@ -56,7 +56,7 @@ def who_said(record):
     source = str(getattr(record, "source", "") or "")
     # Ночной разбор переписывает незавершённое дословно: это тоже слова владельца.
     return {"human": "владелец", "night_worker": "владелец", "mic": "услышано", SHOWN: "показано",
-            "symbiont": "Симбионт"}.get(source, "запись")
+            "symbiont": "Симбионт", "xlink": "сообщил узел", "p2p": "сообщило другое устройство"}.get(source, "запись")
 
 
 def signed(record, limit=180):

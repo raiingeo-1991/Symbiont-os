@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote
 
+from core import frames
 from core import local_reasoning as lr
 from core.sce.links import LEVELS, snapshot_levels
 from core.sce.store import KnowledgeStore
@@ -102,6 +103,16 @@ def _kind_and_root(source: str) -> Tuple[str, str]:
         root = f"unknown:{source}"
     else:
         root = f"{kind}:{source}"
+    return kind, root
+
+
+def _origin(mem: dict) -> Tuple[str, str]:
+    """Вид и корень записи. Пересказ чужих слов («Петя говорит, что…») — не свидетельство владельца:
+    он ручается лишь за то, что это было сказано. Все пересказы — один корень: сколько бы их ни было,
+    независимых подтверждений от этого не прибавляется."""
+    kind, root = _kind_and_root(mem["source"])
+    if kind == "owner" and any(frame.kind for _, frame in frames.read(mem["text"])):
+        return "unknown", "hearsay"
     return kind, root
 
 
@@ -191,7 +202,7 @@ def _entities(text: str, known: Dict[str, str]) -> List[Tuple[str, str, bool]]:
 
 
 def _add_observation(store, link, relation_sign, mem, note):
-    kind, root = _kind_and_root(mem["source"])
+    kind, root = _origin(mem)
     store.add_evidence(
         link["record_id"],
         relation_sign,
@@ -237,7 +248,7 @@ def ingest_memory(store: KnowledgeStore, mem: dict, known: Dict[str, str],
         c = store.concept(key, name)
         concept_ids[key] = c["concept_id"]
         store.describe_concept(c["concept_id"], mem["text"], mem["memory_id"],
-                               kind=_kind_and_root(mem["source"])[0])
+                               kind=_origin(mem)[0])
 
     # Правило владельца «если …, то …» -> причинная связь-кандидат.
     rule = lr.parse_rule(mem["text"], known) if lr.is_rule_statement(mem["text"]) else None
@@ -294,7 +305,7 @@ def observe(memory_path: Path, store: KnowledgeStore) -> ObservationReport:
             ca, cb = store.concept(ka, na), store.concept(kb, nb)
             link = store.link(ca["concept_id"], VAULT_LINK, cb["concept_id"],
                               alternatives=ASSOC_ALTERNATIVES, falsifiers=ASSOC_FALSIFIERS)
-            _add_observation(store, link, "support", a, f"связь в памяти «{vl['kind']}»")
+            _add_observation(store, link, "support", b if _origin(b)[0] == "unknown" else a, f"связь в памяти «{vl['kind']}»")
         store.mark_ingested(ref, "1")
 
     # Закономерность: вместе чаще, чем ожидалось бы при независимом упоминании.

@@ -3,6 +3,8 @@
 The provider is injected by trusted local application wiring. This module does
 not implement transport, discover peers, choose network policy, enroll a node,
 or mutate personal Core state.
+
+Не подключено (26.12.2026): ядро этот модуль не вызывает, работают с ним только тесты. Он ждёт свидетелей с других устройств.
 """
 from __future__ import annotations
 

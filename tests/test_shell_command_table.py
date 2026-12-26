@@ -11,7 +11,7 @@ EXPECTED_COMMANDS = {
     "night", "ночь", "morning", "утро", "proactive", "проактивно",
     "listen", "слушать", "llm", "name", "имя", "alias", "алиас", "style", "стиль",
     "role", "роль", "trait", "черта", "restore", "восстановить", "body", "тело",
-    "peers", "пиры", "quest", "квест", "tools", "decide", "sync", "food", "balance",
+    "peers", "пиры", "quest", "квест", "tools", "tool", "decide", "sync", "food", "balance",
     "verify", "speak", "голос", "услышь", "notify", "sensor", "location", "vibrate",
     "body_info", "pgi", "tsk",
     "знакомство", "onboarding", "обо", "owner", "закон", "law",
@@ -103,15 +103,12 @@ def test_command_name_is_case_insensitive_and_unknown_text_is_conversation(capsy
     assert "ok" in capsys.readouterr().out
 
 
-def test_tool_prefix_is_not_a_command_like_before(capsys):
-    # Characterization: the old `cmd.startswith("tool ")` branch was unreachable because
-    # `cmd` is only the first word. "tool x" therefore falls through to conversation.
-    # If you decide to fix it, register "tool" in COMMANDS and update this test.
+def test_tool_is_a_command_and_not_talk(capsys):
+    # It was promised by the help but fell through to conversation until 26.12.2026.
     sym = FakeSym()
-    shell = Shell(sym)
-    assert "tool" not in Shell.COMMANDS
-    assert shell.execute("tool memory_search hello") is True
-    assert sym.spoken == ["tool memory_search hello"]
+    sym.tools = SimpleNamespace(call=lambda name, **kwargs: {"ok": True, "tool": name, **kwargs})
+    assert Shell(sym).execute("tool memory_search hello") is True
+    assert sym.spoken == [] and '"query": "hello"' in capsys.readouterr().out
 
 
 def test_sync_from_is_handled_by_plain_sync_like_before(tmp_path, capsys):

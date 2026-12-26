@@ -200,9 +200,6 @@ class MemoryVault:
                     report_id TEXT PRIMARY KEY, report_date TEXT NOT NULL,
                     text TEXT NOT NULL, created_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS ambient_log (
-                    ambient_id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS journal_outbox (
                     outbox_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,
                     payload TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -976,11 +973,6 @@ class MemoryVault:
 
     def count(self):
         with self.lock: return int(self.db.execute("SELECT COUNT(*) AS a FROM memories").fetchone()["a"])
-
-    def log_ambient(self, text):
-        with self.lock, self.db:
-            self.db.execute("INSERT INTO ambient_log (ambient_id, text, created_at) VALUES (?, ?, ?)",
-                            ("amb-" + uuid.uuid4().hex, whole_text(text), now_iso()))
 
     def record_message(self, role, text):
         # «with self.db» откатывает неудачную запись. Без него половинка эмодзи из ответа модели оставляла базу

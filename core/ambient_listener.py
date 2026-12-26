@@ -13,7 +13,8 @@ MARKERS = ("хочу", "надо", "устал", "работа", "вода", "п
 
 
 class AmbientListener:
-    def __init__(self, mind, memory, journal):
+    def __init__(self, mind, memory, journal, allowed=None):
+        self.allowed = allowed or (lambda: True)    # разрешение владельца; спрашивается каждый раз, а не только на входе
         self.mind = mind
         self.memory = memory
         self.journal = journal
@@ -27,6 +28,8 @@ class AmbientListener:
 
     def start(self):
         guard("sensor.listen")              # микрофон включает только владелец (Закон, статья 9)
+        if not self.allowed():
+            return False
         with self.lock:
             if self._thread is not None and self._thread.is_alive():
                 return False
@@ -66,7 +69,7 @@ class AmbientListener:
 
     def feed(self, text):
         text = text.strip()
-        if len(text) < LISTEN_MIN_LENGTH:
+        if len(text) < LISTEN_MIN_LENGTH or not self.allowed():
             return False
 
         with self.lock:
@@ -94,7 +97,7 @@ class AmbientListener:
         Голоса Сим пока не различает, поэтому считает чужим всё. На диск, в память и в
         журнал слова попадают только после «да» владельца: «listen запомнить <номер>».
         """
-        if not any(marker in text.lower() for marker in MARKERS):
+        if not self.allowed() or not any(marker in text.lower() for marker in MARKERS):
             return
         with self.lock:
             self._number += 1
@@ -105,7 +108,7 @@ class AmbientListener:
     def notice(self, sound):
         """Звук, а не слова: «стучат в дверь». Живёт там же, в оперативной памяти; одно и то же подряд — один раз."""
         with self.lock:
-            if not self.active or self._heard and self._heard[-1][1] == sound:
+            if not self.active or not self.allowed() or self._heard and self._heard[-1][1] == sound:
                 return False
             self._number += 1
             self._heard.append((self._number, sound))

@@ -21,7 +21,7 @@ from typing import Dict, List, Optional
 from core import local_reasoning as lr
 from core.sce.knowledge import CONFLICT, REVISED, SUPPORTED, VALIDATED
 from core.sce.links import strength
-from core.sce.observer import _entities, ingest_memory
+from core.sce.observer import ASSOCIATION, VAULT_LINK, _entities, ingest_memory
 from core.sce.store import KnowledgeStore
 
 MAX_LINES = 6
@@ -92,8 +92,12 @@ class Dialogue:
 
     # ------------------------------------------------------------ 1. context
 
-    def context_for(self, text: str) -> List[str]:
-        """Строки о надёжности знаний по понятиям из сообщения."""
+    def context_for(self, text: str, *, mentions: bool = True) -> List[str]:
+        """Строки о надёжности знаний по понятиям из сообщения.
+
+        mentions=False — без «упоминаются вместе»: то, что два слова попали в одну фразу, ответом не помогает.
+        Спор остаётся: о нём владельцу лучше знать.
+        """
         lines: List[str] = []
         seen = set()
         for cid in self.concepts_in(text):
@@ -103,6 +107,10 @@ class Dialogue:
                 if lid in seen:
                     continue
                 seen.add(lid)
+                link = self.store.links[lid]
+                if (not mentions and link["relation"] in (ASSOCIATION, VAULT_LINK)
+                        and self.store.get(link["record_id"]).status != CONFLICT):
+                    continue
                 lines.append(f"{self._link_name(lid)}: {self._reliability(lid)}")
                 if len(lines) >= MAX_LINES:
                     return lines

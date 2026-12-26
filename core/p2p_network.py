@@ -847,7 +847,9 @@ class P2PNetwork:
 
             while self.running and not self._stop_event.is_set():
                 try:
-                    if self.scp_identity is not None and SCP1 is not None:
+                    # Маяк — тоже отправка: без разрешения владельца имя и заряд в сеть не уходят.
+                    if (self.scp_identity is not None and SCP1 is not None
+                            and self.context.check_permission("network_send")):
                         payload = {
                             "core_id": self.context.node_id(),
                             "core_public_key": self.context.node_public_key(),
@@ -1024,6 +1026,8 @@ class P2PNetwork:
             while self.running and not self._stop_event.is_set():
                 try:
                     data, addr = sock.recvfrom(4096)
+                    if not self.context.check_permission("network_receive"):
+                        continue
                     if not self._source_in_scope(addr, channel="udp"):
                         continue
                     if not self._allow_source(addr, channel="udp"):

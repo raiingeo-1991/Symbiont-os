@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from core import shelves, talk, word_forms
+from core import frames, shelves, talk, word_forms
 
 
 def _is_wish(text):
     """Незакрытое желание или дело. «Надоело» и «надо же» — не дела; без словаря судим по буквам."""
     if word_forms.available():
-        return any(reading.shelf in (shelves.GOALS, shelves.TASKS) for reading in shelves.read(text))
+        return any(reading.shelf in (shelves.GOALS, shelves.TASKS) for reading in shelves.read(frames.own(text)))
     return any(mark in text.lower() for mark in ("хочу", "надо", "должен", "планирую", "нужно"))
 
 

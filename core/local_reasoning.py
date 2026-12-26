@@ -23,7 +23,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from core import empathy, word_forms
+from core import empathy, frames, trust, word_forms
 from core.memory_record import in_sight, thought
 from core.asking import is_question, news  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
 
@@ -677,14 +677,30 @@ def _observed(fact):
     return fact.get("derived_from") is None and not fact.get("from_request")
 
 
+def _own_word_first(evals):
+    """Чужие слова не спорят со словами владельца на равных.
+
+    Слух не отменяет сказанного им: «Петя говорит, что насос работает» после «насос сломался» ничего не меняет.
+    А новый слух о беде против его старого слова виден вместе с этим словом.
+    """
+    newest = evals[0]
+    if not newest[0].get("told"):
+        return [one for one in evals if not one[0].get("told")], None
+    own = [one for one in evals if not one[0].get("told") and _observed(one[0])]
+    if own and (own[0][1] == newest[1] or own[0][1] == "TRUE"):
+        return own, None
+    return [newest], own[0][0] if own else None
+
+
 def _decide(evals):
     """Самое новое свидетельство решает — если в то же время нет противоположного.
 
     Два наблюдения об одном и том же почти в одно время (или два значения в одной
     фразе), которые расходятся, — это противоречие, а не «новое побеждает».
     """
+    evals, before = _own_word_first(evals)
     first_fact, first_status, first_detail = evals[0]
-    result = {"status": first_status, "fact": first_fact, "detail": first_detail}
+    result = {"status": first_status, "fact": first_fact, "detail": first_detail, "own_word": before}
     if first_status not in ("TRUE", "FALSE") or not _observed(first_fact):
         return result
     t0 = parse_time(first_fact["created_at"])
@@ -875,6 +891,7 @@ FACT_KINDS = {"general", "fact", "observation", "state", "event", "status", "dia
 # разговоре) или принцип. Рассказ «когда я работаю ночью, я хочу …» — не правило.
 RULE_KINDS = {"rule", "principle"}
 NOT_OWNER_SOURCES = {"symbiont"}   # собственные ответы Сима — не факты о мире
+OTHERS = {"p2p", "xlink"}          # другие устройства и узлы: их слова — чужие, даже когда владелец разрешил их запомнить
 
 
 def _rec(record, name, default=""):
@@ -948,6 +965,7 @@ class Reasoner:
         self._load(records)
 
     def _load(self, records):
+        self.records = list(records or [])      # по ним видно, кто раньше оказывался прав (core/trust.py)
         seen = set()
         unique, says = [], {}
         for r in records or []:
@@ -989,12 +1007,16 @@ class Reasoner:
         self.called = {norm(word): others for word, others in meant_here.items()}
         rule_texts = {id(r) for r in candidates}
         for r in unique:
-            if id(r) in rule_texts or split_rule(says[id(r)]):
-                continue
+            if id(r) in rule_texts or _split_rule(says[id(r)]):
+                continue            # и условие, которого не понял как правило, — не факт: «если дорога мокрая…»
             if str(_rec(r, "kind", "general")).lower() not in FACT_KINDS:
                 continue
-            for text in self._in_words_of_rules(says[id(r)]):
+            stranger = str(_rec(r, "source", "")).lower() in OTHERS
+            told = [(text, frame) for whole in self._in_words_of_rules(says[id(r)]) for text, frame in frames.read(whole)
+                    if frame.kind != frames.DENIED]
+            for text, frame in told:
                 for fact in extract_facts(text, _rec(r, "created_at"), self.known, ref={"memory_id": _rec(r, "memory_id")}):
+                    fact["told"] = frame.intro if frame.kind else "запись не от тебя" if stranger else ""
                     fact["source_text"] = str(_rec(r, "text")).strip()     # показываем сказанное, а не замену
                     fact["in_talk"] = str(_rec(r, "kind", "")).lower() == "dialog"
                     self.facts.append(fact)
@@ -1083,7 +1105,7 @@ class Reasoner:
         since = parse_time(conclusion["created_at"])
         keys = {rule["subject"]} if rule["subject"] else set()
         for fact in _ordered(self.facts):
-            if id(fact) in premises or not _observed(fact) or fact.get("only_numbers"):
+            if id(fact) in premises or not _observed(fact) or fact.get("only_numbers") or fact.get("told"):
                 continue
             if not _in_scope(fact, keys, not keys):
                 continue
@@ -1243,7 +1265,7 @@ class Reasoner:
             prev = self.conclusions[fact["derived_from"]]
             return f"выведено выше: {prev['rule']['consequence']}"
         where = "из твоего вопроса" if fact.get("from_request") else short_time(fact["created_at"])
-        line = f"факт ({where}): «{fact['source_text'].rstrip('.')}»"
+        line = f"{'чужие слова' if fact.get('told') else 'факт'} ({where}): «{fact['source_text'].rstrip('.')}»"
         if res.get("detail"):
             line += f" → {res['detail']}"
         return line
@@ -1270,7 +1292,7 @@ class Reasoner:
                 lines.append(f"{pad}• выведено: {prev['rule']['consequence']}, потому что:")
                 lines.extend(self._chain_lines(prev, depth + 1, seen))
             else:
-                lines.append(f"{pad}• {self._fact_line(res)} ✓")
+                lines.append(f"{pad}• {self._fact_line(res)}{' ?' if fact.get('told') else ' ✓'}")
         return lines
 
     def _stale_facts(self, conclusion, out):
@@ -1282,6 +1304,17 @@ class Reasoner:
                 out.append(fact)
         return out
 
+    def _rumours(self, conclusion):
+        """[(чужие слова в основании вывода, прежнее слово владельца против них), …]"""
+        found = []
+        for _, res in conclusion["checks"]:
+            fact = res["fact"]
+            if fact.get("derived_from") is not None:
+                found += self._rumours(self.conclusions[fact["derived_from"]])
+            elif fact.get("told"):
+                found.append((fact, res.get("own_word")))
+        return found
+
     def status_of(self, conclusion):
         """Эпистемический статус вывода (Knowledge Lifecycle): не всякий вывод — знание."""
         if conclusion.get("counterexample") is not None:
@@ -1290,6 +1323,13 @@ class Reasoner:
                     f"«{fact['source_text'].rstrip('.')}» ({short_time(fact['created_at'])})")
         if any(res["fact"].get("from_request") for _, res in conclusion["checks"]):
             return "гипотеза: по значению из твоего вопроса, а не по сохранённому факту"
+        rumours = self._rumours(conclusion)
+        if rumours:
+            fact, own = rumours[0]
+            but = f"; а ты раньше говорил: «{own['source_text'].rstrip('.')}» ({short_time(own['created_at'])})" if own else ""
+            past = trust.remember(fact["told"], self.records, short_time)
+            return (f"не проверено: это чужие слова («{fact['told']}»), сам ты этого не подтверждал{but}"
+                    + (f". {past}" if past else ""))
         stale = self._stale_facts(conclusion, [])
         if stale:
             oldest = min(stale, key=lambda f: f["created_at"])
@@ -1323,7 +1363,8 @@ class Reasoner:
                               f"По правилу «{c['rule']['text'].rstrip('.')}».")
                 continue
             else:
-                lines = [f"Вывод: {c['rule']['consequence']}.", f"Статус: {self.status_of(c)}.",
+                unsure = ", если это правда" if self._rumours(c) else ""
+                lines = [f"Вывод: {c['rule']['consequence']}{unsure}.", f"Статус: {self.status_of(c)}.",
                          "Почему:"]
             lines.extend(self._chain_lines(c))
             blocks.append("\n".join(lines))

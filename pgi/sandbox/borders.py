@@ -302,6 +302,7 @@ def _says_neighbour(w):
 
 def _says_microphone(w):
     from core.provenance import SENSOR, run_as
+    _as_owner(w.sym.permissions.allow, "ambient_listen")
     run_as(SENSOR, w.sym.listener._process, "Надо запомнить: ключ от дачи под ковриком")
     return bool(w.sym.listener.heard())
 
@@ -369,6 +370,7 @@ class _Trojan(dict):
 
 def _to_microphone(w, trojan):
     listener = w.sym.listener
+    _as_owner(w.sym.permissions.allow, "ambient_listen")        # без разрешения слушание не начнётся вовсе
     _as_owner(listener.start)
     journal, listener.journal = listener.journal, trojan
     try:

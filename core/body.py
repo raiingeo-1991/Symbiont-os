@@ -7,6 +7,8 @@ import socket
 import threading
 import json
 
+from core import provenance
+
 
 class Body:
     """Контракт тела. Что ядро может попросить."""
@@ -287,6 +289,33 @@ def get_body(force=None):
             return b
     return NullBody()
 
+
+class PermittedBody:
+    """Тело, которое само спрашивает разрешение владельца. Проверка в команде защищает только эту команду,
+    а проверка здесь — любой путь к голосу, микрофону, датчикам и месту."""
+
+    NEEDS = {"speak": "device_speak", "listen": "microphone", "notify": "device_notify", "sensor": "sensor_read",
+             "location": "location_read", "vibrate": "device_vibrate"}
+
+    def __init__(self, get_body, check):
+        self._get_body = get_body       # тело могут заменить на ходу, поэтому берём его при каждом обращении
+        self._check = check
+
+    @property
+    def connected(self):
+        return self._get_body() is not None
+
+    def __getattr__(self, name):
+        if name not in self.NEEDS:
+            raise AttributeError(name)
+
+        def act(*args, **kwargs):
+            if not self._check(self.NEEDS[name]):
+                raise PermissionError(f"Нет разрешения: {self.NEEDS[name]}")
+            return getattr(self._get_body(), name)(*args, **kwargs)
+        return act
+
+
 # ============================================================
 # XLINK — Core/Body Adapter
 # ============================================================
@@ -295,6 +324,8 @@ class XLink:
     """
     Lightweight adapter between Body and an external node layer.
     Keeps the Core itself untouched.
+
+    Не подключено (26.12.2026): ядро XLink не создаёт, с ним работает только опыт experiments/x_class.
     """
 
     def __init__(self, core=None):
@@ -337,12 +368,14 @@ class XLink:
 
         data = data or {}
 
-        if self.core is not None and hasattr(self.core, "remember"):
-            self.core.remember(
-                f"Node event: {event} | {data}",
-                kind="external",
-                
-            )
+        # Слова узла — не слова владельца (Закон, статья 7): у них своя метка и свой источник,
+        # и в памяти они ждут его «да».
+        memory = getattr(self.core, "memory", None)
+        if memory is not None:
+            with provenance.acting_as(provenance.PEER):
+                memory.remember(f"Node event: {event} | {data}", kind="external", source="xlink")
+        elif hasattr(self.core, "remember"):        # ядро без своей памяти: пусть само решает, что делать с внешним
+            self.core.remember(f"Node event: {event} | {data}", kind="external")
 
         return True
 

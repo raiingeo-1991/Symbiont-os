@@ -11,8 +11,8 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+from core import frames, word_forms
 from core import talk as talk_engine
-from core import word_forms
 from core.asking import OPENERS, REQUESTS
 from core.utils import parse_iso
 
@@ -135,7 +135,7 @@ def when(stamp, now=None) -> str:
 def line(record, now=None, limit=180) -> str:
     """Строка памяти: «- вчера в 14:05: «возил кота к врачу»». Чужие слова подписаны."""
     who = talk_engine.who_said(record)
-    mark = {"владелец": "", "услышано": ", услышано рядом, это говорил не он"}.get(who, f", {who}")
+    mark = {"владелец": ", " * bool(note := frames.label(record)) + note, "услышано": ", услышано рядом, это говорил не он"}.get(who, f", {who}")
     text = " ".join(str(record.text).split())
     return f"- {when(record.created_at, now)}{mark}: «{text if len(text) <= limit else text[:limit].rstrip() + '…'}»"
 

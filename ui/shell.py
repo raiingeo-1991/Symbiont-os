@@ -121,6 +121,7 @@ class Shell:
         'quest': "_cmd_quest",
         'квест': "_cmd_quest",
         'tools': "_cmd_tools",
+        'tool': "_cmd_tool",
         'decide': "_cmd_decide",
         'sync': "_cmd_sync",
         'food': "_cmd_food",
@@ -211,7 +212,8 @@ class Shell:
         if llm.get("enabled") and llm.get("available"):
             from urllib.parse import urlparse
             local = self.sym._llm_is_local_url(llm.get("url", ""))
-            print(f" LLM: {llm.get('model', '?')}, " + ("местная: разговоры не покидают устройство" if local
+            real = terminal_safe(self.sym.llm_real_model())
+            print(f" LLM: {real or llm.get('model', '?')}, " + ("местная: разговоры не покидают устройство" if local
                                                          else f"удалённая ({urlparse(llm.get('url', '')).hostname})"))
         else:
             print(" LLM: не подключён (llm on)")
@@ -1302,7 +1304,14 @@ class Shell:
             ):
                 print("  Оба сетевых разрешения есть. Запустить сеть: сеть старт")
         else:
+            running = lambda: {"сеть": bool(getattr(getattr(self.sym, "p2p", None), "running", False)),
+                               "слушание": bool(getattr(self.sym, "listener", None) and self.sym.listener.is_active())}
+            before = running()
             self.sym.permissions.deny(capability)
+            now = running()
+            stopped = [name for name in before if before[name] and not now[name]]
+            if stopped:
+                print(f"  Остановлено: {', '.join(stopped)}.")
             event = "security.permission.denied"
 
         try:
@@ -2067,7 +2076,10 @@ class Shell:
     def _cmd_llm(self, arg):
         a = arg.strip().lower()
         if not a or a == "status":
-            print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2)); return True
+            print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2))
+            real = terminal_safe(self.sym.llm_real_model())
+            if real: print(f"На самом деле отвечает: {real}")
+            return True
         if a.startswith("on"):
             parts = arg.split()
             key_env = ""
@@ -2339,10 +2351,9 @@ class Shell:
         print("Инструменты:", ", ".join(self.sym.tools.list_tools())); return True
 
     def _cmd_tool(self, arg):
-        # Unreachable in the previous implementation: `cmd` is the first word of the
-        # input and never contains a space, so this branch could not be taken.
-        # Kept unregistered on purpose to preserve behaviour (see tests).
         parts = arg.split(maxsplit=1)
+        if not parts:
+            print("tool <имя> [текст]. Имена: " + ", ".join(self.sym.tools.list_tools())); return True
         name = parts[0] if parts else ""
         extra = parts[1] if len(parts) > 1 else ""
         if name == "memory_search": res = self.sym.tools.call(name, query=extra)
@@ -2362,12 +2373,6 @@ class Shell:
         out = self.sym.root / "sync_export.json"
         atomic_write(out, json.dumps(snap, ensure_ascii=False))
         print(f"Snapshot: {out} ({snap['count']} memories)"); return True
-
-    def _cmd_sync_from(self, arg):
-        # Unreachable in the previous implementation: `cmd` is the first word of the
-        # input and never contains a space, so this branch could not be taken.
-        # Kept unregistered on purpose to preserve behaviour (see tests).
-        print("Usage: sync (без аргументов)"); return True
 
     def _cmd_food(self, arg):
         if self.sym.economy.allocate_food():
@@ -3272,14 +3277,14 @@ class Shell:
     def _cmd_speak(self, arg):
         if not arg: print("Usage: speak <text>"); return True
         if not self.require_permission("device_speak"): return True
-        if _core.BODY is not None and _core.BODY.speak(arg): print(f"Произнесено: {arg}")
+        if _core.BODY is not None and self.sym.body.speak(arg): print(f"Произнесено: {arg}")
         else: print("Тело не поддерживает голос.")
         return True
 
     def _cmd_listen_mic(self, arg):
         if not self.require_permission("microphone"): return True
         if _core.BODY is None: print("Тело не подключено."); return True
-        text = _core.BODY.listen()
+        text = self.sym.body.listen()
         if text:
             # Дверь: микрофон слышит и телевизор, и гостей. Пока владелец не признал слова
             # своими, это не его речь: ни памяти, ни правила, ни строки на диске.
@@ -3295,25 +3300,25 @@ class Shell:
     def _cmd_notify(self, arg):
         if not arg: print("Usage: notify <text>"); return True
         if not self.require_permission("device_notify"): return True
-        if _core.BODY is not None and _core.BODY.notify("Сим", arg): print("Уведомление отправлено.")
+        if _core.BODY is not None and self.sym.body.notify("Сим", arg): print("Уведомление отправлено.")
         else: print("Уведомления недоступны.")
         return True
 
     def _cmd_sensor(self, arg):
         if not self.require_permission("sensor_read"): return True
         if _core.BODY is None: print("Тело не подключено."); return True
-        print(json.dumps(_core.BODY.sensor(arg or "accelerometer"), ensure_ascii=False, indent=2))
+        print(json.dumps(self.sym.body.sensor(arg or "accelerometer"), ensure_ascii=False, indent=2))
         return True
 
     def _cmd_location(self, arg):
         if not self.require_permission("location_read"): return True
         if _core.BODY is None: print("Тело не подключено."); return True
-        print(json.dumps(_core.BODY.location(), ensure_ascii=False, indent=2))
+        print(json.dumps(self.sym.body.location(), ensure_ascii=False, indent=2))
         return True
 
     def _cmd_vibrate(self, arg):
         if not self.require_permission("device_vibrate"): return True
-        if _core.BODY is not None and _core.BODY.vibrate(200): print("Вибрация.")
+        if _core.BODY is not None and self.sym.body.vibrate(200): print("Вибрация.")
         else: print("Вибрация недоступна.")
         return True
 

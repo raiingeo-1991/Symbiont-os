@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import about_owner, change, talk, word_forms
+from core import about_owner, change, frames, talk, word_forms
 from core.change import Phrase
 from core.local_reasoning import is_question, news
 from core.memory_record import meant
@@ -79,6 +79,7 @@ class Item:
     about: frozenset                # предметы: «лодка»; без предмета — само действие
     action: str = ""                # что сделать: «накопить»
     done: str = ""                  # номер записи, которая это закрыла
+    told: bool = False              # так сказал другой: «жена сказала, что надо купить хлеб»
 
     @property
     def text(self):
@@ -366,7 +367,9 @@ class Shelves:
                 self._take(record)
 
     def _take(self, record):
-        text, moment = str(meant(record)), parse_iso(record.created_at)
+        # На полки ложатся слова владельца. Чужое «тебя зовут Олег» о нём ничего не говорит.
+        whole, moment = str(meant(record)), parse_iso(record.created_at)
+        text = frames.own(whole)
         readings = read(text, self._about_self is not None and abs(moment - self._about_self) <= talk.PAUSE)
         if any(reading.shelf == ABOUT for reading in readings):
             self._about_self = moment
@@ -391,15 +394,18 @@ class Shelves:
             for item in same:
                 item.done = record.memory_id        # сказал ещё раз: важнее свежее
             self._items.append(Item(reading.shelf, record, reading.about, reading.action))
+        for words in frames.heard(whole):           # просьбу или совет помним, но отдельно и с подписью
+            self._items += [Item(reading.shelf, record, reading.about, reading.action, told=True)
+                            for reading in read(words) if reading.shelf in (GOALS, TASKS)]
 
-    def on(self, shelf, limit=None, past=False):
-        """Что сейчас лежит на полке, свежее первым; past — и то, что с неё уже ушло."""
+    def on(self, shelf, limit=None, past=False, told=False):
+        """Что сейчас лежит на полке, свежее первым; past — и то, что с неё уже ушло; told — что велели другие."""
         self._load()
         with self._lock:
             away = self.vault.excluded_memory_ids() | self._hidden
             if "*" in away:
                 return []
-            found = [item for item in reversed(self._items) if item.shelf == shelf and (past or not item.done)
+            found = [item for item in reversed(self._items) if item.shelf == shelf and item.told == told and (past or not item.done)
                      and item.record.memory_id not in away]
             return found[:limit]
 
