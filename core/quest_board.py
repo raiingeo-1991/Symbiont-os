@@ -6,8 +6,10 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -96,7 +98,21 @@ class QuestBoard:
             if self._incoming_db_path is None:
                 raise RuntimeError("durable quest claim storage requires a file-backed EventJournal")
             self._incoming_db_path.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(str(self._incoming_db_path), timeout=15.0) as db:
+            self._prepare_incoming_db()
+            self._sync_incoming_status_from_journal()
+        except Exception as exc:
+            self._incoming_history_error = f"{type(exc).__name__}: {exc}"
+
+    def _prepare_incoming_db(self, patience=15.0):
+        """Завести таблицу заданий, даже если в ту же секунду это делает другой процесс.
+
+        Смену режима журнала SQLite при занятой базе не ждёт, а сразу отвечает «database is locked», сколько бы ни
+        стоял timeout. Один такой ответ при запуске — и Сим до перезапуска отказывался от всех чужих заданий.
+        """
+        until = time.monotonic() + patience
+        while True:
+            db = sqlite3.connect(str(self._incoming_db_path), timeout=patience)
+            try:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.execute("PRAGMA synchronous=FULL")
                 db.execute(
@@ -106,9 +122,13 @@ class QuestBoard:
                     "updated_at TEXT NOT NULL)"
                 )
                 db.commit()
-            self._sync_incoming_status_from_journal()
-        except Exception as exc:
-            self._incoming_history_error = f"{type(exc).__name__}: {exc}"
+                return
+            except sqlite3.OperationalError as exc:
+                if not re.search(r"locked|busy", str(exc)) or time.monotonic() >= until:
+                    raise
+            finally:
+                db.close()
+            time.sleep(0.02)
 
     def _sync_incoming_status_from_journal(self):
         events = self.context.read_events()

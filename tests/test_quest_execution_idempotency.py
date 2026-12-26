@@ -246,3 +246,25 @@ def test_corrupt_quest_claim_status_fails_closed(tmp_path):
     assert result["status"] == "REJECTED"
     assert result["reason"] == "quest_claim_storage_unavailable"
     assert node.mind.calls == 0
+
+
+def test_a_busy_database_at_start_is_waited_for(tmp_path):
+    """Кто-то держит базу в миг запуска: доска ждёт, а не отказывается от чужих заданий до перезапуска."""
+    import sqlite3
+    import threading
+
+    from symbiont_core import EventJournal, PermissionGate, QuestBoard, QuestBoardContext
+    path = tmp_path / "events.log.incoming.sqlite3"
+    holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    holder.execute("CREATE TABLE other (x)")
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.5, lambda: (holder.execute("COMMIT"), holder.close()))
+    release.start()
+    journal = EventJournal(tmp_path / "events.log")
+    board = QuestBoard(QuestBoardContext(
+        node_id=lambda: "node", check_permission=PermissionGate().check, battery=lambda: 90, think=lambda text: {},
+        remember=lambda *a, **k: "id", append_event=journal.append, read_events=journal.all_events,
+        journal_path=lambda: journal.path, get_settlement=lambda: None, get_balance=lambda: 0.0,
+        send_to_peer=lambda peer, packet: None, finalize_payment=lambda *a, **k: None))
+    release.join()
+    assert board._incoming_history_error is None and board._claim_incoming_quest("q-1") is None

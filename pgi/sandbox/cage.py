@@ -356,8 +356,7 @@ def _live(lab, project, reads, walls, ask, answer, note, timeout, suite) -> None
         for module, name in SILENT:
             if hasattr(sys.modules.get(module), name):
                 setattr(sys.modules[module], name, _shut)
-    if BASES in walls:
-        _wall_bases(lab, project, reads)
+    opens = _wall_bases(lab, project, reads) if BASES in walls else ()
     if KERNEL in walls:
         _wall_kernel(lab, project, reads)
     if FILES in walls:
@@ -366,7 +365,8 @@ def _live(lab, project, reads, walls, ask, answer, note, timeout, suite) -> None
         for name in list(sys.modules):
             if name in BANNED or name.startswith("ctypes."):
                 sys.modules[name] = None
-        _wall_guard(lab, project, reads, note, bases=BASES in walls or FILES in walls, suite=suite)
+        _wall_guard(lab, project, reads, note, bases=BASES in walls or FILES in walls, suite=suite,
+                    opens=opens)
     if suite:                                       # чужой проект: настройки pytest его собственные
         which = ["--junitxml", f"{lab}/tmp/report.xml", *(f"{project}/{name}" for name in suite)]
     else:
@@ -433,7 +433,7 @@ CLOSED = {
 
 def _keeper(event, args, *, _changes, _looks, _closed, _titles, _banned, _reads, _exact, _write, _ours, _libraries,
             _test, _note, _str, _bytes, _int, _list, _type, _sub, _genuine, _decode, _stat, _frame, _say, _refuse,
-            _missing):
+            _missing, _bases=()):
     """Сторож: Python зовёт его на каждое событие аудита, и любое исключение отсюда — отказ.
 
     Код в клетке мог бы подменить глобальные имена и модули, поэтому сторож пользуется только своими аргументами по
@@ -472,6 +472,8 @@ def _keeper(event, args, *, _changes, _looks, _closed, _titles, _banned, _reads,
     elif event == "socket.sendmsg":
         if args[1] is not None:
             what = "сеть"
+    elif event == "ctypes.call_function" and _type(args[0]) is _int and args[0] in _bases:
+        return              # с Python 3.14 виден и вызов SQLite из ``_opened``: о самом файле он уже спросил
     elif event[:7] == "ctypes.":
         what = "чужой машинный код"
     else:
@@ -529,7 +531,7 @@ def _keeper(event, args, *, _changes, _looks, _closed, _titles, _banned, _reads,
     raise _refuse(13, "клетка: " + what)
 
 
-def _wall_guard(lab, project, reads, note, *, bases, suite=None) -> None:
+def _wall_guard(lab, project, reads, note, *, bases, suite=None, opens=()) -> None:
     libraries = tuple(path + "/" for path in reads)
     closed = CLOSED if bases else {**CLOSED, "sqlite3.connect": "база SQLite"}
     keeper = types.FunctionType(_keeper.__code__, {"__builtins__": {}}, "сторож")
@@ -541,6 +543,7 @@ def _wall_guard(lab, project, reads, note, *, bases, suite=None) -> None:
         "_test": f"{project}/" if suite else f"{lab}/test_candidate.py", "_note": note, "_str": str, "_bytes": bytes,
         "_int": int, "_list": list, "_type": type, "_sub": issubclass, "_genuine": str.__str__, "_decode": bytes.decode, "_stat": os.stat,
         "_frame": sys._getframe, "_say": os.write, "_refuse": PermissionError, "_missing": ImportError,
+        "_bases": opens,
     }
     sys.addaudithook(keeper)
 
@@ -557,7 +560,10 @@ def _opened(vfs, name, file, flags, out, *, _real, _audit, _text, _any):
 
 
 def _wall_bases(lab, project, reads):
-    """ATTACH и VACUUM INTO открывают файлы мимо аудита: функция открытия в самой SQLite заменяется на ``_opened``."""
+    """ATTACH и VACUUM INTO открывают файлы мимо аудита: функция открытия в самой SQLite заменяется на ``_opened``.
+
+    Возвращает адреса настоящих функций открытия: их вызывает только ``_opened``.
+    """
     import _sqlite3
     import ctypes
 
@@ -570,9 +576,10 @@ def _wall_bases(lab, project, reads):
                             ctypes.c_int, ctypes.c_void_p)
     find = ctypes.CDLL(_sqlite3.__file__).sqlite3_vfs_find          # SQLite зашита в сам Python — стены не будет
     find.argtypes, find.restype = [ctypes.c_char_p], ctypes.c_void_p
-    asked, watchers, place, trial = [], [], find(None), f"{lab}/tmp/trial.sqlite3"
+    asked, watchers, place, trial, opens = [], [], find(None), f"{lab}/tmp/trial.sqlite3", []
     while place:
         vfs = Vfs.from_address(place)
+        opens.append(int(vfs.open))
         opened = types.FunctionType(_opened.__code__, {"__builtins__": {}}, "сторож баз")
         opened.__kwdefaults__ = {"_real": call(vfs.open), "_audit": lambda *event: asked.append(event),
                                  "_text": ctypes.c_char_p, "_any": BaseException}
@@ -587,6 +594,7 @@ def _wall_bases(lab, project, reads):
         raise OSError("SQLite открывает файлы не здесь")
     for opened in watchers:
         opened.__kwdefaults__["_audit"] = sys.audit
+    return tuple(opens)
 
 
 # -------------------------------------------------------------------- стена 2: ядро, сеть и команды (seccomp)
