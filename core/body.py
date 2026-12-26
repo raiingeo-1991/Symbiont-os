@@ -324,6 +324,8 @@ class XLink:
     """
     Lightweight adapter between Body and an external node layer.
     Keeps the Core itself untouched.
+
+    Не подключено (26.12.2026): ядро XLink не создаёт, с ним работает только опыт experiments/x_class.
     """
 
     def __init__(self, core=None):

@@ -2,6 +2,8 @@
 
 HMAC is used for a standard-library-only model. This is not a distributed
 consensus protocol, and configured witness keys must be trusted independently.
+
+Не подключено (26.12.2026): ядро этот модуль не вызывает, работают с ним только тесты. Он ждёт свидетелей с других устройств.
 """
 
 from __future__ import annotations

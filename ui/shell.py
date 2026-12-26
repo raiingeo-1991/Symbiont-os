@@ -121,6 +121,7 @@ class Shell:
         'quest': "_cmd_quest",
         'квест': "_cmd_quest",
         'tools': "_cmd_tools",
+        'tool': "_cmd_tool",
         'decide': "_cmd_decide",
         'sync': "_cmd_sync",
         'food': "_cmd_food",
@@ -211,7 +212,8 @@ class Shell:
         if llm.get("enabled") and llm.get("available"):
             from urllib.parse import urlparse
             local = self.sym._llm_is_local_url(llm.get("url", ""))
-            print(f" LLM: {llm.get('model', '?')}, " + ("местная: разговоры не покидают устройство" if local
+            real = terminal_safe(self.sym.llm_real_model())
+            print(f" LLM: {real or llm.get('model', '?')}, " + ("местная: разговоры не покидают устройство" if local
                                                          else f"удалённая ({urlparse(llm.get('url', '')).hostname})"))
         else:
             print(" LLM: не подключён (llm on)")
@@ -2074,7 +2076,10 @@ class Shell:
     def _cmd_llm(self, arg):
         a = arg.strip().lower()
         if not a or a == "status":
-            print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2)); return True
+            print(json.dumps(self.sym.llm_status(), ensure_ascii=False, indent=2))
+            real = terminal_safe(self.sym.llm_real_model())
+            if real: print(f"На самом деле отвечает: {real}")
+            return True
         if a.startswith("on"):
             parts = arg.split()
             key_env = ""
@@ -2346,10 +2351,9 @@ class Shell:
         print("Инструменты:", ", ".join(self.sym.tools.list_tools())); return True
 
     def _cmd_tool(self, arg):
-        # Unreachable in the previous implementation: `cmd` is the first word of the
-        # input and never contains a space, so this branch could not be taken.
-        # Kept unregistered on purpose to preserve behaviour (see tests).
         parts = arg.split(maxsplit=1)
+        if not parts:
+            print("tool <имя> [текст]. Имена: " + ", ".join(self.sym.tools.list_tools())); return True
         name = parts[0] if parts else ""
         extra = parts[1] if len(parts) > 1 else ""
         if name == "memory_search": res = self.sym.tools.call(name, query=extra)
@@ -2369,12 +2373,6 @@ class Shell:
         out = self.sym.root / "sync_export.json"
         atomic_write(out, json.dumps(snap, ensure_ascii=False))
         print(f"Snapshot: {out} ({snap['count']} memories)"); return True
-
-    def _cmd_sync_from(self, arg):
-        # Unreachable in the previous implementation: `cmd` is the first word of the
-        # input and never contains a space, so this branch could not be taken.
-        # Kept unregistered on purpose to preserve behaviour (see tests).
-        print("Usage: sync (без аргументов)"); return True
 
     def _cmd_food(self, arg):
         if self.sym.economy.allocate_food():

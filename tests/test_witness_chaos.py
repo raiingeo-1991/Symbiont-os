@@ -20,7 +20,8 @@ class Ideal:
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
-def test_no_lies_when_the_topic_is_right(seed):
+def test_no_lies_when_the_topic_is_right(seed, monkeypatch):
+    monkeypatch.setenv("SYMBIONT_TOPICS", "")       # опыт меняет настройку сам; после теста она вернётся
     count, whole = chaos.run(seed, chaos.OnlyTopics(Ideal()))
     assert whole and count["ОБМАН"] == 0 and count["верно"] >= 15
 

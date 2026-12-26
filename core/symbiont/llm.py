@@ -385,6 +385,23 @@ class LLMMixin:
             "api_key_loaded": bool(getattr(self.llm_provider, "has_api_key", False)),
         }
 
+    def llm_real_model(self):
+        """Какая модель отвечает на самом деле, если не та, что назвал владелец; иначе "".
+
+        Сервер с одной моделью (llama.cpp) отвечает ею на любое имя. Спрашиваем только своё устройство.
+        """
+        provider = self.llm_provider
+        if provider is None or not self._llm_is_local_url(getattr(provider, "url", "")):
+            return ""
+        try:
+            served = [str(name) for name in provider.list_models() if name]
+        except Exception:
+            return ""
+        asked = str(getattr(provider, "model", ""))
+        if len(served) != 1 or served[0].split(":")[0] == asked.split(":")[0]:
+            return ""
+        return served[0].replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".gguf")[:80]
+
     def speak(self, text): return self.mind.think(text)
 
     def converse(self, text):

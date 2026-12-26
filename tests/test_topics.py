@@ -31,7 +31,8 @@ HAIR = {"Светка блондинка": "волосы", "она теперь 
 
 
 @pytest.fixture
-def sym(tmp_path):
+def sym(tmp_path, monkeypatch):
+    monkeypatch.setenv("SYMBIONT_TOPICS", "1")
     return symbiont_core.Symbiont(root=tmp_path / "sim", show_recovery_phrase=False)
 
 
@@ -49,6 +50,13 @@ def test_the_newest_own_word_leads_and_gossip_is_marked(sym):
     assert lines[1].startswith("Раньше ты говорил") and "блондинка" in lines[1]
     assert "чужие слова" in lines[2] and "каре" in lines[2]
     assert "пальто" not in " ".join(lines)
+
+
+def test_off_unless_the_owner_turns_it_on(sym, monkeypatch):
+    monkeypatch.delenv("SYMBIONT_TOPICS")
+    model = Model(HAIR)
+    assert not ask(sym, model, "какие волосы у Светки?", "Светка блондинка")[0].startswith(sym.mind.BY_TOPIC)
+    assert model.asked == []
 
 
 def test_the_past_does_not_become_the_present(sym):

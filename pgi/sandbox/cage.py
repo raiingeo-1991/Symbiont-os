@@ -51,7 +51,7 @@ BROKEN, TIMEOUT, GREEDY = 113, 124, 125
 
 # Что код в клетке может прочитать из проекта. Остального, в том числе данных Сима и .git, он не видит.
 PROJECT = ("core", "pgi", "ui", "gateway", "law", "docs", "experiments", "tests", "scripts", "pytest.ini",
-           "symbiont_core.py", "tsk.py", "local_inference_v4.py", "local_reasoning_adapter.py", "__pycache__")
+           "symbiont_core.py", "tsk.py", "__pycache__")
 LIMITS = {"FSIZE": 32 << 20, "DATA": 2 << 30, "NOFILE": 256, "CORE": 0}
 # Телефон владельца DATA не соблюдает: 25 декабря код занял там 3 ГБ. Поэтому занятую память меряет и надзиратель.
 MEMORY, LOOK_EVERY = 1 << 30, 0.2

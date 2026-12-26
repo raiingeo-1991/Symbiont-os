@@ -225,14 +225,6 @@ DOORS: Tuple[Door, ...] = (
         dormant_entry=("send_udp", "send_tcp"),
         notes="наружу данные уходят только через exit.p2p_send",
     ),
-    Door(
-        "dormant.node_discovery", IN, P.UNKNOWN,
-        modules=(("core/node_discovery.py", SOCKET),),
-        transport="UDP, порт 7781",
-        switch=None, switch_note="мёртвый код; заменён P2P-маяками",
-        status=DORMANT,
-        dormant_entry=("NodeDiscovery", "get_node_discovery"),
-    ),
 )
 
 

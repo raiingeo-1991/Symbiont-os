@@ -195,12 +195,15 @@ class CognitiveEngine:
         except Exception:
             return None
 
+    # «Насколько ты в этом уверен?», «откуда ты знаешь?», «как связаны насос и фильтр?»
+    HOW_SURE = re.compile(r"\bнад[её]жн|\bуверен|\bпроверен|\bсвязан|\bсвяз[ьи]\b|\bоткуда\b.*\bзна|\bточно\s+ли\b", re.IGNORECASE)
+
     def _sce_context(self, request):
         dialogue = self._sce_dialogue("dialogue.context")
         if dialogue is None:
             return []
         try:
-            return dialogue.context_for(request)
+            return dialogue.context_for(request, mentions=bool(self.HOW_SURE.search(str(request))))
         except Exception:
             return []
 
@@ -2120,7 +2123,7 @@ class CognitiveEngine:
             found.sort(key=lambda m: str(m.created_at), reverse=True)
             doubts = {m.memory_id: topic_engine.doubt(meant(m), about, same) for m in found}
             found = [m for m in found if doubts[m.memory_id] in ("", "раньше")]
-            model = self._own_model() if found else None
+            model = self._own_model() if found and topic_engine.enabled() else None
             if model is None:
                 return None
             known = self.topics.of([meant(m) for m in found], model)

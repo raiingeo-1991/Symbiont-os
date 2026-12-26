@@ -78,7 +78,9 @@ class CoreConversationTests(unittest.TestCase):
         r1 = self.sym.converse("Насос Гамма сильно греется, фильтр Альфа забит")
         self.assertNotIn("насколько надёжно", r1["response"])
         r2 = self.sym.converse("Что с насосом Гамма?")
-        self.assertIn("только с твоих слов", r2["response"])
+        self.assertNotIn("упоминаются вместе", r2["response"])      # встретились в одной фразе — это не ответ
+        r3 = self.sym.converse("Насколько надёжно ты знаешь о насосе Гамма?")
+        self.assertIn("только с твоих слов", r3["response"])
 
     def test_contradiction_note_in_reply(self):
         self.sym.converse("Насос Гамма греется, фильтр Альфа забит")
@@ -92,7 +94,7 @@ class CoreConversationTests(unittest.TestCase):
         llm = CaptureLLM()
         self.sym.mind.llm = llm
         self.sym.converse("Насос Гамма сильно греется, фильтр Альфа забит")
-        self.sym.converse("Как дела у насоса Гамма?")
+        self.sym.converse("Насколько ты уверен насчёт насоса Гамма?")
         system = llm.prompts[-1][0]["content"]
         self.assertIn("Надёжность знаний", system)
         self.assertIn("только с твоих слов", system)

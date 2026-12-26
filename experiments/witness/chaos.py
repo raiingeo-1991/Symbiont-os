@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import os
 import random
 import re
 import sys
@@ -117,6 +118,7 @@ def judge(answer, truth):
 
 
 def run(seed, model=None, show=True):
+    os.environ["SYMBIONT_TOPICS"] = "1" if model is not None else "0"      # опыт как раз о них
     stream, asked = world(seed)
     count = dict.fromkeys(("верно", "молчит", "ОБМАН"), 0)
     with tempfile.TemporaryDirectory() as place:

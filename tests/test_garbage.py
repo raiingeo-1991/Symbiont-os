@@ -212,7 +212,6 @@ def test_an_endless_or_dripping_reply_is_cut():
 
 def test_one_broken_letter_does_not_cost_the_next_message(sim):
     sim.memory.record_message("symbiont", "\ud83d привет")
-    sim.memory.log_ambient("\ud83d шум")
     sim.memory.save_night_report("2026-12-25", "\ud83d ночь")
     assert sim.converse("Ключ лежит в комоде")["memory_id"]
     with pytest.raises(Exception):
