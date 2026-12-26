@@ -7,17 +7,20 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import uuid
 
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 
 from core import empathy as empathy_engine
-from core import asking, frames, provenance, trust
+from core import asking, frames, provenance, sources, trust
 from core import change as change_engine
 from core import talk as talk_engine
+from core import topics as topic_engine
 from core import word_forms
 from core.aliases import Aliases
 from core.body_registry import this_device
@@ -93,6 +96,7 @@ class CognitiveEngine:
         self.habits = Habits(memory, self.small_talk_kind) if hasattr(memory, "said_after") else None
         # Что он любит, чего хочет и что ему надо сделать, со слов между делом (core/shelves.py).
         self.shelves = Shelves(memory) if hasattr(memory, "all_memories") and hasattr(memory, "path") else None
+        self.topics = topic_engine.Topics() # о чём записи; решает местная модель, на диск не пишется
         self.meaning = None                 # поиск по смыслу; включает владелец (команда «смысл»)
         self.llm = None; self.profile = None; self.state = None; self.owner = None
         self._reasoning_context = None
@@ -266,6 +270,8 @@ class CognitiveEngine:
         )
 
         for record in records:
+            if frames.is_told(record):
+                continue                # «Петя утверждает, что проект закрыт» — не положение дел
             text = str(record.text).strip()
             low = text.lower()
 
@@ -330,15 +336,15 @@ class CognitiveEngine:
         project = list(semantic["project"])
         goals = list(semantic["goal"])
         open_loops = self.open_tasks(8)
-        principles = self.memory.principles(limit=8)
-        preferences = self._unique(self.memory.preferences(limit=8), self._on_shelf(LIKES, DISLIKES, limit=4))[:8]
+        principles = self._own_side(self.memory.principles(limit=8))
+        preferences = self._unique(self._own_side(self.memory.preferences(limit=8)), self._on_shelf(LIKES, DISLIKES, limit=4))[:8]
 
         # Project-bearing memories are already supported by MemoryVault.
-        for m in self.memory.by_kind("project", limit=8):
+        for m in self._own_side(self.memory.by_kind("project", limit=8)):
             project.append(m.text)
 
         # Explicit goal memories, if present.
-        for m in self.memory.by_kind("goal", limit=8):
+        for m in self._own_side(self.memory.by_kind("goal", limit=8)):
             goals.append(m.text)
 
         # --- Recent work ----------------------------------------------
@@ -750,8 +756,8 @@ class CognitiveEngine:
         if not asks:
             return ([f"{model_talk.BEFORE}:\n{listed(related)}"] if related else []) + noticed
         parts = []
-        principles = self.memory.principles(limit=5)
-        likes = self._unique(self.memory.preferences(limit=5), self._on_shelf(LIKES, DISLIKES, limit=5))[:10]
+        principles = self._own_side(self.memory.principles(limit=5))
+        likes = self._unique(self._own_side(self.memory.preferences(limit=5)), self._on_shelf(LIKES, DISLIKES, limit=5))[:10]
         for title, records in (("Принципы, которые он задал", principles), ("Что он любит и чего не любит", likes),
                                ("Что ему осталось сделать", self.open_tasks(8))):
             if records:
@@ -802,7 +808,7 @@ class CognitiveEngine:
         if talk.fixes:
             out += "\n  ПОТОМ ОН ПОПРАВИЛ СЕБЯ: " + self._quoted(talk.fixes, 80)
         relation, newer = self._since_then(request, record)
-        if relation:
+        if relation and (frames.is_told(record) or not frames.is_told(newer[0])):   # чужое не отменяет сказанного владельцем
             name = "ПОТОМ СТАЛО ИНАЧЕ" if relation == change_engine.REPLACED else "позже говорил ещё"
             out += f"\n  {name} ({model_talk.when(newer[0].created_at)}): " + self._quoted(newer[:1])
         return out
@@ -1279,6 +1285,7 @@ class CognitiveEngine:
         for part in (self.aliases, self.shelves, self.own_words):
             if part is not None:
                 part.start_over()
+        self.topics.forget()
         if self.meaning is not None:
             self.meaning.drop([*memory_ids, *misunderstood])
             for memory_id in misunderstood:
@@ -1366,6 +1373,13 @@ class CognitiveEngine:
             except Exception:
                 pass
 
+        # «Кто утверждал, что…?» и вопросы по номерам: отвечает код, потому что важно, чьи это слова.
+        listed = None if response else self._numbered_answer(full)
+        about_source = listed or (None if response else self._source_answer(request))
+        if about_source:
+            response = about_source
+            source = "sources"
+
         # Questions about the owner are answered only from what the owner said.
         owner_answer = None if response else self._owner_answer(request)
         if owner_answer:
@@ -1409,6 +1423,11 @@ class CognitiveEngine:
         elif rule_note:
             response = rule_note + ("\n\n" + response if response else "")
             source = "local_reasoning"
+
+        about_topic = None if response or thinks else self._topic_answer(request, owner_memories)
+        if about_topic:
+            response = about_topic
+            source = "topic"
 
         sce_lines = [] if response else self._sce_context(request)
         if not response and self.llm is not None and self.llm.is_available():
@@ -1460,10 +1479,17 @@ class CognitiveEngine:
     SHELF_TITLES = {LIKES: "Что ты любишь, с твоих слов:", DISLIKES: "Чего ты не любишь, с твоих слов:",
                     GOALS: "Твои цели, с твоих слов:", TASKS: "Что осталось сделать, с твоих слов:"}
 
-    def _on_shelf(self, *names, limit=None):
+    TOLD_TO_DO = "А это тебе говорили другие:"
+
+    @staticmethod
+    def _own_side(records):
+        """Без пересказов чужих слов."""
+        return [m for m in records if not frames.is_told(m)]
+
+    def _on_shelf(self, *names, limit=None, told=False):
         """Записи с полок, свежие первыми; сбой в полках разговор не прерывает."""
         try:
-            return [item.record for name in names for item in self.shelves.on(name, limit)] if self.shelves else []
+            return [item.record for name in names for item in self.shelves.on(name, limit, told=told)] if self.shelves else []
         except Exception as exc:
             self.journal.append("cognition.shelves.failed", {"error_type": type(exc).__name__})
             return []
@@ -1477,15 +1503,19 @@ class CognitiveEngine:
         records = self._on_shelf(name)
         if words:
             records = [m for m in records if self._overlap(words, m.text)[0] >= 0.99]
-        if not records:
+        # Чужие просьбы и советы — тоже дела, но владелец их своими не называл: они отдельно.
+        asked = [m for m in self._on_shelf(name, told=True) if not words or self._overlap(words, m.text)[0] >= 0.99]
+        asked = [m for m in asked if m.memory_id not in {own.memory_id for own in records}][:limit]
+        if not records and not asked:
             return "Незакрытых дел не помню." if name == TASKS and not words and word_forms.available() else None
-        lines = [f"  • {_told(m)} ({local_reasoning_engine.short_time(m.created_at)[:5]})"
-                 for m in records[:limit]]
+        row = lambda m: f"  • {_told(m)} ({local_reasoning_engine.short_time(m.created_at)[:5]})"
+        lines = [row(m) for m in records[:limit]]
         if len(records) > limit:
             lines.append(f"  и ещё {len(records) - limit}")
         if name in (GOALS, TASKS):
             lines.append("Сделаешь или передумаешь — просто скажи об этом.")
-        return "\n".join([self.SHELF_TITLES[name], *lines])
+        return "\n".join(([self.SHELF_TITLES[name]] if records else [])
+                         + (lines if records else []) + ([self.TOLD_TO_DO, *map(row, asked)] if asked else []))
 
     def open_tasks(self, limit):
         """Незакрытые дела: со слов владельца и те, что записаны отдельно.
@@ -1494,7 +1524,7 @@ class CognitiveEngine:
         «надоело» больше не показываем: то же самое, но верное, лежит на полках.
         """
         told = self._on_shelf(TASKS, GOALS, limit=limit)
-        kept = [m for m in self.memory.open_loops(limit * 3)
+        kept = [m for m in self._own_side(self.memory.open_loops(limit * 3))
                 if (getattr(m, "source", "") or "") != "night_worker" or not word_forms.available()]
         return self._unique(kept, told)[:limit]
 
@@ -1884,10 +1914,21 @@ class CognitiveEngine:
                 # только «живёт» или «стоит»; на «сколько» отвечает лишь запись с числом.
                 exact = (share >= 0.99 and found >= 1.0
                          and ("сколько" not in low or self._names_a_number(m.text))
-                         and self._about_one(request, asked, meant(m)) and self._answers_that(request, asked, m))
+                         and self._about_one(request, asked, meant(m)) and self._answers_that(request, asked, m)
+                         and not self._beside(request, m))
                 pool.append((round(share, 3) if exact else min(round(share, 3), 0.98), m))
         pool.sort(key=lambda item: (item[0], str(getattr(item[1], "created_at", ""))), reverse=True)
         return pool, asked
+
+    def _beside(self, request, record):
+        """Слова те, а речь не о том: «Катя живёт с Петей, Лена их знает» — не ответ на «где живёт Лена?»."""
+        wanted = topic_engine.asked(request)
+        if wanted is None:
+            return False
+        topic, about = wanted
+        text = meant(record)
+        return (topic_engine.doubt(text, about, lambda a, b: self._likeness(a, b) >= 0.99) in ("другой", "не сбылось")
+                or self.topics.known(text) not in (None, topic))
 
     def _answers_that(self, request, asked, record):
         """«В каком городе?» ждёт города, «сколько птиц?» — числа о птицах, «мой размер» — моего, а не Ильи."""
@@ -2013,6 +2054,8 @@ class CognitiveEngine:
             return lines, {m.memory_id for m in newer} | {record.memory_id}
         if _is_letter(record) and opening == SURE:
             opening = "В тексте, который ты показал"
+        if opening == SURE and frames.is_told(record):
+            opening = "Знаю только с чужих слов"
         if opening == SURE and getattr(record, "source", "") in local_reasoning_engine.OTHERS:
             opening = "Это не твои слова, это сообщил другой узел"
         line = f"{opening} ({when(record.created_at)}): {_told(record)}."
@@ -2020,6 +2063,81 @@ class CognitiveEngine:
         if relation:
             line += f" Позже ты говорил ({when(newer[0].created_at)}): {_told(newer[0])}."
         return [line], {m.memory_id for m in newer} | {record.memory_id}
+
+    NOT_MINE = "На это я пока отвечать не умею."
+
+    def _source_answer(self, request):
+        """«Кто утверждал, что меня зовут Олег?» — «Марина», её словами. None — вопрос не об этом."""
+        question = sources.asked(request)
+        if question is None or not word_forms.available() or local_reasoning_engine is None:
+            return None
+        try:
+            records = [m for m in self.memory.visible_memories(None)
+                       if (getattr(m, "source", "") or "human") in ("human", SHOWN) and m.kind != "rule"]
+            found = sources.find(question.claim, records, lambda a, b: self._likeness(a, b, who_is_who=False) >= 0.99)
+        except Exception as exc:
+            self.journal.append("memory.sources.failed", {"error_type": type(exc).__name__})
+            return None
+        return sources.answer(question, found, local_reasoning_engine.short_time, _is_letter)
+
+    def _numbered_answer(self, text):
+        """Вопросы по номерам — ответы по номерам. На что код ответить не умеет, о том так и сказано."""
+        questions = sources.numbered(text)
+        if not questions:
+            return None
+        by_source = [self._source_answer(q) for q in questions]
+        if not any(by_source):
+            return None                         # чужая анкета или список для модели: это не наш случай
+        known = [told or self._owner_answer(q) or self._about_answer(q) for told, q in zip(by_source, questions)]
+        return "\n".join(f"{number}. {answer or self.NOT_MINE}" for number, answer in enumerate(known, 1))
+
+    BY_TOPIC = "Думаю, это об этом"
+
+    def _own_model(self):
+        """Модель на этом же устройстве или None: ради темы записи владельца наружу не уходят."""
+        try:
+            url = urlparse(str(getattr(self.llm, "url", "") or ""))
+            host = (url.hostname or "").lower()
+            near = host == "localhost" or bool(host) and ipaddress.ip_address(host).is_loopback
+            return self.llm if near and self.llm.is_available() else None
+        except Exception:
+            return None
+
+    def _topic_answer(self, request, memories):
+        """«Какие волосы у Светки?» — «она теперь рыжая». Слова владельца впереди, чужие следом, всё дословно."""
+        lr = local_reasoning_engine
+        if lr is None or not lr.is_question(request):
+            return None
+        wanted = topic_engine.asked(request)
+        if wanted is None:
+            return None
+        topic, about = wanted
+        same = lambda a, b: self._likeness(a, b) >= 0.99
+        try:
+            pool, _ = self._evidence(request, memories)
+            found = [m for _, m in pool if (getattr(m, "source", "") or "") == "human"
+                     and all(any(same(one, word) for word in talk_engine.words_of(meant(m))) for one in about)]
+            found.sort(key=lambda m: str(m.created_at), reverse=True)
+            doubts = {m.memory_id: topic_engine.doubt(meant(m), about, same) for m in found}
+            found = [m for m in found if doubts[m.memory_id] in ("", "раньше")]
+            model = self._own_model() if found else None
+            if model is None:
+                return None
+            known = self.topics.of([meant(m) for m in found], model)
+        except Exception as exc:
+            self.journal.append("memory.topic.failed", {"error_type": type(exc).__name__})
+            return None
+        found = [m for m in found if known.get(meant(m)) == topic]
+        own = [m for m in found if not frames.is_told(m)]
+        rumours = [m for m in found if frames.is_told(m)][:2]
+        now = [m for m in own if not doubts[m.memory_id]]
+        past = [m for m in own if doubts[m.memory_id]]
+        lines = [f"{self.BY_TOPIC} ({lr.short_time(m.created_at)}): {_told(m)}." for m in now[:1]]
+        lines += [f"Раньше ты говорил ({lr.short_time(m.created_at)}): {_told(m)}." for m in (now[1:] + past)[:2]]
+        lines += self._rumour_lines(rumours) if rumours else []
+        if lines and not now:
+            lines.insert(0, "Как сейчас, ты мне не говорил.")
+        return "\n".join(lines) or None
 
     def _answer_from_memory(self, request, memories, guesses=()):
         lr = local_reasoning_engine
@@ -2033,7 +2151,7 @@ class CognitiveEngine:
         literal = max((score for score, m in best if m.memory_id not in self._taught), default=0.0)
         taught = {memory_id for memory_id, share in self._taught.items() if share > literal}
         exact = [m for score, m in best if score >= 0.99]
-        known = [m for m in guesses if self._known.get(m.memory_id, 0.0) >= 1.0]
+        known = [m for m in guesses if self._known.get(m.memory_id, 0.0) >= 1.0 and not self._beside(request, m)]
         if known and not taught and not any(self._fits(request, m) for m in exact):
             first = f"{self.I_THINK} ({lr.short_time(known[0].created_at)}): {_told(known[0])}." + self._continuation(request, known[0])
             return "\n".join([first] + [f"Ещё ({lr.short_time(m.created_at)}): {_told(m)}." for m in known[1:3]])

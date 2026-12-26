@@ -223,10 +223,11 @@ class StartupIntegrityError(RuntimeError):
 try:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from core.body import get_body
+    from core.body import PermittedBody, get_body
     BODY = get_body()
 except Exception:
     BODY = None
+    PermittedBody = None
 
 
 
@@ -687,6 +688,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         # Keep the authoritative Core capability transitions auditable even
         # when the optional SMSA compatibility facade is disabled.
         self.permissions.add_listener(self._record_security_capability_change)
+        self.permissions.add_listener(self._stop_what_lost_permission)
+        self.body = PermittedBody(lambda: BODY, self.permissions.check) if PermittedBody is not None else None
         self.bodies = Bodies(self.root / "bodies.json", default_body=this_device())
         self.bodies.set_lifecycle_authorizer(
             self.permissions.authorize_body_operation
@@ -1004,7 +1007,8 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
         self.mind._build_semantic_context()
 
         self.night_worker = NightWorker(self.memory, self.mind, self.journal, self.memory_v2)
-        self.listener = AmbientListener(self.mind, self.memory, self.journal)
+        self.listener = AmbientListener(self.mind, self.memory, self.journal,
+                                        allowed=lambda: self.permissions.check("ambient_listen"))
         if self.background_lifecycle is not None:
             self.background_lifecycle.register("ambient_listener", self.listener.stop)
 
@@ -1428,6 +1432,15 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
                 if callable(detach):
                     detach(reason="owner_permission_denied")
 
+    def _stop_what_lost_permission(self, capability, enabled):
+        """Отозванное разрешение останавливает и то, что уже работает (Закон, статья 1), а не только новые запуски."""
+        if enabled:
+            return
+        worker = {"network_send": "p2p", "network_receive": "p2p", "ambient_listen": "listener"}.get(str(capability))
+        part = getattr(self, worker, None) if worker else None
+        if part is not None and (part.running if worker == "p2p" else part.is_active()):
+            part.stop()
+
     def _sync_all_permissions_to_smsa(self):
         for core_cap, value in self.permissions.snapshot().items():
             self._sync_permission_to_smsa(core_cap, value)
@@ -1478,7 +1491,7 @@ class Symbiont(ImmunityMixin, LifecycleMixin, MemoryMixin, LLMMixin, TSKMixin):
             # A phone notification only if the owner allowed notifications (Law, art. 1 and 4).
             try:
                 if BODY is not None and self.permissions.check("device_notify"):
-                    BODY.notify("Сим", alert["text"][:200])
+                    self.body.notify("Сим", alert["text"][:200])
             except Exception:
                 pass
 
@@ -1614,8 +1627,9 @@ def self_test():
         assert snap["count"] >= 1
 
         # listener
-        sym.listener.start(); assert sym.listener.is_active() is True
-        sym.listener.stop(); assert sym.listener.is_active() is False
+        assert sym.listener.start() is False        # без разрешения не слушает
+        sym.permissions.allow("ambient_listen"); sym.listener.start(); assert sym.listener.is_active() is True
+        sym.permissions.deny("ambient_listen"); assert sym.listener.is_active() is False
 
         # economy
         sym.economy.credit(25, "self-test")

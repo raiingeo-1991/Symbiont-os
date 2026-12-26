@@ -15,7 +15,7 @@ import re
 import threading
 from collections import defaultdict
 
-from core import word_forms
+from core import frames, word_forms
 from core.about_owner import KIN
 from core.memory_record import meant
 
@@ -83,8 +83,9 @@ class Aliases:
     def _read(self, record):
         if (getattr(record, "source", "") or "human") != "human" or not word_forms.available():
             return
-        links = self.links_in(meant(record))
-        for word in _WORD.findall(meant(record)) if links else ():
+        text = frames.own(meant(record))        # «Бабки говорят, что моя жена Ольга» жену не называет
+        links = self.links_in(text)
+        for word in _WORD.findall(text) if links else ():
             base, name = word_forms.lemma(word), word_forms.name_itself(word)
             if word[0].isupper() and base != name and any(base == other for _, other in links):
                 self._spelled[base] = name
@@ -97,7 +98,7 @@ class Aliases:
             self._persons[role] |= first if len(first) > 1 else {names}
         # «Костя — мой брат» связывает роль с именем, а не делает слова одинаковыми:
         # иначе два брата стали бы одним человеком.
-        for first, second in () if links else self.synonyms_in(meant(record)):
+        for first, second in () if links else self.synonyms_in(text):
             both = self._same[first] | self._same[second] | {first, second}
             for word in both:
                 self._same[word] = both

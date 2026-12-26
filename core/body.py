@@ -289,6 +289,33 @@ def get_body(force=None):
             return b
     return NullBody()
 
+
+class PermittedBody:
+    """Тело, которое само спрашивает разрешение владельца. Проверка в команде защищает только эту команду,
+    а проверка здесь — любой путь к голосу, микрофону, датчикам и месту."""
+
+    NEEDS = {"speak": "device_speak", "listen": "microphone", "notify": "device_notify", "sensor": "sensor_read",
+             "location": "location_read", "vibrate": "device_vibrate"}
+
+    def __init__(self, get_body, check):
+        self._get_body = get_body       # тело могут заменить на ходу, поэтому берём его при каждом обращении
+        self._check = check
+
+    @property
+    def connected(self):
+        return self._get_body() is not None
+
+    def __getattr__(self, name):
+        if name not in self.NEEDS:
+            raise AttributeError(name)
+
+        def act(*args, **kwargs):
+            if not self._check(self.NEEDS[name]):
+                raise PermissionError(f"Нет разрешения: {self.NEEDS[name]}")
+            return getattr(self._get_body(), name)(*args, **kwargs)
+        return act
+
+
 # ============================================================
 # XLINK — Core/Body Adapter
 # ============================================================

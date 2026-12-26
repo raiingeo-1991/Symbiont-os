@@ -62,6 +62,7 @@ def hear(sym, text):
 
 def test_heard_words_stay_in_ram_until_the_owner_says_so(sym, capsys):
     shell = Shell(sym)
+    sym.permissions.allow("ambient_listen")
     hear(sym, "По телевизору: надо срочно взять кредит")
     hear(sym, "Соседка сказала: надо полить цветы")
     hear(sym, "просто болтовня")
@@ -91,6 +92,7 @@ def test_a_sensor_cannot_say_yes_for_the_owner(sym):
 
 
 def test_heard_list_is_bounded_and_dies_with_listening(sym):
+    sym.permissions.allow("ambient_listen")
     for number in range(50):
         hear(sym, f"надо {number}")
     assert len(sym.listener.heard()) == 20

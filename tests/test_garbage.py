@@ -90,12 +90,14 @@ def patterns():
     import core.aliases
     import core.empathy
     import core.frames
+    import core.sources
+    import core.topics
     import core.local_reasoning
     import core.reckon
     import core.shelves
     import core.talk
     import core.trust
-    for module in (core.about_owner, core.about_sim, core.aliases, core.empathy, core.frames, core.local_reasoning, core.reckon, core.shelves, core.talk, core.trust):
+    for module in (core.about_owner, core.about_sim, core.aliases, core.empathy, core.frames, core.local_reasoning, core.reckon, core.shelves, core.sources, core.talk, core.topics, core.trust):
         for name, value in vars(module).items():
             for one in value if isinstance(value, (tuple, list)) else value.values() if isinstance(value, dict) else [value]:
                 for item in one if isinstance(one, (tuple, list)) else [one]:

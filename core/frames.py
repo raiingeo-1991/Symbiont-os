@@ -33,6 +33,7 @@ _THAT = re.compile(r",\s?(?:что|будто|мол|дескать|якобы)\
 _BY_WORDS = re.compile(r"^\s*((?:по\s+словам|со\s+слов)\s+[^,:]{2,40}?)\s*[,:]\s*(?=\S)", re.IGNORECASE)
 _THEY_SAY = re.compile(r"^\s*(говорят|поговаривают|пишут)\s*,?\s+(?=\S)", re.IGNORECASE)
 _ALLEGEDLY = re.compile(r"\b(якобы|дескать)\b", re.IGNORECASE)
+_LINK = re.compile(r"^[\s,:]*(?:(?:что|будто|мол|дескать|якобы)\b)?[\s,:]*", re.IGNORECASE)
 _ME = {"я", "мы"}
 
 
@@ -100,3 +101,32 @@ def is_told(record):
     """Вся запись — пересказ чужих слов."""
     parts = read(getattr(record, "text", ""))
     return bool(parts) and all(frame.kind for _, frame in parts)
+
+
+def own(text):
+    """Только то, что владелец сказал от себя: «Меня зовут Мамед», но не «Марина сказала, что меня зовут Олег»."""
+    parts = read(text)
+    if not any(frame.kind for _, frame in parts):
+        return str(text or "")
+    return " ".join(part.strip() for part, frame in parts if not frame.kind)
+
+
+def inside(part, frame):
+    """Чужие слова без того, кто их передал: «Жена сказала, что надо купить хлеб» — «надо купить хлеб»."""
+    part = part.strip()
+    if not frame.intro or not part.startswith(frame.intro):
+        return part
+    return _LINK.sub("", part[len(frame.intro):])
+
+
+def heard(text):
+    """[чужие слова], которым владелец сам не отказал в правде."""
+    return [inside(part, frame) for part, frame in read(text) if frame.kind == TOLD]
+
+
+def label(record):
+    """Подпись к записи, которая целиком о чужих словах, или ""."""
+    if not is_told(record):
+        return ""
+    kinds = {frame.kind for _, frame in read(record.text)}
+    return "владелец говорит, что это неправда" if kinds == {DENIED} else "чужие слова, владелец их не подтверждал"
