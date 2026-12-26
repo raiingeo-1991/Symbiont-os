@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from core import empathy as empathy_engine
-from core import asking, frames, provenance
+from core import asking, frames, provenance, trust
 from core import change as change_engine
 from core import talk as talk_engine
 from core import word_forms
@@ -1640,9 +1640,25 @@ class CognitiveEngine:
                     records.extend(loader())
                 except Exception:
                     pass
+            if any(frames.is_told(m) for m in records):
+                records.extend(self._verdicts())
         # Услышанное или вставленное «если …, то …» владелец мог признать воспоминанием, но не своим правилом.
         return [m for m in records if (getattr(m, "source", "") or "") not in ("mic", SHOWN)
                 or not local_reasoning_engine.is_rule_statement(m.text)]
+
+    def _verdicts(self):
+        """Всё, что владелец говорил о том, кто был прав, а кто нет, — и давнее тоже."""
+        try:
+            return [m for m in self.memory.all_memories(limit=None) if trust.verdict(m.text)]
+        except Exception:
+            return []
+
+    def _rumour_lines(self, rumours):
+        """«А вот чужие слова (…): …» и что Сим помнит о том, кто это сказал."""
+        when, past = local_reasoning_engine.short_time, self._verdicts()
+        lines = [f"А вот чужие слова ({when(m.created_at)}): {_told(m)}." for m in rumours]
+        known = dict.fromkeys(trust.of_record(m, past, when) for m in rumours)
+        return lines + [f"{line}." for line in known if line]
 
     def _capture_rule(self, request):
         """«если …, то …» в разговоре — правило владельца; храним его без угасания."""
@@ -1982,7 +1998,7 @@ class CognitiveEngine:
             newer = [m for m in newer if m not in rumours]
             relation = relation if newer else None
             lines, said = self._told_since(request, record, opening, relation, newer)
-            return (lines + [f"А вот чужие слова ({when(m.created_at)}): {_told(m)}." for m in rumours],
+            return (lines + self._rumour_lines(rumours),
                     said | {m.memory_id for m in rumours})
         return self._told_since(request, record, opening, relation, newer)
 
@@ -2058,9 +2074,10 @@ class CognitiveEngine:
                 # О том же говорили и позже, просто без прямого ответа: «удочки одолжил Матвею».
                 lines[0] += (f" Позже ты говорил ({lr.short_time(chosen[0].created_at)}): "
                              f"{_told(chosen[0])}.")
-            whose = lambda m: ("В тексте, который ты показал" if _is_letter(m) else
-                               "А вот чужие слова" if frames.is_told(m) and not frames.is_told(fitting[0]) else "Раньше ты говорил")
-            lines += [f"{whose(m)} "
+            strangers = [] if frames.is_told(fitting[0]) else [m for m in fitting[1:3] if frames.is_told(m) and m.memory_id not in said]
+            lines += self._rumour_lines(strangers) if strangers else []
+            said = said | {m.memory_id for m in strangers}
+            lines += [f"{'В тексте, который ты показал' if _is_letter(m) else 'Раньше ты говорил'} "
                       f"({lr.short_time(m.created_at)}): {_told(m)}." for m in fitting[1:3] if m.memory_id not in said]
             return "\n".join(lines)
         if any(p in lr.norm(request) for p in self.GENERAL_STATUS):

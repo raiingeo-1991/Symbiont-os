@@ -23,7 +23,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from core import empathy, frames, word_forms
+from core import empathy, frames, trust, word_forms
 from core.memory_record import in_sight, thought
 from core.asking import is_question, news  # noqa: F401  вопрос узнаётся там, а спрашивают об этом отсюда
 
@@ -965,6 +965,7 @@ class Reasoner:
         self._load(records)
 
     def _load(self, records):
+        self.records = list(records or [])      # по ним видно, кто раньше оказывался прав (core/trust.py)
         seen = set()
         unique, says = [], {}
         for r in records or []:
@@ -1326,7 +1327,9 @@ class Reasoner:
         if rumours:
             fact, own = rumours[0]
             but = f"; а ты раньше говорил: «{own['source_text'].rstrip('.')}» ({short_time(own['created_at'])})" if own else ""
-            return f"не проверено: это чужие слова («{fact['told']}»), сам ты этого не подтверждал{but}"
+            past = trust.remember(fact["told"], self.records, short_time)
+            return (f"не проверено: это чужие слова («{fact['told']}»), сам ты этого не подтверждал{but}"
+                    + (f". {past}" if past else ""))
         stale = self._stale_facts(conclusion, [])
         if stale:
             oldest = min(stale, key=lambda f: f["created_at"])
