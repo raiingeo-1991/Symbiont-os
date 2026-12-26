@@ -348,3 +348,12 @@ def test_tampered_memory_is_a_startup_alarm(tmp_path):
         assert faults and "изменено: 1" in faults[0]
     finally:
         second.close()
+
+
+def test_trust_without_a_command_is_not_a_pass(sym, monkeypatch):
+    """Статья 13: доверие отзываемо, только если владелец может его отозвать, а не потому что есть функция."""
+    rule = lambda: by_id(sym.law_check())["LAW-NET-1"]
+    assert rule()["status"] == law.DEVIATION and "отозвать" in rule()["evidence"]
+    for name in ("confirm_peer_trust", "revoke_peer_trust"):
+        monkeypatch.setattr(sym, name, lambda *args: True, raising=False)
+    assert rule()["status"] == law.PASS

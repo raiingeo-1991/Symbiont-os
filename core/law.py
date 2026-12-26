@@ -427,6 +427,11 @@ def _check_network(sym, guard):
         return _result(UNKNOWN, "сеть не создана")
     if not callable(getattr(network, "security_startup_guard", None)):
         return _result(DEVIATION, "P2P может стартовать без проверки безопасности")
+    # Доверие в TSK есть, но статья требует, чтобы владелец мог его дать и отозвать. Пока ядро не предлагает этого
+    # командам, функция в TSK никому не доступна, и «соблюдено» было бы неправдой.
+    if not all(callable(getattr(sym, name, None)) for name in ("confirm_peer_trust", "revoke_peer_trust")):
+        return _result(DEVIATION, "P2P стартует только после проверки безопасности, но команды подтвердить "
+                                  "или отозвать доверие соседу нет")
     return _result(PASS, "P2P стартует только после проверки безопасности; "
                          "свидетелей между узлами пока нет")
 
